@@ -127,18 +127,23 @@ export async function findOwner(db: Db, ref: OwnerRef): Promise<Owner | null> {
   return t ? { kind: "team", ...t } : null;
 }
 
-/** Calendly profile slugs end in this suffix; BTC Scheduler user slugs drop it (import/calendly/map.ts). */
-export const CALENDLY_SLUG_SUFFIX = "-bigthinkcapital";
+/**
+ * Calendly profile slugs end in "-bigthinkcapital" or "bigthinkcapital"; BTC Scheduler user
+ * slugs drop either form, as the Calendly importer does (userSlugFromCalendly in
+ * import/calendly/map.ts).
+ */
+const CALENDLY_SLUG_SUFFIX = /-?bigthinkcapital$/;
 
 /**
- * The user slug that a Calendly-form slug ("jane-doe-bigthinkcapital") stands for: the slug
- * without the suffix. Null when the slug is not in that form, or when a user (active or not)
- * has the suffixed slug itself, so a real address is never redirected.
+ * The user slug that a Calendly-form slug ("jane-doe-bigthinkcapital" or
+ * "janebigthinkcapital") stands for: the slug without the suffix. Null when the slug is not
+ * in that form, or when a user (active or not) has the suffixed slug itself, so a real
+ * address is never redirected.
  */
 export async function calendlySlugTarget(db: Db, slug: string): Promise<string | null> {
-  if (!slug.endsWith(CALENDLY_SLUG_SUFFIX) || !slugSchema.safeParse(slug).success) return null;
-  const target = slug.slice(0, -CALENDLY_SLUG_SUFFIX.length);
-  if (!slugSchema.safeParse(target).success) return null;
+  if (!slugSchema.safeParse(slug).success) return null;
+  const target = slug.replace(CALENDLY_SLUG_SUFFIX, "");
+  if (target === slug || !slugSchema.safeParse(target).success) return null;
   const taken = await db`select 1 from app.users where slug = ${slug}`;
   return taken.length ? null : target;
 }

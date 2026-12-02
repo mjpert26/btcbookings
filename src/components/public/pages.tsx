@@ -37,8 +37,8 @@ function queryString(searchParams: SearchParams): string {
 }
 
 /**
- * Calendly links have the form /{name}-bigthinkcapital[/...], and BTC Scheduler user slugs
- * drop the suffix. When no user has the suffixed slug, the address moves permanently to the
+ * Calendly links have the form /{name}-bigthinkcapital[/...] or /{name}bigthinkcapital[/...],
+ * and BTC Scheduler user slugs drop the suffix. When no user has the suffixed slug, the address moves permanently to the
  * same path without it, keeping the query string. Returns normally for any other slug.
  */
 export async function redirectCalendlyAddress(userSlug: string, rest: string[], searchParams: SearchParams): Promise<void> {

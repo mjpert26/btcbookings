@@ -77,6 +77,8 @@ Reps are offered as hosts only once they have signed in and connected Outlook. T
 
 Calendly links keep working until you retire them, and a rep can be booked in both systems during the overlap. Outlook busy time protects against double booking once the rep's calendar is connected.
 
+Calendly-style paths also work on BTC Scheduler: `/{name}-bigthinkcapital[/...]` and `/{name}bigthinkcapital[/...]` redirect permanently (308) to `/{name}[/...]` with the query string kept, the same suffixes the importer strips from user slugs. A path is not redirected when a user has the suffixed slug itself. Paths are matched case-insensitively (mixed case first redirects to lowercase).
+
 ## 5. Keep in sync until Calendly is retired
 
 Pull and import again as often as needed, for example daily during the overlap. Each run:

@@ -151,6 +151,11 @@ test("mixed-case and Calendly-style addresses move to the booking page", async (
   await page.goto("/dana-rivera-bigthinkcapital");
   await expect(page).toHaveURL(/\/dana-rivera$/);
   await expect(page.getByRole("heading", { level: 1, name: "Dana Rivera" })).toBeVisible();
+
+  // The Calendly importer also strips the suffix without a hyphen.
+  await page.goto("/dana-riverabigthinkcapital/intro-call?utm_source=sf");
+  await expect(page).toHaveURL(/\/dana-rivera\/intro-call\?utm_source=sf$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Intro call" })).toBeVisible();
 });
 
 test.describe("not found", () => {

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { connectTestDb, makeUser, truncateAll } from "../helpers/db";
 import type { Sql } from "@/server/db/client";
 import { importCalendly, ImportRefusedError } from "@/server/import/calendly/run";
-import { goLiveImportedPages, listImportedPages, pauseImportedPages, CutoverForbiddenError } from "@/server/import/calendly/cutover";
+import { goLiveImportedPages, goLiveSummary, listImportedPages, pauseImportedPages, CutoverForbiddenError } from "@/server/import/calendly/cutover";
 import { snapshotSchema, type CalendlySnapshot } from "@/server/import/calendly/map";
 import { enqueue } from "@/server/jobs/queue";
 import { cancelBookingAsHost } from "@/server/booking/host-actions";
@@ -271,12 +271,15 @@ describe("Calendly import", () => {
 
     const rows = await listImportedPages(admin);
     const team = rows.find((r) => r.kind === "team")!;
-    expect(team).toMatchObject({ name: "Ripe Funds", ready: 1, live: 0, hosts: 3 });
+    expect(team).toMatchObject({ name: "Ripe Funds", ready: 1, live: 0, hosts: 3, readyNotConnected: 1 });
     const aidan = rows.find((r) => r.kind === "user" && r.name === "Aidan Miller")!;
-    expect(aidan).toMatchObject({ ready: 2, live: 0, connected: 0 });
+    expect(aidan).toMatchObject({ ready: 2, live: 0, connected: 0, readyNotConnected: 2 });
 
-    expect(await goLiveImportedPages(admin, { kind: "team", teamId: team.id })).toBe(1);
-    expect(await goLiveImportedPages(admin, { kind: "all" })).toBe(2); // the group page and the inactive page stay off
+    // One team goes live even though no host is connected, and says so.
+    expect(await goLiveImportedPages(admin, { kind: "team", teamId: team.id })).toEqual({ live: 1, skipped: { personal: 0, team: 0 }, liveWithoutCalendar: 1 });
+    await sql`insert into app.calendar_connections (user_id, status) values (${aidan.id}, 'healthy')`;
+    // The group page and the inactive page stay off.
+    expect(await goLiveImportedPages(admin, { kind: "all" })).toEqual({ live: 2, skipped: { personal: 0, team: 0 }, liveWithoutCalendar: 0 });
     const active = await sql<{ name: string }[]>`select name from app.event_types where is_active order by name`;
     expect(active.map((r) => r.name)).toEqual(["15 Minute Financing Call", "Financing Intro Call", "Quick Question (Español)"]);
 
@@ -288,6 +291,45 @@ describe("Calendly import", () => {
     // A re-run never reactivates or deactivates anything.
     await importCalendly(snapshot(), { apply: true, actorUserId: null, now: NOW });
     expect(await count(sql`select count(*)::int as n from app.event_types where is_active`)).toBe(1);
+  });
+
+  it("takes everything live only where a host has connected Outlook, and reports what it skipped", async () => {
+    await importCalendly(snapshot(), { apply: true, actorUserId: null, now: NOW });
+    const admin = await makeUser(sql, { role: "admin" });
+    const userId = async (email: string) => (await sql<{ id: string }[]>`select id from app.users where email = ${email}`)[0].id;
+    const aidan = await userId("aidan.miller@bigthinkcapital.com");
+    const chris = await userId("chris.stokum@bigthinkcapital.com");
+    const live = async () => (await sql<{ name: string }[]>`select name from app.event_types where is_active order by name`).map((r) => r.name);
+
+    // Nobody has connected Outlook: nothing goes live and every ready page is reported.
+    const none = await goLiveImportedPages(admin, { kind: "all" });
+    expect(none).toEqual({ live: 0, skipped: { personal: 2, team: 1 }, liveWithoutCalendar: 0 });
+    expect(goLiveSummary(none)).toBe("Nothing went live. Skipped 3 pages (2 personal, 1 team) because no host has connected Outlook. Take them live per rep or team once a host signs in.");
+    expect(await live()).toEqual([]);
+    const [audit] = await sql<{ after: { skippedNotConnected: number; eventTypeIds: string[] } }[]>`
+      select after from app.audit_log where action = 'import.calendly.go_live'`;
+    expect(audit.after).toMatchObject({ skippedNotConnected: 3, eventTypeIds: [] });
+
+    // A connected host who is inactive does not count.
+    await sql`insert into app.calendar_connections (user_id, status) values (${aidan}, 'healthy')`;
+    await sql`update app.users set is_active = false where id = ${aidan}`;
+    expect((await goLiveImportedPages(admin, { kind: "all" })).skipped).toEqual({ personal: 2, team: 1 });
+    await sql`update app.users set is_active = true where id = ${aidan}`;
+    await sql`update app.calendar_connections set status = 'broken' where user_id = ${aidan}`;
+
+    // One connected host is enough for the team page.
+    await sql`insert into app.calendar_connections (user_id, status) values (${chris}, 'healthy')`;
+    const rows = await listImportedPages(admin);
+    expect(rows.find((r) => r.kind === "team")).toMatchObject({ ready: 1, readyNotConnected: 0, connected: 1 });
+    expect(rows.find((r) => r.kind === "user" && r.name === "Aidan Miller")).toMatchObject({ ready: 2, readyNotConnected: 2 });
+    expect(await goLiveImportedPages(admin, { kind: "all" })).toEqual({ live: 1, skipped: { personal: 2, team: 0 }, liveWithoutCalendar: 0 });
+    expect(await live()).toEqual(["15 Minute Financing Call"]);
+
+    // Go live for one rep still works without Outlook, with a warning.
+    const rep = await goLiveImportedPages(admin, { kind: "user", userId: aidan });
+    expect(rep).toEqual({ live: 2, skipped: { personal: 0, team: 0 }, liveWithoutCalendar: 2 });
+    expect(goLiveSummary(rep)).toBe("2 pages live. Warning: 2 pages offer no times until a host connects Outlook.");
+    expect(goLiveSummary(await goLiveImportedPages(admin, { kind: "all" }))).toBe("Nothing to take live.");
   });
 
   it("drops any job enqueued for an imported booking and refuses host cancellation", async () => {
@@ -482,7 +524,8 @@ describe("Calendly import", () => {
     expect(meta.import_meta.active).toBe(false);
 
     // Turned off in Calendly, and the orphan has no hosts: neither goes live.
-    expect(await goLiveImportedPages(admin, { kind: "all" })).toBe(2);
+    await sql`insert into app.calendar_connections (user_id, status) select id, 'healthy' from app.users on conflict (user_id) do nothing`;
+    expect((await goLiveImportedPages(admin, { kind: "all" })).live).toBe(2);
     const live = await sql<{ name: string }[]>`select name from app.event_types where is_active order by name`;
     expect(live.map((r) => r.name)).toEqual(["15 Minute Financing Call", "Quick Question (Español)"]);
     const team = (await listImportedPages(admin)).find((r) => r.kind === "team")!;
@@ -492,7 +535,7 @@ describe("Calendly import", () => {
     const [orphan] = await sql<{ id: string }[]>`select id from app.event_types where import_ref = ${ET("orphan")}`;
     const [member] = await sql<{ id: string }[]>`select id from app.team_members limit 1`;
     await sql`insert into app.event_type_hosts (event_type_id, team_member_id) values (${orphan.id}, ${member.id})`;
-    expect(await goLiveImportedPages(admin, { kind: "all" })).toBe(1);
+    expect((await goLiveImportedPages(admin, { kind: "all" })).live).toBe(1);
   });
 
   it("lets only admins activate an imported page until it is released, then the owner manages it", async () => {

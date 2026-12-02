@@ -8,7 +8,7 @@ import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/Table";
 import { ActionButton } from "@/components/app/ActionButton";
 import { goLiveImportedAction, pauseImportedAction } from "../../_actions/import";
 import { ImportForm } from "./ImportForm";
-import { GoLiveAll } from "./GoLiveAll";
+import { GoLiveAll, GoLiveWithoutOutlook } from "./GoLiveAll";
 
 export const metadata: Metadata = { title: "Import from Calendly" };
 // Large snapshots run several thousand statements in one transaction.
@@ -57,9 +57,12 @@ function Rows({ rows, kind }: { rows: ImportedPagesRow[]; kind: "team" | "user" 
             </TD>
             <TD className="text-right">
               <div className="flex justify-end gap-2">
-                {r.ready ? (
+                {r.ready && r.readyNotConnected ? (
+                  <GoLiveWithoutOutlook kind={kind} id={r.id} name={r.name} notConnected={r.readyNotConnected} />
+                ) : r.ready ? (
                   <ActionButton action={goLiveImportedAction} hidden={{ kind, id: r.id }} size="sm" variant="primary" pendingLabel="Working…">
                     Go live
+                    <span className="sr-only"> {r.name}</span>
                   </ActionButton>
                 ) : null}
                 {r.live ? (
@@ -83,7 +86,7 @@ export default async function ImportPage() {
   const reps = rows.filter((r) => r.kind === "user");
   const ready = rows.reduce((n, r) => n + r.ready, 0);
   const live = rows.reduce((n, r) => n + r.live, 0);
-  const readyWithoutOutlook = rows.reduce((n, r) => n + (r.connected === 0 ? r.ready : 0), 0);
+  const readyWithoutOutlook = rows.reduce((n, r) => n + r.readyNotConnected, 0);
 
   return (
     <>
@@ -101,13 +104,18 @@ export default async function ImportPage() {
         <Card>
           <CardHeader
             title="Imported booking pages"
-            description="Take pages live once their reps have signed in and connected Outlook; reps without a connection are never offered times. Only pages that were active in Calendly go live. Old Calendly links keep working until you retire them."
+            description="Take pages live once their reps have signed in and connected Outlook; reps without a connection are never offered times. Only pages that were active in Calendly go live. Take everything live skips pages without a connected host; Go live on a row takes them live anyway after a warning. Old Calendly links keep working until you retire them."
           />
           <CardBody className="space-y-6">
             <div className="flex flex-wrap items-center gap-3">
               <Badge tone="success">{live} live</Badge>
               <Badge tone="navy">{ready} ready to go live</Badge>
-              {ready ? <GoLiveAll ready={ready} notConnected={readyWithoutOutlook} /> : null}
+              {readyWithoutOutlook ? (
+                <Badge tone="warning" title="Ready pages whose rep, or every host of a team page, has not connected Outlook.">
+                  {readyWithoutOutlook} waiting for Outlook
+                </Badge>
+              ) : null}
+              {ready > readyWithoutOutlook ? <GoLiveAll ready={ready} skipped={readyWithoutOutlook} /> : null}
               {live ? (
                 <ActionButton action={pauseImportedAction} hidden={{ kind: "all" }} size="sm" pendingLabel="Working…">
                   Pause everything

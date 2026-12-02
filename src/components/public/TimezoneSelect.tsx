@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { allTimezones, zoneOffsetLabel } from "./time";
 
@@ -10,6 +10,7 @@ export function TimezoneSelect({ value, onChange }: { value: string; onChange: (
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const id = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const zones = useMemo(() => {
     const list = allTimezones();
     return (list.includes(value) ? list : [value, ...list]).map((z) => ({
@@ -23,6 +24,13 @@ export function TimezoneSelect({ value, onChange }: { value: string; onChange: (
     return zones.filter((z) => z.zone.toLowerCase().includes(q) || z.label.toLowerCase().includes(query.trim().toLowerCase()));
   }, [zones, query]);
 
+  /** Closes the panel and returns focus to the button that opened it. */
+  function close() {
+    setOpen(false);
+    setQuery("");
+    triggerRef.current?.focus();
+  }
+
   return (
     <div className="text-sm">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -33,6 +41,7 @@ export function TimezoneSelect({ value, onChange }: { value: string; onChange: (
         <span className="text-muted">{t("timezoneLabel")}:</span>
         <span className="font-medium text-ink">{value.replace(/_/g, " ")}</span>
         <button
+          ref={triggerRef}
           type="button"
           className="rounded px-1 font-medium text-primary underline-offset-2 hover:underline"
           aria-expanded={open}
@@ -64,8 +73,7 @@ export function TimezoneSelect({ value, onChange }: { value: string; onChange: (
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   onChange((e.target as HTMLSelectElement).value || value);
-                  setOpen(false);
-                  setQuery("");
+                  close();
                 }
               }}
               className="w-full rounded-md border border-border text-sm"
@@ -82,10 +90,7 @@ export function TimezoneSelect({ value, onChange }: { value: string; onChange: (
           <div className="mt-2 flex justify-end">
             <button
               type="button"
-              onClick={() => {
-                setOpen(false);
-                setQuery("");
-              }}
+              onClick={close}
               className="rounded-md px-3 py-1.5 text-sm font-medium text-primary hover:bg-surface-alt"
             >
               {t("timezoneDone")}

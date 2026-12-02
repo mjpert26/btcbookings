@@ -9,14 +9,18 @@ import type { AgentReminderData } from "@/server/email/reminder-rules";
  * in the common case. Merchant texts are localized and always end with the opt-out line.
  */
 
+/**
+ * Merchant reminder: brand, meeting, date, time, zone, manage link and opt-out. The partner
+ * name and the Teams join link are left out to stay within two segments (a join link alone
+ * fills more than one); the manage page shows the join link. The fixed copy in every catalog
+ * uses only GSM-7 characters, so the encoding switches to UCS-2 only when the meeting name or
+ * date needs it.
+ */
 export type MerchantSmsData = {
   locale: Locale;
   eventName: string;
-  partnerName: string | null;
   start: Date;
   timezone: string;
-  /** Teams join link when the meeting is online. */
-  joinUrl: string | null;
   manageUrl: string | null;
 };
 
@@ -35,8 +39,6 @@ export function merchantReminderSms(d: MerchantSmsData): string {
   const when = shortWhen(d.start, d.timezone, d.locale);
   return [
     t("reminder", { brand: brand.name, event: d.eventName, date: when.date, time: when.time, zone: when.zone }),
-    d.partnerName ? t("partner", { partner: d.partnerName }) : null,
-    d.joinUrl ? t("join", { url: d.joinUrl }) : null,
     d.manageUrl ? t("manage", { url: d.manageUrl }) : null,
     t("optOut"),
   ]

@@ -151,7 +151,7 @@ export function HomeLookup(props: { turnstileSiteKey: string | null; websiteUrl:
         <p className="sr-only" aria-live="polite">
           {status === "submitting" ? t("submitting") : status === "redirecting" ? t("redirecting") : ""}
         </p>
-        <p id="home-lookup-privacy" className="text-xs text-white/75">
+        <p id="home-lookup-privacy" className="text-xs text-white/85">
           {t("privacy")}
         </p>
       </form>

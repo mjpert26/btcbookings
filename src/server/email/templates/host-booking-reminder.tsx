@@ -10,8 +10,8 @@ export function hostReminderSubject(d: HostReminderData): { subject: string; pre
   const when = formatWhen(d.start, d.end, d.timezone, "en");
   const partner = d.partnerName ? ` (${d.partnerName})` : "";
   return {
-    subject: `Reminder: ${d.eventName} with ${d.inviteeName}${partner} at ${when.time}`,
-    preview: `Starts in ${leadTimeLabel(d.leadMin)}: ${when.date} at ${when.time}`,
+    subject: `Reminder: ${d.eventName} with ${d.inviteeName}${partner} at ${when.time} ${when.zoneShort}`,
+    preview: `Starts in ${leadTimeLabel(d.leadMin)}: ${when.date} at ${when.time} ${when.zoneShort}`,
   };
 }
 

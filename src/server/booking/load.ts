@@ -20,7 +20,7 @@ import {
   type Weekday,
   type WeeklyRules,
 } from "@/server/scheduling";
-import { parseOptions } from "@/server/booking/validation";
+import { parseOptions, slugSchema } from "@/server/booking/validation";
 import { loadTimeOffRanges } from "@/server/time-off";
 import type {
   LiveBusyBlock,
@@ -124,6 +124,22 @@ export async function findOwner(db: Db, ref: OwnerRef): Promise<Owner | null> {
     select id, slug, name, description from app.teams where slug = ${ref.slug}
   `;
   return t ? { kind: "team", ...t } : null;
+}
+
+/** Calendly profile slugs end in this suffix; BTC Scheduler user slugs drop it (import/calendly/map.ts). */
+export const CALENDLY_SLUG_SUFFIX = "-bigthinkcapital";
+
+/**
+ * The user slug that a Calendly-form slug ("jane-doe-bigthinkcapital") stands for: the slug
+ * without the suffix. Null when the slug is not in that form, or when a user (active or not)
+ * has the suffixed slug itself, so a real address is never redirected.
+ */
+export async function calendlySlugTarget(db: Db, slug: string): Promise<string | null> {
+  if (!slug.endsWith(CALENDLY_SLUG_SUFFIX) || !slugSchema.safeParse(slug).success) return null;
+  const target = slug.slice(0, -CALENDLY_SLUG_SUFFIX.length);
+  if (!slugSchema.safeParse(target).success) return null;
+  const taken = await db`select 1 from app.users where slug = ${slug}`;
+  return taken.length ? null : target;
 }
 
 async function loadBundle(db: Db, row: EventTypeRow): Promise<EventTypeBundle<EventHostRow>> {
@@ -276,7 +292,8 @@ export async function toPublicEventType(db: Db, loaded: LoadedEventType): Promis
 
 /**
  * Listed, active event types for a user or team page. Each family (parent and variants)
- * appears once, in the requested language when that variant exists and is active.
+ * appears once, in the requested language when that variant exists and is active. Null when
+ * the owner is unknown or inactive or lists nothing, so an empty page gets the shared 404.
  */
 export async function listPublicEventTypes(
   db: Db,
@@ -329,6 +346,7 @@ export async function listPublicEventTypes(
       path: eventPath(owner.kind, owner.slug, pick.slug, pick.language),
     });
   }
+  if (!events.length) return null;
   const languages = [...new Set(rows.map((r) => r.language).filter(isLocale))] as Locale[];
   return { owner, events, languages };
 }

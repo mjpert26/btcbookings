@@ -3,13 +3,13 @@ import StaggeredText from "@/components/reactbits/StaggeredText";
 import { BTC_AURORA_BANNER } from "@/components/reactbits/aurora-presets";
 import Link from "next/link";
 import { cache } from "react";
-import { notFound } from "next/navigation";
+import { notFound, permanentRedirect } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 import type { Metadata } from "next";
 import { service } from "@/server/db/client";
 import { turnstileSiteKey } from "@/server/settings/integrations";
 import { isLocale, type Locale } from "@/i18n/locales";
-import { findOwner, listPublicEventTypes, loadPublicEventType, toPublicEventType } from "@/server/booking/load";
+import { calendlySlugTarget, listPublicEventTypes, loadPublicEventType, toPublicEventType } from "@/server/booking/load";
 import { slugSchema } from "@/server/booking/validation";
 import type { OwnerRef } from "@/server/booking/types";
 import { brand } from "@/theme/brand";
@@ -23,6 +23,27 @@ import { Avatar, Card, IconClock, IconLocation } from "./bits";
 
 function validRef(kind: "user" | "team", slug: string): OwnerRef | null {
   return slugSchema.safeParse(slug).success ? { kind, slug } : null;
+}
+
+type SearchParams = Record<string, string | string[] | undefined>;
+
+function queryString(searchParams: SearchParams): string {
+  const q = new URLSearchParams();
+  for (const [key, value] of Object.entries(searchParams)) {
+    for (const v of Array.isArray(value) ? value : value === undefined ? [] : [value]) q.append(key, v);
+  }
+  const s = q.toString();
+  return s ? `?${s}` : "";
+}
+
+/**
+ * Calendly links have the form /{name}-bigthinkcapital[/...], and BTC Scheduler user slugs
+ * drop the suffix. When no user has the suffixed slug, the address moves permanently to the
+ * same path without it, keeping the query string. Returns normally for any other slug.
+ */
+export async function redirectCalendlyAddress(userSlug: string, rest: string[], searchParams: SearchParams): Promise<void> {
+  const target = await calendlySlugTarget(service(), userSlug);
+  if (target) permanentRedirect(["", target, ...rest.map(encodeURIComponent)].join("/") + queryString(searchParams));
 }
 
 const loadEvent = cache(async function loadEvent(kind: "user" | "team", ownerSlug: string, eventSlug: string, language: Locale) {
@@ -46,13 +67,25 @@ export async function eventMetadata(kind: "user" | "team", ownerSlug: string, ev
   return { title: who ? `${found.event.name} · ${who}` : found.event.name };
 }
 
-/** Title for a team's listing page: the partner display name when set. */
-export async function teamListingMetadata(teamSlug: string): Promise<Metadata> {
-  const ref = validRef("team", teamSlug);
-  const owner = ref ? await findOwner(service(), ref) : null;
-  if (!owner) return { title: "404" };
-  const partner = await getPartnerBranding(owner.id);
-  return { title: partner?.displayName ?? owner.name };
+function listingLanguage(lang: string | string[] | undefined): Locale {
+  return typeof lang === "string" && isLocale(lang) ? lang : "en";
+}
+
+/** A user's or team's listing, loaded once per request (metadata and page share it). */
+const loadListing = cache(async function loadListing(kind: "user" | "team", ownerSlug: string, language: Locale) {
+  const ref = validRef(kind, ownerSlug);
+  return ref ? listPublicEventTypes(service(), ref, language) : null;
+});
+
+/**
+ * Title for a team's listing page: the partner display name when set. A team that lists
+ * nothing gets the same title as an unknown one.
+ */
+export async function teamListingMetadata(teamSlug: string, lang?: string | string[]): Promise<Metadata> {
+  const listing = await loadListing("team", teamSlug, listingLanguage(lang));
+  if (!listing) return { title: "404" };
+  const partner = await getPartnerBranding(listing.owner.id);
+  return { title: partner?.displayName ?? listing.owner.name };
 }
 
 function durationText(durations: number[], minutes: (n: number) => string): string {
@@ -112,11 +145,10 @@ export async function EventBookingPage(props: { kind: "user" | "team"; ownerSlug
   );
 }
 
+/** A user's or team's listed event types. Unknown owners and owners that list nothing get the shared 404. */
 export async function OwnerListingPage(props: { kind: "user" | "team"; ownerSlug: string; lang?: string | string[] }) {
-  const ref = validRef(props.kind, props.ownerSlug);
-  if (!ref) notFound();
-  const language: Locale = typeof props.lang === "string" && isLocale(props.lang) ? props.lang : "en";
-  const listing = await listPublicEventTypes(service(), ref, language);
+  const language = listingLanguage(props.lang);
+  const listing = await loadListing(props.kind, props.ownerSlug, language);
   if (!listing) notFound();
   const partner = listing.owner.kind === "team" ? await getPartnerBranding(listing.owner.id) : null;
   const show = eventDetails(partner);
@@ -143,36 +175,32 @@ export async function OwnerListingPage(props: { kind: "user" | "team"; ownerSlug
           ) : null}
           <p className="mt-4 text-sm font-semibold uppercase tracking-wide text-muted">{t("eventsHeading")}</p>
         </div>
-        {listing.events.length ? (
-          <ul className="grid gap-4 sm:grid-cols-2">
-            {listing.events.map((e) => (
-              <li key={e.path}>
-                <Link
-                  href={e.path}
-                  lang={e.language}
-                  className="group block h-full rounded-brand border border-border border-t-4 border-t-primary bg-white p-5 transition-shadow hover:shadow-md"
-                >
-                  <h2 className="text-lg font-semibold group-hover:text-primary">{e.name}</h2>
-                  <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">
-                    {show.duration ? (
-                      <span className="inline-flex items-center gap-1.5">
-                        <IconClock />
-                        {durationText(e.durations, (n) => t("minutes", { count: n }))}
-                      </span>
-                    ) : null}
+        <ul className="grid gap-4 sm:grid-cols-2">
+          {listing.events.map((e) => (
+            <li key={e.path}>
+              <Link
+                href={e.path}
+                lang={e.language}
+                className="group block h-full rounded-brand border border-border border-t-4 border-t-primary bg-white p-5 transition-shadow hover:shadow-md"
+              >
+                <h2 className="text-lg font-semibold group-hover:text-primary">{e.name}</h2>
+                <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">
+                  {show.duration ? (
                     <span className="inline-flex items-center gap-1.5">
-                      <IconLocation type={e.locationType} />
-                      {t(`location.${e.locationType}`)}
+                      <IconClock />
+                      {durationText(e.durations, (n) => t("minutes", { count: n }))}
                     </span>
-                  </p>
-                  {show.description && e.description ? <p className="mt-3 line-clamp-3 text-sm text-ink/80">{e.description}</p> : null}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <Card className="p-8 text-center text-muted">{t("noEvents")}</Card>
-        )}
+                  ) : null}
+                  <span className="inline-flex items-center gap-1.5">
+                    <IconLocation type={e.locationType} />
+                    {t(`location.${e.locationType}`)}
+                  </span>
+                </p>
+                {show.description && e.description ? <p className="mt-3 line-clamp-3 text-sm text-ink/80">{e.description}</p> : null}
+              </Link>
+            </li>
+          ))}
+        </ul>
       </div>
     </PublicShell>
   );

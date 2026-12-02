@@ -30,7 +30,8 @@ export type InviteeKind = "confirmed" | "rescheduled" | "cancelled" | "reminder"
 export function inviteeSubject(kind: InviteeKind, d: InviteeEmailData): { subject: string; preview: string } {
   const t = translator(d.locale, "email");
   const when = formatWhen(d.start, d.end, d.timezone, d.locale);
-  const vars = { event: d.eventName, date: when.date, time: when.time };
+  // Every time shown in a subject or preview carries its zone, e.g. "10:00 AM EDT".
+  const vars = { event: d.eventName, date: when.date, time: when.time, zone: when.zoneShort };
   return { subject: t(`${kind}.subject`, vars), preview: t(`${kind}.preview`, vars) };
 }
 

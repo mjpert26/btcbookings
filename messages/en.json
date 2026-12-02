@@ -1,14 +1,8 @@
 {
   "common": {
     "poweredBy": "Scheduling by Big Think Capital",
-    "language": "Language",
-    "timezone": "Time zone",
-    "loading": "Loading…",
-    "back": "Back",
-    "continue": "Continue",
-    "required": "Required",
-    "optional": "Optional",
-    "errorGeneric": "Something went wrong. Please try again."
+    "skipToContent": "Skip to content",
+    "metaDescription": "Book time with {name}."
   },
   "public": {
     "notFoundTitle": "Page not found",
@@ -16,7 +10,6 @@
     "notFoundAltTitle": "Página no encontrada",
     "notFoundAltBody": "Es posible que este enlace sea incorrecto o ya no esté activo.",
     "eventsHeading": "Choose a meeting",
-    "noEvents": "There are no meetings available to book right now.",
     "minutes": "{count} min",
     "location": {
       "teams": "Microsoft Teams meeting",
@@ -25,16 +18,15 @@
       "custom": "Location provided"
     },
     "languageSwitcher": "Language",
-    "bookWith": "Book a meeting with {name}",
     "teamMeeting": "{team}",
-    "hostPhotoAlt": "Photo of {name}"
+    "hostPhotoAlt": "Photo of {name}",
+    "bookingTitle": "Booking"
   },
   "booking": {
     "durationLabel": "Duration",
     "durationOption": "{count} minutes",
     "selectDate": "Select a date",
     "selectTime": "Select a time",
-    "calendarLabel": "Available dates",
     "previousMonth": "Previous month",
     "nextMonth": "Next month",
     "noSlotsDay": "No times are available on this day.",
@@ -91,7 +83,7 @@
       "with": "With",
       "where": "Where",
       "timezone": "Time zone: {tz}",
-      "teamsPending": "The Microsoft Teams link will be in your confirmation email.",
+      "teamsPending": "The calendar invitation from your host will include the Microsoft Teams link.",
       "teamsLoading": "Preparing your Microsoft Teams link…",
       "joinTeams": "Join Microsoft Teams meeting",
       "addToCalendar": "Add to calendar",
@@ -113,10 +105,8 @@
       "rescheduleHeading": "Pick a new time",
       "rescheduleConfirm": "Confirm new time",
       "rescheduling": "Rescheduling…",
-      "currentTime": "Current time: {time}",
       "newTime": "New time: {time}",
       "back": "Back",
-      "cancelledDone": "Your meeting has been cancelled.",
       "rescheduledDone": "Your meeting has been moved. A confirmation email is on the way."
     }
   },
@@ -133,35 +123,42 @@
     "greeting": "Hello {name},",
     "confirmed": {
       "subject": "Confirmed: {event} on {date}",
-      "preview": "Your meeting is scheduled for {date} at {time}.",
+      "preview": "Your meeting is scheduled for {date} at {time} {zone}.",
       "heading": "Your meeting is confirmed",
       "body": "Thank you for scheduling time with us. The details are below, and a calendar file is attached."
     },
     "rescheduled": {
       "subject": "Updated: {event} on {date}",
-      "preview": "Your meeting details have changed: {date} at {time}.",
+      "preview": "Your meeting details have changed: {date} at {time} {zone}.",
       "heading": "Your meeting has been updated",
       "body": "Your meeting details have changed. The current details are below, and an updated calendar file is attached."
     },
     "cancelled": {
       "subject": "Cancelled: {event} on {date}",
-      "preview": "Your meeting on {date} at {time} was cancelled.",
+      "preview": "Your meeting on {date} at {time} {zone} was cancelled.",
       "heading": "Your meeting was cancelled",
       "body": "The meeting below has been cancelled.",
       "bookAgain": "Book a new time"
     },
     "reminder": {
-      "subject": "Reminder: {event} on {date} at {time}",
-      "preview": "Your meeting starts on {date} at {time}.",
+      "subject": "Reminder: {event} on {date} at {time} {zone}",
+      "preview": "Your meeting starts on {date} at {time} {zone}.",
       "heading": "Your meeting is coming up",
       "body": "This is a reminder about your upcoming meeting."
     },
     "partner": "Partner"
   },
+  "calendarEvent": {
+    "intro": "{event} booked through {brand} scheduling.",
+    "partner": "Partner",
+    "invitee": "Invitee",
+    "email": "Email",
+    "phone": "Phone",
+    "inviteeTimezone": "Invitee time zone",
+    "manage": "Need to make a change? Use the reschedule or cancel link in the confirmation email."
+  },
   "sms": {
     "reminder": "Reminder from {brand}: {event} on {date} at {time} {zone}.",
-    "partner": "Partner: {partner}.",
-    "join": "Join: {url}",
     "manage": "Reschedule or cancel: {url}",
     "optOut": "Reply STOP to opt out."
   },

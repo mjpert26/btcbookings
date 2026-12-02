@@ -8,6 +8,7 @@ import es from "../../../messages/es.json";
 import { LOCALE_LABELS, type Locale } from "@/i18n/locales";
 import { brand } from "@/theme/brand";
 import { accentStyle, headerParts, type PartnerDisplay } from "./branding";
+import { DocumentLang } from "./DocumentLang";
 
 const CATALOGS = { en, es } as const;
 
@@ -39,6 +40,7 @@ export async function PublicShell(props: {
   );
   return (
     <NextIntlClientProvider locale={props.locale} messages={clientMessages(props.locale)}>
+      <DocumentLang locale={props.locale} />
       <div lang={props.locale} className="relative isolate flex min-h-full flex-1 flex-col overflow-hidden" style={accentStyle(props.partner)}>
         {/* Decorative brand blobs (CSS only, so public pages stay fast on phones). */}
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">

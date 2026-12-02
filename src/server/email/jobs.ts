@@ -9,6 +9,7 @@ import { bookingById, bookingHosts, chainRoot, eventInfo, type BookingRow } from
 import { eventPath } from "@/server/booking/load";
 import { buildIcs } from "@/server/booking/ics";
 import { redactEmail, sendEmail, type OutgoingEmail } from "@/server/email/send";
+import { integrationSettings } from "@/server/settings/integrations";
 import { renderHostConflict, renderHostNotice, renderHostReminder, renderInviteeEmail, type RenderedEmail } from "@/server/email/render";
 import { partnerNameForEventType } from "@/server/email/partner";
 import { loadAgentReminderData, reminderDisabledReason, reminderSkipReason } from "@/server/email/reminders";
@@ -149,7 +150,7 @@ async function inviteeEmail(sql: Sql, p: Payload, b: BookingRow): Promise<{ rend
   const data = await buildInviteeData(sql, b);
   const rendered = await renderInviteeEmail(kind, data);
   if (kind !== "confirmed" && kind !== "rescheduled") return { rendered };
-  const { rootId, depth } = await chainRoot(sql, b.id);
+  const [{ rootId, depth }, emailFrom] = await Promise.all([chainRoot(sql, b.id), integrationSettings().then((s) => s.EMAIL_FROM)]);
   const loc = locationText(data);
   const ics = buildIcs({
     uid: `${rootId}@btc-scheduler`,
@@ -161,6 +162,8 @@ async function inviteeEmail(sql: Sql, p: Payload, b: BookingRow): Promise<{ rend
     location: loc.url ?? loc.text,
     url: data.manageUrl ?? undefined,
     organizerName: data.hostNames[0],
+    // The same sender address the email itself goes out from.
+    organizerEmail: emailFrom,
   });
   return { rendered, ics };
 }

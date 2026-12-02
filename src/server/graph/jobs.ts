@@ -123,6 +123,7 @@ export function payloadInput(data: NonNullable<Awaited<ReturnType<typeof loadBoo
   const { booking, hosts, answers } = data;
   return {
     bookingId: booking.id,
+    locale: booking.language,
     eventTypeName: booking.event_type_name,
     partnerName: partnerDisplayName(booking.team_name ? { name: booking.team_name } : null, booking.team_display_name),
     startAt: booking.start_at,

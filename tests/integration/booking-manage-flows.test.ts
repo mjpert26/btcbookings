@@ -167,6 +167,14 @@ describe("Spanish manage flow", () => {
       canReschedule: true,
     });
 
+    // During the meeting the page still shows the booking (and its join link), not "already taken place".
+    await sql`update app.bookings set start_at = now() - interval '5 minutes', end_at = now() + interval '25 minutes' where id = ${oldId}`;
+    expect(await getBookingByToken(r1.token)).toMatchObject({ status: "confirmed", isPast: true, hasEnded: false, canCancel: false, canReschedule: false });
+    await sql`update app.bookings set start_at = now() - interval '31 minutes', end_at = now() - interval '1 minute' where id = ${oldId}`;
+    expect(await getBookingByToken(r1.token)).toMatchObject({ isPast: true, hasEnded: true });
+    const startAt = new Date(Date.parse(futureSlot(2, 15)));
+    await sql`update app.bookings set start_at = ${startAt}, end_at = ${new Date(startAt.getTime() + 30 * 60_000)} where id = ${oldId}`;
+
     // Reschedule slots come from the Spanish pool's calendar.
     const range = { from: new Date(Date.parse(futureSlot(3, 0))), to: new Date(Date.parse(futureSlot(4, 0))) };
     const slots = await rescheduleSlots(r1.token, range);

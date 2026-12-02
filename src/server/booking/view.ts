@@ -109,6 +109,7 @@ export async function buildPublicView(db: Db, booking: BookingRow, now = Date.no
   ]);
   const language: Locale = isLocale(booking.language) ? booking.language : "en";
   const isPast = booking.start_at.getTime() <= now;
+  const hasEnded = booking.end_at.getTime() <= now;
   // "flagged" is an internal state; the invitee still has a confirmed meeting.
   const status = booking.status === "flagged" ? "confirmed" : booking.status;
   const live = status === "confirmed" && !isPast;
@@ -116,6 +117,7 @@ export async function buildPublicView(db: Db, booking: BookingRow, now = Date.no
   return {
     status,
     isPast,
+    hasEnded,
     start: booking.start_at.toISOString(),
     end: booking.end_at.toISOString(),
     durationMin: Math.round((booking.end_at.getTime() - booking.start_at.getTime()) / 60_000),

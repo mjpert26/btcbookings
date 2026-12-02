@@ -8,6 +8,7 @@ import { ManageBooking } from "./ManageBooking";
 import { Avatar, Card, IconClock, IconLocation } from "./bits";
 import { getPartnerBrandingForManageToken } from "@/server/teams/branding";
 import { visibleHosts } from "./branding";
+import { bookingHeading } from "./booking-state";
 
 const STATUS_HEADING_ID = "booking-status";
 
@@ -28,18 +29,15 @@ export async function BookingPage(props: { token: string; isNew: boolean; update
   const end = new Date(view.end);
   const when = formatWhen(start, end, view.inviteeTimezone, locale);
 
-  const state =
-    view.status === "cancelled"
-      ? { title: t("confirm.cancelledTitle"), body: t("confirm.cancelledBody"), tone: "muted" }
-      : view.status === "rescheduled"
-        ? { title: t("confirm.rescheduledTitle"), body: t("confirm.rescheduledBody"), tone: "muted" }
-        : view.isPast
-          ? { title: t("confirm.pastTitle"), body: t("confirm.pastBody"), tone: "muted" }
-          : props.isNew
-            ? { title: t("confirm.bookedTitle"), body: t("confirm.bookedBody"), tone: "success" }
-            : props.updated
-              ? { title: t("confirm.viewTitle"), body: tm("rescheduledDone"), tone: "success" }
-              : { title: t("confirm.viewTitle"), body: null, tone: "plain" };
+  const heading = bookingHeading(view, { isNew: props.isNew, updated: props.updated });
+  const state = {
+    cancelled: { title: t("confirm.cancelledTitle"), body: t("confirm.cancelledBody"), tone: "muted" },
+    rescheduled: { title: t("confirm.rescheduledTitle"), body: t("confirm.rescheduledBody"), tone: "muted" },
+    ended: { title: t("confirm.pastTitle"), body: t("confirm.pastBody"), tone: "muted" },
+    booked: { title: t("confirm.bookedTitle"), body: t("confirm.bookedBody"), tone: "success" },
+    updated: { title: t("confirm.viewTitle"), body: tm("rescheduledDone"), tone: "success" },
+    view: { title: t("confirm.viewTitle"), body: null, tone: "plain" },
+  }[heading];
 
   const where = tp(`location.${view.locationType}`);
   const live = view.status === "confirmed" && !view.isPast;

@@ -84,7 +84,10 @@ export type BookingStatusPublic = "confirmed" | "cancelled" | "rescheduled";
 /** What the invitee sees on /b/[token]. No ids, no emails of hosts, no internal flags. */
 export type PublicBookingView = {
   status: BookingStatusPublic;
+  /** The meeting has started: it can no longer be cancelled or rescheduled. */
   isPast: boolean;
+  /** The meeting has ended. Until then the page shows the booking and its join link. */
+  hasEnded: boolean;
   start: string;
   end: string;
   durationMin: number;

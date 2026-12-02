@@ -239,3 +239,72 @@ describe("bookingOptions().liveBusy on reschedule", () => {
     expect(await hostsOf(r2.token)).toEqual([host.id]);
   });
 });
+
+describe("bookingOptions().liveBusy on a reschedule that overlaps the current time", () => {
+  /** A 60-minute page on a 30-minute grid, so a booking can move by half an hour. */
+  async function hourEvent(owner: { userId?: string; teamId?: string }, mode?: "round_robin") {
+    const ev = await makeEvent(sql, owner, { durations: [60], ...(mode ? { mode } : {}) });
+    await sql`update app.event_types set slot_interval_min = 30 where id = ${ev.id}`;
+    return ev;
+  }
+  const hourInput = (owner: BookingInput["owner"], slug: string, start: string): BookingInput => ({ ...input(owner, slug, start), durationMin: 60 });
+
+  it("does not count the booking's own Outlook event against its new time", async () => {
+    const host = await makeHost(sql);
+    const ev = await hourEvent({ userId: host.id });
+    const start = futureSlot(2, 15);
+    const startMs = Date.parse(start);
+    const r1 = await createBooking(hourInput({ kind: "user", slug: host.slug }, ev.slug, start));
+    const own = { start: startMs, end: startMs + 60 * MIN };
+    const other = { start: startMs + 120 * MIN, end: startMs + 150 * MIN };
+
+    // A second event at exactly the same time is a real conflict: only the booking's own event is ignored.
+    liveCalendars({ [host.email]: [own, { ...own }] });
+    await expect(rescheduleByInvitee(r1.token, { start: futureSlot(2, 15, 30) }, bookingOptions())).rejects.toBeInstanceOf(SlotTakenError);
+
+    // The host's other meetings still count.
+    liveCalendars({ [host.email]: [own, other] });
+    await expect(rescheduleByInvitee(r1.token, { start: futureSlot(2, 16, 30) }, bookingOptions())).rejects.toBeInstanceOf(SlotTakenError);
+    expect(await hostsOf(r1.token)).toEqual([host.id]);
+
+    // Moving by half an hour overlaps only the booking's own event, which the move replaces.
+    const r2 = await rescheduleByInvitee(r1.token, { start: futureSlot(2, 15, 30) }, bookingOptions());
+    expect(r2.view.start).toBe(new Date(futureSlot(2, 15, 30)).toISOString());
+    expect(await hostsOf(r2.token)).toEqual([host.id]);
+  });
+
+  it("ignores the booking's own event in the cache fallback when Outlook fails", async () => {
+    const host = await makeHost(sql);
+    const ev = await hourEvent({ userId: host.id });
+    const start = futureSlot(2, 15);
+    const r1 = await createBooking(hourInput({ kind: "user", slug: host.slug }, ev.slug, start));
+    const [booking] = await sql<{ id: string }[]>`select id from app.bookings`;
+    // The booking's own Outlook event, as the delta sync caches it (tagged with the booking id).
+    await sql`
+      insert into app.busy_blocks (user_id, graph_event_id, booking_id, start_at, end_at, show_as)
+      values (${host.id}, 'own-event', ${booking.id}, ${start}, ${new Date(Date.parse(start) + 60 * MIN)}, 'busy')
+    `;
+    mock.on("POST", GET_SCHEDULE, graphError(503, "ServiceUnavailable"));
+
+    const r2 = await rescheduleByInvitee(r1.token, { start: futureSlot(2, 15, 30) }, bookingOptions());
+    expect(r2.view.start).toBe(new Date(futureSlot(2, 15, 30)).toISOString());
+    expect(scheduleCalls()).toHaveLength(1);
+  });
+
+  it("keeps the original round-robin host when only the booking's own event overlaps", async () => {
+    const a = await makeHost(sql);
+    const b = await makeHost(sql);
+    const team = await makeTeam(sql, [a.id, b.id]);
+    const ev = await hourEvent({ teamId: team.id }, "round_robin");
+    const start = futureSlot(2, 15);
+    const startMs = Date.parse(start);
+    const r1 = await createBooking(hourInput({ kind: "team", slug: team.slug }, ev.slug, start));
+    const [original] = await hostsOf(r1.token);
+    const originalHost = original === a.id ? a : b;
+    liveCalendars({ [originalHost.email]: [{ start: startMs, end: startMs + 60 * MIN }] });
+
+    const r2 = await rescheduleByInvitee(r1.token, { start: futureSlot(2, 15, 30) }, bookingOptions());
+    expect(await hostsOf(r2.token)).toEqual([original]);
+    expect(await sql`select id from app.jobs where kind = 'graph_event_delete'`).toHaveLength(1);
+  });
+});

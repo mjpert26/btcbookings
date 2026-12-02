@@ -30,6 +30,7 @@ import {
   SlotTakenError,
   type BookingOptions,
   type BookingResult,
+  type LiveBusyBlock,
   type PublicBookingView,
   type PublicSlot,
 } from "@/server/booking/types";
@@ -123,6 +124,28 @@ export async function rescheduleSlots(
 }
 
 /**
+ * Live busy blocks without the Outlook event of the booking being moved. getSchedule (and
+ * its busy_blocks fallback) reports that event as busy for the booking's hosts, which would
+ * refuse any new time that overlaps the current one. For each old host, one block that
+ * matches the booking's start and end exactly is dropped; every other block still counts.
+ */
+function withoutOwnEvent(
+  liveBusy: Record<string, LiveBusyBlock[]> | null,
+  hostUserIds: string[],
+  startMs: number,
+  endMs: number,
+): Record<string, LiveBusyBlock[]> | null {
+  if (!liveBusy) return liveBusy;
+  const out = { ...liveBusy };
+  for (const userId of hostUserIds) {
+    const blocks = out[userId] ?? [];
+    const i = blocks.findIndex((b) => b.start.getTime() === startMs && b.end.getTime() === endMs);
+    if (i >= 0) out[userId] = blocks.filter((_, j) => j !== i);
+  }
+  return out;
+}
+
+/**
  * Moves a booking to a new time in one transaction: the old booking becomes
  * 'rescheduled' with inactive hosts, and a new linked booking is confirmed. Round-robin
  * prefers the original host when free. The Salesforce lead is carried over (sf_lead_id
@@ -176,7 +199,7 @@ export async function rescheduleByInvitee(
         startMs,
         durationMin,
         now,
-        liveBusy,
+        liveBusy: withoutOwnEvent(liveBusy, oldHosts.map((h) => h.user_id), old.start_at.getTime(), old.end_at.getTime()),
         lockMembers: true,
         excludeBookingId: id,
       });

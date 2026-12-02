@@ -17,7 +17,7 @@ const RETRY_ERRORS: Record<string, string> = {
   "42501": "You do not have permission to do that.",
   P0002: "Job not found.",
   "22023": "Only Outlook event and email jobs can be retried here.",
-  "55000": "Only dead jobs can be retried. It may have been retried already.",
+  "55000": "This job can no longer be retried. It may have been retried already, or it no longer applies.",
 };
 
 export async function retryDeadJobAction(_prev: ActionState, fd: FormData): Promise<ActionState> {

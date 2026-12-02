@@ -673,6 +673,38 @@ describe("failure visibility", () => {
     expect(await failures(stranger.id)).toEqual([]);
   });
 
+  it("hides and refuses a dead removal once the host is an active host of the live booking again", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const rep = await host();
+    const left = await host();
+    // The booking came back to rep (round-robin): rep's upsert adopted the old tagged event.
+    const et = await makeIndividualEventType(sql, rep.id);
+    const start = inDays(3);
+    const booking = await makeBooking(sql, {
+      eventTypeId: et,
+      start,
+      end: new Date(start.getTime() + 1800_000),
+      hosts: [{ userId: rep.id, graphEventId: "AAMk-live" }, { userId: left.id, role: "collective", graphEventId: "AAMk-left" }],
+    });
+    await sql`update app.booking_hosts set active = false, reassigned_at = now() where booking_id = ${booking} and user_id = ${left.id}`;
+    const stale = await deadJob({ kind: "graph_event_delete", bookingId: booking, payload: { bookingId: booking, userId: rep.id, graphEventId: "AAMk-live" } });
+    const applies = await deadJob({ kind: "graph_event_delete", bookingId: booking, payload: { bookingId: booking, userId: left.id, graphEventId: "AAMk-left" } });
+
+    const failures = await withUser(admin.id, (tx) => tx<{ id: string; user_id: string }[]>`select id, user_id from app.booking_outlook_delete_failures(${booking})`);
+    expect(failures).toEqual([{ id: applies, user_id: left.id }]);
+    const list = await withUser(admin.id, (tx) => listRetryableDeadJobs(tx));
+    expect(list.map((j) => j.id)).toEqual([applies]);
+
+    await expect(retryDeadJob(admin, stale)).rejects.toMatchObject({ code: "55000" });
+    const [row] = await sql<{ status: string }[]>`select status from app.jobs where id = ${stale}`;
+    expect(row.status).toBe("dead");
+    expect(await retryDeadJob(admin, applies)).toMatchObject({ status: "pending" });
+
+    // Once the booking is cancelled the removal applies again.
+    await sql`update app.bookings set status = 'cancelled' where id = ${booking}`;
+    expect(await retryDeadJob(admin, stale)).toMatchObject({ status: "pending" });
+  });
+
   it("records when a connection's status changes, not when other columns change", async () => {
     const u = await makeUser(sql);
     await sql`update app.calendar_connections set status_changed_at = ${hoursAgo(5)} where user_id = ${u.id}`;

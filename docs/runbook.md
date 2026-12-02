@@ -85,6 +85,8 @@ When a `graph_event_upsert` or `graph_event_delete` job goes dead, the alerts cr
 
 The email links to the booking (`/bookings/{id}`), which shows the failure next to the host with **Retry Outlook change** for admins. A host removed from the booking can no longer open it, so their email points to the Admin overview, which lists retryable dead jobs. One email goes out per booking, operation and host; none for bookings that have ended or hosts who are no longer active users. If an admin retry of the job has succeeded before the email is sent, the email is skipped (`outlook_job_recovered`).
 
+A removal no longer applies once its host is an active host of the live (confirmed or flagged) booking again, for example after a round-robin booking was reassigned back to them: their Outlook event may be the live one. The delete job then finishes as skipped (`host_active_again`) instead of deleting it, the booking page and the Admin overview no longer list the dead removal, and **Retry** refuses it (`app.outlook_delete_superseded`).
+
 ---
 
 ## Queue sync stale or the safety rail tripped

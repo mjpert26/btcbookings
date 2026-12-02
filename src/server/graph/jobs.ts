@@ -209,6 +209,10 @@ async function upsertEvent(job: JobRow, ctx: JobContext) {
 
 async function deleteEvent(job: JobRow, ctx: JobContext) {
   const { bookingId, userId, graphEventId } = parsePayload(deletePayload, job);
+  // The booking came back to this host (for example a second round-robin reassignment) and
+  // its upsert may have adopted the old event: deleting now would cancel the live meeting.
+  const [superseded] = await service()<{ yes: boolean }[]>`select app.outlook_delete_superseded(${bookingId}, ${userId}) as yes`;
+  if (superseded?.yes) return { result: { skipped: "host_active_again" } };
   let id = graphEventId ?? null;
   if (!id) {
     const [row] = await service()<{ graph_event_id: string | null }[]>`

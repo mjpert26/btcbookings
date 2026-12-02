@@ -67,8 +67,9 @@ export type RetryableDeadJob = {
 /**
  * Dead jobs of the kinds the overview can retry (RETRYABLE_DEAD_KINDS) that died in the
  * last DEAD_JOB_DAYS, newest first. An Outlook upsert is left out once a newer upsert job
- * exists for its booking (the reconcile cron or an earlier retry queued one). Run as an
- * admin under withUser.
+ * exists for its booking (the reconcile cron or an earlier retry queued one). An Outlook
+ * removal is left out while its host is an active host of the live booking again
+ * (app.outlook_delete_superseded). Run as an admin under withUser.
  */
 export async function listRetryableDeadJobs(db: Db, limit = 25): Promise<RetryableDeadJob[]> {
   return db<RetryableDeadJob[]>`
@@ -84,6 +85,10 @@ export async function listRetryableDeadJobs(db: Db, limit = 25): Promise<Retryab
           select 1 from app.jobs n
           where n.kind = 'graph_event_upsert' and n.booking_id = j.booking_id and n.created_at > j.created_at
         )
+      )
+      and not (
+        j.kind = 'graph_event_delete'
+        and app.outlook_delete_superseded(j.booking_id, app.try_uuid(j.payload ->> 'userId'))
       )
     order by j.updated_at desc, j.id
     limit ${limit}

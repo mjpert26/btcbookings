@@ -94,6 +94,29 @@ describe("Outlook event retries", () => {
   });
 });
 
+describe("Outlook removals that no longer apply", () => {
+  it("does not delete the event of a host who is an active host of the live booking again", async () => {
+    const host = await makeUser(sql);
+    const et = await makeIndividualEventType(sql, host.id);
+    const start = inDays(3);
+    const bookingId = await makeBooking(sql, { eventTypeId: et, start, end: new Date(start.getTime() + 1800_000), hosts: [{ userId: host.id, graphEventId: "AAMk-live" }] });
+    mock.on("DELETE", /\/me\/events\//, new Response(null, { status: 204 }));
+    // A delete queued when the host left the booking, still retrying after the booking came back to them.
+    await enqueue(sql, { kind: "graph_event_delete", payload: { bookingId, userId: host.id, graphEventId: "AAMk-live" }, bookingId });
+    await runJobs(graphHandlers, { sql, deadlineMs: 5000 });
+
+    expect(mock.callsTo("DELETE", /\/me\/events\//)).toHaveLength(0);
+    const [job] = await sql<{ status: string; result: Record<string, unknown> }[]>`select status, result from app.jobs where kind = 'graph_event_delete'`;
+    expect(job).toMatchObject({ status: "succeeded", result: { skipped: "host_active_again" } });
+
+    // The same delete runs once the booking is cancelled.
+    await sql`update app.bookings set status = 'cancelled' where id = ${bookingId}`;
+    await enqueue(sql, { kind: "graph_event_delete", payload: { bookingId, userId: host.id, graphEventId: "AAMk-live" }, bookingId });
+    await runJobs(graphHandlers, { sql, deadlineMs: 5000 });
+    expect(mock.callsTo("DELETE", /\/me\/events\/AAMk-live$/)).toHaveLength(1);
+  });
+});
+
 describe("reconcileMissingEvents", () => {
   async function setup() {
     const host = await makeUser(sql);

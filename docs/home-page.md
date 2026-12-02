@@ -10,6 +10,7 @@ Signed-in employees who open `/` are still redirected to `/dashboard`. Staff sig
 - **New here?** A button that opens the new-business page (a team round-robin or collective page). It is shown only when that page is configured in Admin > Home page and active.
 - **Language.** English or Spanish, chosen like other pages without an explicit language: the `btc_locale` cookie, else the browser's `Accept-Language` (`src/i18n/request.ts`). The button in the header switches language by setting the cookie. Spanish visitors are sent to the Spanish variant of the destination page when an active one exists, otherwise to the page itself. Texts are in the `home` namespace of `messages/en.json` and `messages/es.json`.
 - The page keeps the Aurora background and brand tokens, works at phone width, and is fully usable with a keyboard. Cloudflare Turnstile is shown under the field when the site key is set.
+- Contrast: the aurora brightness (1.0), the dark halo behind the headline and the dark navy card surfaces keep all text at WCAG AA contrast over every aurora frame. Re-measure contrast after changing any of them.
 
 ## Routing rules
 
@@ -41,12 +42,12 @@ Only a relative path (`/{user}/{event}`, `/t/{team}/{event}`, with `/es` for Spa
 1. `Origin` must equal `APP_BASE_URL` (403 `forbidden`).
 2. At most 5 requests per hashed IP per 10 minutes (429 `rate_limited`).
 3. Zod body: `email` (at most 254 characters, a valid address), `turnstileToken`, `lang` (`en` or `es`, default `en`) (400 `invalid`).
-4. At most 3 requests per email per 10 minutes, keyed by a hash of the email.
-5. Turnstile with action `lookup`, skipped when no secret key is set (400 `verification_failed`).
-6. A global cap of 1000 lookups per day. At the cap the Salesforce lookup is skipped and the visitor is routed as new, so the page still works.
+4. Turnstile with action `lookup`, skipped when no secret key is set (400 `verification_failed`). Failures that point at the configuration are recorded in Admin > Errors (`TurnstileConfigurationError`, see `docs/runbook.md`).
+5. At most 3 requests per email per 10 minutes, keyed by a hash of the email. This runs after Turnstile, so unverified requests cannot use up an email's allowance.
+6. A global cap of 1000 lookups per day. It counts lookups, because each one costs a Salesforce call whatever its result. At the cap the Salesforce lookup is skipped and the visitor is routed as new, so the page still works; the first refusal of the UTC day records a `DailyCapReached` entry in Admin > Errors.
 7. Lookup, decision and destination.
 
-The answer is always `200 { "next": string | null }`, whatever the outcome. It never says whether the email was found and never contains ids, emails, names, the route or the renewal book. n8n failures, timeouts (5 seconds), invalid answers and a missing token all route as new. Logs contain only a short reason such as `status_502` or `timeout`, never the email.
+The answer is always `200 { "next": string | null }`, whatever the outcome. The body has no "found" flag and never contains ids, emails, names, the route or the renewal book, but the path itself shows where the email was routed (see [Privacy and abuse](#privacy-and-abuse)). n8n failures, timeouts (5 seconds), invalid answers and a missing token all route as new. Logs contain only a short reason such as `status_502` or `timeout`, never the email.
 
 ## Configuration: Admin > Home page
 
@@ -113,7 +114,13 @@ To rotate the token, follow "Rotating a key" in `docs/settings.md` and update th
 
 ## Privacy and abuse
 
-The redirect is instant, like Calendly's routing form: anyone who knows a customer's email can open that customer's advisor's booking page. That page is public anyway; the response never confirms whether the email exists in Salesforce and never reveals names, emails, the route or the book. Abuse is limited by the same-origin check, Turnstile (when configured), per-IP and per-email rate limits, and the daily lookup cap, after which no Salesforce lookups are made.
+The redirect is instant, like Calendly's routing form, without email verification. The destination therefore reveals information about the email that was entered:
+
+- a rep's personal page means the email is known in Salesforce (an open deal or lead, or a renewal customer with a preferred rep) and shows who that person's rep is;
+- a renewal page means the email belongs to a funded or renewal customer;
+- the new-business page means the email is unknown, or the lookup failed or was skipped.
+
+Anyone who knows or guesses a customer's email can learn this. This was accepted before launch: the business chose instant routing, as Calendly provided, over emailing the booking link to the address entered. The response body still contains no names, emails, ids, the route or the renewal book, and the booking pages it links to are public. Abuse is limited by the same-origin check, Turnstile (when configured), per-IP and per-email rate limits, and the daily lookup cap, after which no Salesforce lookups are made.
 
 ## Files
 

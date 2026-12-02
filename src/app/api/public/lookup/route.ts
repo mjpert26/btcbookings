@@ -33,9 +33,11 @@ const bodySchema = z.object({
  * POST /api/public/lookup. The home page's "Already applied or already a customer?" form:
  * looks the email up in Salesforce (through n8n) and answers with the booking page to open.
  *
- * The answer is always { next: string | null } with status 200, whatever the outcome: it never
- * says whether the email was found, and never contains ids, emails, names, the route or the
- * renewal book. `next` is a relative path. Failures of the lookup route the visitor as new.
+ * The answer is always { next: string | null } with status 200, whatever the outcome. It has no
+ * "found" flag and never contains ids, emails, names, the route or the renewal book, but the
+ * destination itself shows whether the email is known and who the rep is (instant routing, as
+ * in Calendly; accepted in docs/home-page.md). `next` is a relative path. Failures of the
+ * lookup route the visitor as new.
  */
 export async function POST(req: NextRequest) {
   if (!sameOrigin(req)) return jsonError(403, "forbidden");

@@ -34,11 +34,14 @@ import {
  *    sync has not succeeded for over an hour, and open queue-sync alerts (app.sync_alerts)
  *    raised recently.
  * 2. Records each in app.alert_state; only conditions recorded by this run are reported, so
- *    each is reported once even when runs overlap.
+ *    each is reported once even when runs overlap. While the admin channel or the bot token
+ *    is not set, nothing is recorded, so the conditions of the lookback window are posted
+ *    once Slack is set up.
  * 3. Enqueues one slack_admin_alert job with the message (when the admin channel and the bot
  *    token are set), a reconnect email to each host whose connection broke, and, for dead
  *    Outlook event jobs, the host_outlook_failed email to the host regardless of their
- *    notification setting (FB-08).
+ *    notification setting (FB-08). The emails have idempotency keys, so a condition seen by
+ *    several runs is emailed once.
  *
  * Dead delta syncs are reported once per mailbox and failure streak (see deadJobKey), and
  * not at all once a later sync of the mailbox has succeeded.
@@ -71,9 +74,19 @@ export type AlertReport = {
 
 type Category = "error" | "job_dead" | "connection_broken" | "delta_stale" | "sync_alert";
 
-/** Records the keys in app.alert_state and returns those that were not recorded before. */
-async function claim(tx: Tx, category: Category, keys: string[]): Promise<Set<string>> {
+/**
+ * Records the keys in app.alert_state and returns those that were not recorded before. With
+ * `record` false (Slack not set up) it only returns the keys not recorded yet.
+ */
+async function claim(tx: Tx, category: Category, keys: string[], record: boolean): Promise<Set<string>> {
   if (!keys.length) return new Set();
+  if (!record) {
+    const rows = await tx<{ key: string }[]>`
+      select k as key from unnest(${keys}::text[]) as k
+      where not exists (select 1 from app.alert_state s where s.key = k)
+    `;
+    return new Set(rows.map((r) => r.key));
+  }
   const rows = await tx<{ key: string }[]>`
     insert into app.alert_state (key, category)
     select k, ${category}::text from unnest(${keys}::text[]) as k
@@ -83,7 +96,7 @@ async function claim(tx: Tx, category: Category, keys: string[]): Promise<Set<st
   return new Set(rows.map((r) => r.key));
 }
 
-async function newErrors(tx: Tx): Promise<NewErrorAlert[]> {
+async function newErrors(tx: Tx, record: boolean): Promise<NewErrorAlert[]> {
   const rows = await tx<{ id: string; source: string; route: string | null; error_name: string; message: string }[]>`
     select e.id, e.source, e.route, e.error_name, e.message
     from app.error_log e
@@ -91,7 +104,7 @@ async function newErrors(tx: Tx): Promise<NewErrorAlert[]> {
     order by e.first_seen_at, e.id
     limit 200
   `;
-  const fresh = await claim(tx, "error", rows.map((r) => `error:${r.id}`));
+  const fresh = await claim(tx, "error", rows.map((r) => `error:${r.id}`), record);
   return rows
     .filter((r) => fresh.has(`error:${r.id}`))
     .map((r) => ({ source: r.source, route: r.route, errorName: r.error_name, message: r.message }));
@@ -125,7 +138,7 @@ function deadJobKey(r: DeadRow): string {
  * Dead jobs not reported before. A delta sync that died before a later sync of the same
  * mailbox succeeded has recovered and is left out.
  */
-async function newDeadJobs(tx: Tx): Promise<DeadRow[]> {
+async function newDeadJobs(tx: Tx, record: boolean): Promise<DeadRow[]> {
   const rows = await tx<DeadRow[]>`
     select j.id, j.kind, j.attempts, j.last_error, j.booking_id, j.payload, u.id as user_id, u.name as user_name,
            cc.last_synced_at
@@ -139,7 +152,7 @@ async function newDeadJobs(tx: Tx): Promise<DeadRow[]> {
     order by j.updated_at, j.id
     limit 1000
   `;
-  const fresh = await claim(tx, "job_dead", [...new Set(rows.map(deadJobKey))]);
+  const fresh = await claim(tx, "job_dead", [...new Set(rows.map(deadJobKey))], record);
   return rows.filter((r) => fresh.has(deadJobKey(r)));
 }
 
@@ -198,7 +211,7 @@ async function notifyHost(tx: Tx, job: DeadRow): Promise<boolean> {
 
 type BrokenRow = { user_id: string; name: string; slug: string; broken_at: Date; last_error: string | null };
 
-async function newBrokenConnections(tx: Tx): Promise<BrokenRow[]> {
+async function newBrokenConnections(tx: Tx, record: boolean): Promise<BrokenRow[]> {
   const rows = await tx<BrokenRow[]>`
     select cc.user_id, u.name, u.slug, cc.broken_at, cc.last_error
     from app.calendar_connections cc join app.users u on u.id = cc.user_id and u.is_active
@@ -207,7 +220,7 @@ async function newBrokenConnections(tx: Tx): Promise<BrokenRow[]> {
     limit 200
   `;
   const key = (r: BrokenRow) => `connection_broken:${r.user_id}:${r.broken_at.getTime()}`;
-  const fresh = await claim(tx, "connection_broken", rows.map(key));
+  const fresh = await claim(tx, "connection_broken", rows.map(key), record);
   return rows.filter((r) => fresh.has(key(r)));
 }
 
@@ -218,7 +231,7 @@ type StaleRow = { user_id: string; name: string; slug: string; last_synced_at: D
  * since the connection became healthy (status_changed_at) also counts as a sync, so a
  * reconnected calendar is not reported before its first sync is due.
  */
-async function newStaleSyncs(tx: Tx): Promise<StaleRow[]> {
+async function newStaleSyncs(tx: Tx, record: boolean): Promise<StaleRow[]> {
   const rows = await tx<StaleRow[]>`
     select cc.user_id, u.name, u.slug, cc.last_synced_at
     from app.calendar_connections cc join app.users u on u.id = cc.user_id and u.is_active
@@ -230,7 +243,7 @@ async function newStaleSyncs(tx: Tx): Promise<StaleRow[]> {
   const keys = rows.map((r) => `delta_stale:${r.user_id}`);
   // A connection that synced again (or is no longer healthy) is reported again if it stalls later.
   await tx`delete from app.alert_state where category = 'delta_stale' and not (key = any(${keys}::text[]))`;
-  const fresh = await claim(tx, "delta_stale", keys);
+  const fresh = await claim(tx, "delta_stale", keys, record);
   return rows.filter((r) => fresh.has(`delta_stale:${r.user_id}`));
 }
 
@@ -242,7 +255,7 @@ type SyncAlertRow = { id: string; kind: string; team_id: string | null; team_nam
  * reported again; one raised after the previous was resolved is new. Alerts resolved before
  * the run are left out.
  */
-async function newSyncAlerts(tx: Tx): Promise<SyncAlertRow[]> {
+async function newSyncAlerts(tx: Tx, record: boolean): Promise<SyncAlertRow[]> {
   const rows = await tx<SyncAlertRow[]>`
     select a.id, a.kind, a.team_id, t.name as team_name, a.detail
     from app.sync_alerts a left join app.teams t on t.id = a.team_id
@@ -250,7 +263,7 @@ async function newSyncAlerts(tx: Tx): Promise<SyncAlertRow[]> {
     order by a.created_at, a.id
     limit 200
   `;
-  const fresh = await claim(tx, "sync_alert", rows.map((r) => `sync_alert:${r.id}`));
+  const fresh = await claim(tx, "sync_alert", rows.map((r) => `sync_alert:${r.id}`), record);
   return rows.filter((r) => fresh.has(`sync_alert:${r.id}`));
 }
 
@@ -278,11 +291,12 @@ export async function runAlerts(opts: { sql?: Sql; target?: AlertTarget } = {}):
       where category <> 'delta_stale' and created_at < now() - make_interval(days => ${ALERT_STATE_RETENTION_DAYS})
     `;
 
-    const errors = await newErrors(tx);
-    const deadRows = await newDeadJobs(tx);
-    const broken = await newBrokenConnections(tx);
-    const stale = await newStaleSyncs(tx);
-    const syncRows = await newSyncAlerts(tx);
+    const record = Boolean(target.channel && target.slackConfigured);
+    const errors = await newErrors(tx, record);
+    const deadRows = await newDeadJobs(tx, record);
+    const broken = await newBrokenConnections(tx, record);
+    const stale = await newStaleSyncs(tx, record);
+    const syncRows = await newSyncAlerts(tx, record);
 
     const deadJobs: DeadJobAlert[] = [];
     let hostNotices = 0;
@@ -322,7 +336,7 @@ export async function runAlerts(opts: { sql?: Sql; target?: AlertTarget } = {}):
     );
 
     let queued = false;
-    if (text && target.channel && target.slackConfigured) {
+    if (text && record) {
       const payload: JobPayloads["slack_admin_alert"] = { text };
       queued = (await enqueue(tx, { kind: "slack_admin_alert", payload })) !== null;
     }

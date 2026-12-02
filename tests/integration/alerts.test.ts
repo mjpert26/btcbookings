@@ -184,7 +184,7 @@ describe("alert selection", () => {
     expect(other).toBeTruthy();
   });
 
-  it("skips Slack quietly when the channel or the bot token is unset, but still records conditions and emails hosts", async () => {
+  it("skips Slack quietly when the channel or the bot token is unset, emails hosts once, and reports the conditions once Slack is set", async () => {
     const broken = await makeUser(sql, { calendar: "broken" });
     await sql`update app.calendar_connections set broken_at = now() where user_id = ${broken.id}`;
     const noChannel = await runAlerts({ target: { channel: null, slackConfigured: true } });
@@ -193,10 +193,16 @@ describe("alert selection", () => {
 
     await logError(new Error("later"), { source: "route", route: "/y" });
     const noToken = await runAlerts({ target: { channel: "C1", slackConfigured: false } });
-    expect(noToken).toMatchObject({ errors: 1, queued: false });
+    expect(noToken).toMatchObject({ errors: 1, brokenConnections: 1, reconnectEmails: 0, queued: false });
     expect(await alertJobs()).toHaveLength(0);
+    expect(await sql`select 1 from app.jobs where kind = 'outlook_reconnect_email'`).toHaveLength(1);
+    expect(await sql`select 1 from app.alert_state`).toHaveLength(0);
 
-    // Configured later: conditions already recorded are not reported again.
+    // Configured later: what happened within the lookback while Slack was unset is reported, once.
+    const configured = await runAlerts({ target: SLACK });
+    expect(configured).toMatchObject({ errors: 1, brokenConnections: 1, reconnectEmails: 0, queued: true });
+    const [alert] = await alertJobs();
+    expect(alert.payload.text).toContain("later");
     expect(await runAlerts({ target: SLACK })).toMatchObject({ errors: 0, brokenConnections: 0, queued: false });
   });
 

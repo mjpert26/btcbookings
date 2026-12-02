@@ -63,7 +63,10 @@ Slack channel (`SLACK_ADMIN_NOTIFY_CHANNEL`) by the alerts cron (`/api/cron/aler
 (`app.alert_state` key `sync_alert:<alert id>`), with a link to the team's sync page. An open
 alert that a later snapshot refreshes is not posted again; an alert raised again after it was
 resolved is a new alert and is posted. Alerts resolved before the next run, and alerts raised
-more than 24 hours before it (for example before this was deployed), are not posted.
+more than 24 hours before it (for example before this was deployed), are not posted. While
+the admin channel or the bot token is not set, the cron records nothing, so once both are set
+its next run posts every condition of the last 24 hours (host and reconnect emails still go
+out right away, once each).
 
 ## Slack
 

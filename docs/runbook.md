@@ -17,6 +17,36 @@ select source, route, error_name, message, occurrences, last_seen_at from app.er
 
 ---
 
+## Applying migrations that lock busy tables
+
+Migrations run before the code deploys, while bookings are live. Plain `create index` holds a lock on `app.jobs` that blocks every booking transaction (each one inserts jobs) and the job worker for the whole build, and `alter table ... add column` on `app.calendar_connections` waits for, and then blocks, every reader of that table, including slot computation for public pages. For the launch migrations:
+
+1. Before applying `20261202100000_jobs_worker_indexes.sql` and `20261202110000_ops_alerts.sql`, build their `app.jobs` indexes by hand without blocking writes. Run each statement on its own (not in a transaction). The migrations use `create index if not exists`, so they then skip them.
+
+   ```sql
+   create index concurrently if not exists jobs_running_lock_idx on app.jobs (locked_until) where status = 'running';
+   create index concurrently if not exists jobs_delta_open_idx on app.jobs ((payload ->> 'userId'))
+     where kind = 'graph_delta_sync' and status in ('pending', 'running', 'failed');
+   create index concurrently if not exists jobs_dead_updated_idx on app.jobs (updated_at) where status = 'dead';
+   ```
+
+   If a concurrent build fails, it leaves an invalid index: drop it (`drop index concurrently app.<name>;`) and run the statement again.
+2. Apply `20261202100000_jobs_worker_indexes.sql` and `20261202100100_audit_history_reschedule_lookup_reapply.sql` in the SQL editor, each followed by `insert into public.app_migrations (name) values ('<file name>');`. (`pnpm db:migrate` would go straight on to `20261202110000` without a lock timeout.)
+3. Apply `20261202110000_ops_alerts.sql` at low traffic in the SQL editor, wrapped so that it gives up instead of queueing behind a long lock:
+
+   ```sql
+   begin;
+   set local lock_timeout = '3s';
+   -- contents of 20261202110000_ops_alerts.sql
+   insert into public.app_migrations (name) values ('20261202110000_ops_alerts.sql');
+   commit;
+   ```
+
+   If it fails with a lock timeout, nothing was applied: wait a minute and run it again.
+4. Apply the remaining migrations with `pnpm db:migrate`, which skips the recorded files.
+
+---
+
 ## Graph subscriptions lapsed
 
 **Symptoms.** Busy time added in Outlook does not block slots until the 15-minute delta sync runs. Bookings deleted in Outlook are detected late. Admin overview shows connections with an expired subscription.

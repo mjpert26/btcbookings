@@ -7,7 +7,6 @@ import { enqueue } from "@/server/jobs/queue";
 import { cancelPendingReminders } from "@/server/booking/side-effects";
 import { GraphError, graphQuery, type GraphEvent } from "@/server/graph/client";
 import { CalendarConnectionBroken } from "@/server/graph/tokens";
-import { deltaBucket } from "@/server/graph/subscriptions";
 import {
   collectPages,
   graphUtc,
@@ -158,18 +157,64 @@ export async function syncDelta(userId: string, now = new Date()): Promise<Delta
   });
 }
 
-/** Enqueues graph_delta_sync for every healthy connection (the 15-minute cron). */
+/**
+ * Enqueues a graph_delta_sync job for the user unless one is already waiting to run
+ * (pending, or failed and waiting for its retry). Each user therefore has at most one
+ * waiting delta job, however many change notifications and cron runs arrive. A running job
+ * does not count: it may have read Outlook before the change that led to this call, so one
+ * follow-up job may wait behind it.
+ *
+ * A waiting pending job due later than `runAt` (default now) is moved forward to it, so a
+ * change notification never waits for a staggered periodic sync. A job waiting for its
+ * retry keeps its backoff.
+ *
+ * Call it inside a transaction: a per-user advisory lock, held until commit, keeps
+ * concurrent callers from both inserting. `key` (for example the 30-second notification
+ * bucket) becomes part of the idempotency key. Returns the new job id, or null when a
+ * waiting job already covers the request.
+ */
+export async function enqueueDeltaSync(tx: Tx, userId: string, opts: { key: string; runAt?: Date }): Promise<string | null> {
+  await tx`select pg_advisory_xact_lock(hashtextextended(${`graph_delta_sync:${userId}`}, 0))`;
+  const [waiting] = await tx<{ id: string; status: "pending" | "failed"; run_at: Date }[]>`
+    select id, status, run_at from app.jobs
+    where kind = 'graph_delta_sync' and payload ->> 'userId' = ${userId} and status in ('pending', 'failed')
+    order by run_at
+    limit 1
+  `;
+  if (waiting) {
+    const runAt = opts.runAt ?? new Date();
+    if (waiting.status === "pending" && runAt < waiting.run_at) {
+      await tx`update app.jobs set run_at = ${runAt} where id = ${waiting.id} and status = 'pending'`;
+    }
+    return null;
+  }
+  return enqueue(tx, {
+    kind: "graph_delta_sync",
+    payload: { userId },
+    idempotencyKey: `delta:${userId}:${opts.key}`,
+    runAt: opts.runAt,
+  });
+}
+
+/** Interval of the periodic delta sync (the /api/cron/graph-delta schedule). */
+export const PERIODIC_DELTA_MS = 15 * 60_000;
+/** The periodic syncs of one run are spread over this time, so they do not reach the delta worker as one burst. */
+export const PERIODIC_SPREAD_MS = 10 * 60_000;
+
+/**
+ * Enqueues graph_delta_sync for every healthy connection (the 15-minute cron), skipping
+ * users who already have a waiting delta job. Due times are spread evenly over
+ * PERIODIC_SPREAD_MS. Returns the number of jobs enqueued.
+ */
 export async function enqueueDeltaForHealthy(now = Date.now()): Promise<number> {
-  const sql = service();
-  const rows = await sql<{ user_id: string }[]>`select user_id from app.calendar_connections where status = 'healthy'`;
+  const rows = await service()<{ user_id: string }[]>`
+    select user_id from app.calendar_connections where status = 'healthy' order by user_id
+  `;
+  const key = `periodic:${Math.floor(now / PERIODIC_DELTA_MS)}`;
   let n = 0;
-  for (const r of rows) {
-    const id = await enqueue(sql, {
-      kind: "graph_delta_sync",
-      payload: { userId: r.user_id },
-      idempotencyKey: `delta:${r.user_id}:${deltaBucket(now)}`,
-    });
-    if (id) n++;
+  for (const [i, r] of rows.entries()) {
+    const runAt = new Date(now + Math.floor((i * PERIODIC_SPREAD_MS) / rows.length));
+    if (await serviceTx((tx) => enqueueDeltaSync(tx, r.user_id, { key, runAt }))) n++;
   }
   return n;
 }

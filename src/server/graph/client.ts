@@ -1,4 +1,5 @@
 import "server-only";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { service } from "@/server/db/client";
 import { getGraphAccessToken } from "@/server/graph/tokens";
 import { BOOKING_PROPERTY_ID } from "@/server/graph/event-payload";
@@ -11,6 +12,8 @@ import { BOOKING_PROPERTY_ID } from "@/server/graph/event-payload";
  *   longer than maxInlineWaitSeconds is not slept in-process; a GraphThrottledError carrying
  *   retryAfterSeconds is thrown instead so the job worker can reschedule.
  * - A 401 triggers exactly one forced token refresh and one retry.
+ * - runWithGraphLimits caps the timeout, retries and inline waits of every request made
+ *   inside it (used by jobs that must fail fast).
  * - Tokens are never logged or included in error messages.
  */
 export const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
@@ -92,6 +95,20 @@ function config(): GraphConfig {
   return { ...defaultConfig(), ...(override ?? {}) };
 }
 
+/** Upper bounds for the requests made inside runWithGraphLimits. Lower values already in effect are kept. */
+export type GraphLimits = { timeoutMs?: number; maxRetries?: number; maxInlineWaitSeconds?: number };
+
+const limitsScope = new AsyncLocalStorage<GraphLimits>();
+
+/** Runs fn with every Graph request it makes held to the given limits. */
+export function runWithGraphLimits<T>(limits: GraphLimits, fn: () => Promise<T>): Promise<T> {
+  return limitsScope.run(limits, fn);
+}
+
+function capped(value: number, limit: number | undefined): number {
+  return limit === undefined ? value : Math.min(value, limit);
+}
+
 export type GraphRequest = {
   body?: unknown;
   headers?: Record<string, string>;
@@ -138,8 +155,11 @@ export class GraphClient {
 
   async request<T = unknown>(method: string, pathOrUrl: string, req: GraphRequest = {}): Promise<GraphResponse<T>> {
     const cfg = config();
+    const limits = limitsScope.getStore();
     const url = resolveUrl(pathOrUrl);
-    const maxRetries = req.maxRetries ?? cfg.maxRetries;
+    const maxRetries = capped(req.maxRetries ?? cfg.maxRetries, limits?.maxRetries);
+    const timeoutMs = capped(req.timeoutMs ?? cfg.timeoutMs, limits?.timeoutMs);
+    const maxInlineWaitSeconds = capped(cfg.maxInlineWaitSeconds, limits?.maxInlineWaitSeconds);
     let token = await cfg.tokenProvider(this.userId, { forceRefresh: false });
     let refreshed = false;
     let attempt = 0;
@@ -154,7 +174,7 @@ export class GraphClient {
 
       let res: Response;
       try {
-        res = await cfg.fetch(url, { method, headers, body, signal: AbortSignal.timeout(req.timeoutMs ?? cfg.timeoutMs) });
+        res = await cfg.fetch(url, { method, headers, body, signal: AbortSignal.timeout(timeoutMs) });
       } catch (err) {
         const timedOut = (err as Error)?.name === "TimeoutError" || (err as Error)?.name === "AbortError";
         if (attempt < maxRetries && !timedOut) {
@@ -178,7 +198,7 @@ export class GraphClient {
         const retryAfter = parseRetryAfter(res.headers.get("retry-after"));
         const { code } = await readError(res);
         const waitSeconds = retryAfter ?? backoffMs(attempt + 1) / 1000;
-        if (attempt < maxRetries && waitSeconds <= cfg.maxInlineWaitSeconds) {
+        if (attempt < maxRetries && waitSeconds <= maxInlineWaitSeconds) {
           attempt++;
           await cfg.sleep(Math.round(waitSeconds * 1000));
           continue;

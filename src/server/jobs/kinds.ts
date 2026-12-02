@@ -60,4 +60,11 @@ export type JobPayloads = {
  */
 export const REMINDER_JOB_KINDS = ["email_send", "sms_send", "slack_dm_send"] as const;
 
+/**
+ * Job kinds run only by /api/cron/graph-delta-jobs. The main /api/cron/jobs worker never
+ * claims them, so slow or failing mailboxes cannot hold up Outlook writes, emails,
+ * Salesforce leads or webhooks.
+ */
+export const DELTA_JOB_KINDS = ["graph_delta_sync"] as const;
+
 export type JobKind = keyof JobPayloads;

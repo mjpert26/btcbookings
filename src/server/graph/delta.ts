@@ -185,8 +185,10 @@ export async function syncDelta(userId: string, now = new Date()): Promise<Delta
  *
  * Call it inside a transaction: a per-user advisory lock, held until commit, keeps
  * concurrent callers from both inserting. `key` (for example the 30-second notification
- * bucket) becomes part of the idempotency key. Returns the new job id, or null when a
- * waiting job already covers the request.
+ * bucket) becomes part of the idempotency key. When a job with that key already exists (it
+ * is running or has finished, since none is waiting), the new job's key also names the
+ * user's latest delta job, so a change made after that job read Outlook still gets a sync.
+ * Returns the new job id, or null when a waiting job already covers the request.
  */
 export async function enqueueDeltaSync(tx: Tx, userId: string, opts: { key: string; runAt?: Date }): Promise<string | null> {
   await tx`select pg_advisory_xact_lock(hashtextextended(${`graph_delta_sync:${userId}`}, 0))`;
@@ -203,10 +205,20 @@ export async function enqueueDeltaSync(tx: Tx, userId: string, opts: { key: stri
     }
     return null;
   }
+  let idempotencyKey = `delta:${userId}:${opts.key}`;
+  const [taken] = await tx`select 1 from app.jobs where kind = 'graph_delta_sync' and idempotency_key = ${idempotencyKey}`;
+  if (taken) {
+    const [latest] = await tx<{ id: string }[]>`
+      select id from app.jobs where kind = 'graph_delta_sync' and payload ->> 'userId' = ${userId}
+      order by created_at desc, id desc
+      limit 1
+    `;
+    idempotencyKey = `${idempotencyKey}:after:${latest.id}`;
+  }
   return enqueue(tx, {
     kind: "graph_delta_sync",
     payload: { userId },
-    idempotencyKey: `delta:${userId}:${opts.key}`,
+    idempotencyKey,
     runAt: opts.runAt,
   });
 }

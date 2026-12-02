@@ -141,6 +141,24 @@ describe("delta job coalescing", () => {
     expect(jobs[0].run_at.getTime() - Date.now()).toBeGreaterThan(40_000);
   });
 
+  it("queues the follow-up even when it shares its key with the job that ran or is running", async () => {
+    const u = await makeUser(sql);
+    const request = () => serviceTx((tx) => enqueueDeltaSync(tx, u.id, { key: "1234" }));
+    const first = await request();
+    expect(first).not.toBeNull();
+    // A missed lifecycle event moved it forward and the delta worker claimed it within the same 30-second bucket.
+    await sql`update app.jobs set status = 'running', attempts = 1 where id = ${first}`;
+    // Another change notification in that bucket: the running job may have read Outlook before the change.
+    const followUp = await request();
+    expect(followUp).not.toBeNull();
+    expect(await request()).toBeNull();
+
+    // Both finished inside the bucket; a later change in it still gets a sync.
+    await sql`update app.jobs set status = 'succeeded' where kind = 'graph_delta_sync'`;
+    expect(await request()).not.toBeNull();
+    expect((await deltaJobs(u.id)).map((j) => j.status)).toEqual(["succeeded", "succeeded", "pending"]);
+  });
+
   it("inserts one job when many requests for the same user arrive at once", async () => {
     const u = await makeUser(sql);
     const ids = await Promise.all(

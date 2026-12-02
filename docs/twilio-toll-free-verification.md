@@ -46,7 +46,7 @@ Merchant reminder (Spanish):
 
 > Recordatorio de Big Think Capital: Asesoria de financiacion el sab, 21 de nov a las 2:00 p.m. EST. Reprogramar o cancelar: https://book.bigthinkcapital.com/b/… Responda STOP para darse de baja.
 
-Spanish texts are written without accents (and ñ as n) so that every text stays in the GSM-7 alphabet.
+Spanish texts are written without the accents that are not in the GSM-7 alphabet (á, í, ó and ú become a, i, o and u; é, ñ and ü are kept), so that every text stays in GSM-7.
 
 Advisor reminder:
 

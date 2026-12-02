@@ -242,15 +242,19 @@ describe("merchant reminder SMS length (SMS-01)", () => {
     });
   }
 
-  it("writes Spanish reminders without accents, so a Saturday with an accented meeting name fits in two segments", () => {
+  it("writes Spanish reminders without the accents GSM-7 lacks, so a Saturday with an accented meeting name fits in two segments", () => {
     const saturday = new Date("2026-11-07T15:00:00Z");
     for (const timezone of ["America/New_York", "America/Bogota"]) {
       const text = sms("es", { eventName: "Asesoría de financiación para pequeñas empresas (Español)", start: saturday, timezone });
-      expect(text).toContain(": Asesoria de financiacion para pequenas empresas (Espanol) el sab, 7 de nov a las ");
+      expect(text).toContain(": Asesoria de financiacion para pequeñas empresas (Español) el sab, 7 de nov a las ");
       expect(smsSegments(text)).toEqual({ encoding: "GSM-7", segments: 2 });
     }
-    // Every accented Spanish letter, upper and lower case.
-    expect(sms("es", { eventName: "áéíóúüñ ÁÉÍÓÚÜÑ ¿Qué? ¡Sí!" })).toContain(": aeiouun AEIOUUN ¿Que? ¡Si! el ");
+    // Every accented Spanish letter, upper and lower case: é, ü and ñ are GSM-7 and stay.
+    expect(sms("es", { eventName: "áéíóúüñ ÁÉÍÓÚÜÑ ¿Qué? ¡Sí!" })).toContain(": aéiouüñ AÉIOUÜÑ ¿Qué? ¡Si! el ");
+    // "año" is not written "ano".
+    const yearEnd = sms("es", { eventName: "Revisión de fin de año" });
+    expect(yearEnd).toContain(": Revision de fin de año el ");
+    expect(smsSegments(yearEnd).encoding).toBe("GSM-7");
     // English texts are unchanged.
     expect(sms("en", { eventName: "Asesoría" })).toContain(": Asesoría on ");
   });

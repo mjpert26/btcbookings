@@ -5,7 +5,7 @@ import { makeBooking, makeIndividualEventType, makeTeamEventType } from "../help
 import type { Sql } from "@/server/db/client";
 import { decryptSecret, encryptSecret } from "@/server/crypto/aes";
 import { enqueue } from "@/server/jobs/queue";
-import { syncDelta, deltaWindow } from "@/server/graph/delta";
+import { syncDelta, deltaWindow, longestBookingWindowDays } from "@/server/graph/delta";
 import { enqueueReminders } from "@/server/booking/side-effects";
 import { syncCalendarWindow, liveFreeBusyDetailed } from "@/server/graph/busy";
 import { BOOKING_PROP_ID } from "@/server/graph/client";
@@ -50,7 +50,7 @@ async function blocks(userId: string) {
 }
 
 async function withDeltaState(userId: string, link = LINK_1) {
-  const w = deltaWindow(NOW);
+  const w = deltaWindow(NOW, await longestBookingWindowDays());
   await sql`
     update app.calendar_connections set delta_link_enc = ${encryptSecret(link, userId)},
       delta_window_start = ${w.start}, delta_window_end = ${w.end}
@@ -61,6 +61,8 @@ async function withDeltaState(userId: string, link = LINK_1) {
 describe("delta sync", () => {
   it("runs a full round, pages through nextLink, and reconciles the cache", async () => {
     const u = await makeUser(sql);
+    const et = await makeIndividualEventType(sql, u.id);
+    await sql`update app.event_types set booking_window_days = 60 where id = ${et}`;
     await sql`
       insert into app.busy_blocks (user_id, graph_event_id, start_at, end_at) values
         (${u.id}, 'stale', '2026-10-12T10:00Z', '2026-10-12T11:00Z'),
@@ -79,7 +81,8 @@ describe("delta sync", () => {
 
     const first = mock.calls[0];
     expect(first.headers.prefer).toContain('outlook.timezone="UTC"');
-    expect(decodeURIComponent(first.url)).toContain("startDateTime=2026-10-09T00:00:00Z&endDateTime=2026-12-09T00:00:00Z");
+    // The longest booking window (60 days) plus 7 days.
+    expect(decodeURIComponent(first.url)).toContain("startDateTime=2026-10-09T00:00:00Z&endDateTime=2026-12-16T00:00:00Z");
 
     const [cc] = await sql`select delta_link_enc, delta_window_start, last_synced_at from app.calendar_connections where user_id = ${u.id}`;
     expect(cc.delta_link_enc).not.toContain("token-one");
@@ -132,6 +135,26 @@ describe("delta sync", () => {
     const report = await syncDelta(u.id, new Date("2026-10-11T08:00:00Z"));
     expect(report.mode).toBe("full");
     expect(mock.callsTo("GET", LINK_1_RE)).toHaveLength(0);
+  });
+
+  it("sizes the window from the longest active booking window and starts over when it grows", async () => {
+    const u = await makeUser(sql);
+    const active = await makeIndividualEventType(sql, u.id);
+    const inactive = await makeIndividualEventType(sql, u.id);
+    await sql`update app.event_types set booking_window_days = 60 where id = ${active}`;
+    await sql`update app.event_types set booking_window_days = 365, is_active = false where id = ${inactive}`;
+    expect(await longestBookingWindowDays()).toBe(60);
+    await withDeltaState(u.id);
+
+    await sql`update app.event_types set booking_window_days = 90 where id = ${active}`;
+    mock.on("GET", INITIAL, json(200, { value: [ev("day-95", "2027-01-13T15:00:00", "2027-01-13T16:00:00")], "@odata.deltaLink": LINK_2 }));
+    const report = await syncDelta(u.id, NOW);
+    expect(report.mode).toBe("full");
+    expect(mock.callsTo("GET", LINK_1_RE)).toHaveLength(0);
+    expect(decodeURIComponent(mock.calls[0].url)).toContain("endDateTime=2027-01-15T00:00:00Z");
+    expect((await blocks(u.id)).map((b) => b.graph_event_id)).toEqual(["day-95"]);
+    const [cc] = await sql`select delta_window_end from app.calendar_connections where user_id = ${u.id}`;
+    expect(cc.delta_window_end.toISOString()).toBe("2027-01-15T00:00:00.000Z");
   });
 
   it("does not retry other 4xx errors as a resync", async () => {

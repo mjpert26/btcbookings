@@ -2,6 +2,8 @@ import "server-only";
 import { service, serviceTx } from "@/server/db/client";
 import { decryptSecret, encryptSecret } from "@/server/crypto/aes";
 import { refreshTokens, TokenError, type TokenSet } from "@/server/auth/entra";
+import { revokeUserAccessAsService, type RevokedAccess } from "@/server/auth/offboarding";
+import { logError } from "@/server/errors/log";
 
 export class CalendarConnectionBroken extends Error {
   constructor(readonly userId: string, message: string) {
@@ -33,7 +35,7 @@ export async function getGraphAccessToken(userId: string, refresher: Refresher =
     return decryptSecret(conn.access_token_enc, userId);
   }
 
-  type Outcome = { token: string } | { broken: string };
+  type Outcome = { token: string } | { broken: string; accountGone?: { code: string; slug: string; revoked: RevokedAccess } };
   const outcome = await serviceTx<Outcome>(async (tx) => {
     const [locked] = await tx<
       { status: string; access_token_enc: string | null; refresh_token_enc: string | null; token_expires_at: Date | null }[]
@@ -59,10 +61,15 @@ export async function getGraphAccessToken(userId: string, refresher: Refresher =
           set status = 'broken', broken_at = now(), last_error = ${err.message.slice(0, 500)}
           where user_id = ${userId}
         `;
-        // Disabled or deleted in Entra: end their app sessions too, so a departed employee
-        // loses access within about an hour (the next background refresh), not 14 days.
-        if (ACCOUNT_GONE.some((c) => err.message.includes(c))) {
-          await tx`delete from app.sessions where user_id = ${userId}`;
+        // Disabled or deleted in Entra: end their app sessions and revoke their API keys and
+        // OAuth tokens too, so a departed employee loses access within about an hour (the next
+        // background refresh). The user stays active: a mistaken or temporary Entra state must
+        // not take their booking pages offline. An admin deactivates them in Admin > Users.
+        const code = ACCOUNT_GONE.find((c) => err.message.includes(c));
+        if (code) {
+          const revoked = await revokeUserAccessAsService(tx, userId);
+          const [u] = await tx<{ slug: string }[]>`select slug from app.users where id = ${userId}`;
+          return { broken: err.message, accountGone: { code, slug: u?.slug ?? "unknown", revoked } };
         }
         return { broken: err.message };
       }
@@ -79,6 +86,40 @@ export async function getGraphAccessToken(userId: string, refresher: Refresher =
     `;
     return { token: fresh.accessToken };
   });
-  if ("broken" in outcome) throw new CalendarConnectionBroken(userId, outcome.broken);
+  if ("broken" in outcome) {
+    if (outcome.accountGone) await logAccountGone(userId, outcome.accountGone);
+    throw new CalendarConnectionBroken(userId, outcome.broken);
+  }
   return outcome.token;
+}
+
+class EntraAccountGoneError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "EntraAccountGone";
+  }
+}
+
+/**
+ * Records an error log entry so an admin can confirm the departure and deactivate the user.
+ * The slug keeps one entry per user (identifiers such as the user id are ignored when entries
+ * are grouped).
+ */
+async function logAccountGone(userId: string, gone: { code: string; slug: string; revoked: RevokedAccess }): Promise<void> {
+  await logError(
+    new EntraAccountGoneError(
+      `Entra reports the account of /${gone.slug} as disabled or deleted (${gone.code}). Their sessions, API keys and OAuth tokens were revoked and their Outlook connection is broken. Deactivate them in Admin > Users if they have left.`,
+    ),
+    // Context keys avoid words the error log treats as secret (session, token, api key, code).
+    {
+      source: "job",
+      context: {
+        userId,
+        entraError: gone.code,
+        signedOut: gone.revoked.sessions,
+        keysRevoked: gone.revoked.apiKeys,
+        appGrantsRevoked: gone.revoked.oauthTokens,
+      },
+    },
+  );
 }

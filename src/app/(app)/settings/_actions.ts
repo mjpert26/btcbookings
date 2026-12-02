@@ -11,19 +11,19 @@ import { OAuthError } from "@/server/oauth/server";
 
 export type NewKeyState = { status: "idle" | "success" | "error"; message?: string; key?: string; ts?: number };
 
+// New keys expire within a year. Keys created before this limit keep their expiry.
 const keySchema = z.object({
   name: z.string().trim().min(1, "Name the key.").max(100),
-  expires: z.enum(["30", "90", "365", "never"]),
+  expires: z.enum(["30", "90", "365"], { error: "Choose when the key expires (at most 1 year)." }),
 });
 
-/** Creates an API key and returns it once. It is never shown again. */
+/** Creates an API key that expires in at most 365 days and returns it once. It is never shown again. */
 export async function createApiKeyAction(_prev: NewKeyState, fd: FormData): Promise<NewKeyState> {
   const user = await requireUser();
   const parsed = keySchema.safeParse({ name: str(fd, "name"), expires: str(fd, "expires") || "90" });
   if (!parsed.success) return { status: "error", message: parsed.error.issues[0]?.message ?? "Invalid request.", ts: Date.now() };
   try {
-    const days = parsed.data.expires === "never" ? null : Number(parsed.data.expires);
-    const { key } = await audited(() => createMyApiKey(user, parsed.data.name, days));
+    const { key } = await audited(() => createMyApiKey(user, parsed.data.name, Number(parsed.data.expires)));
     revalidatePath("/settings/integrations");
     return { status: "success", message: "Copy this key now. It will not be shown again.", key, ts: Date.now() };
   } catch (err) {

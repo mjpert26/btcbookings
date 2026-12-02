@@ -11,6 +11,7 @@ import {
   type BrokenConnectionAlert,
   type DeadJobAlert,
   type NewErrorAlert,
+  type QueueSyncAlert,
   type StaleSyncAlert,
 } from "@/server/alerts/format";
 import {
@@ -27,8 +28,9 @@ import {
  *
  * 1. Finds conditions that are new since they were last reported: error log entries first
  *    seen recently, jobs that went dead (except reminders cancelled on purpose and failed
- *    alert posts), Outlook connections that turned broken, and healthy connections whose
- *    delta sync has not succeeded for over an hour.
+ *    alert posts), Outlook connections that turned broken, healthy connections whose delta
+ *    sync has not succeeded for over an hour, and open queue-sync alerts (app.sync_alerts)
+ *    raised recently.
  * 2. Records each in app.alert_state; only conditions recorded by this run are reported, so
  *    each is reported once even when runs overlap.
  * 3. Enqueues one slack_admin_alert job with the message (when the admin channel and the bot
@@ -58,13 +60,14 @@ export type AlertReport = {
   deadJobs: number;
   brokenConnections: number;
   staleSyncs: number;
+  syncAlerts: number;
   hostNotices: number;
   reconnectEmails: number;
   /** A slack_admin_alert job was enqueued. */
   queued: boolean;
 };
 
-type Category = "error" | "job_dead" | "connection_broken" | "delta_stale";
+type Category = "error" | "job_dead" | "connection_broken" | "delta_stale" | "sync_alert";
 
 /** Records the keys in app.alert_state and returns those that were not recorded before. */
 async function claim(tx: Tx, category: Category, keys: string[]): Promise<Set<string>> {
@@ -211,12 +214,33 @@ async function newStaleSyncs(tx: Tx): Promise<StaleRow[]> {
   return rows.filter((r) => fresh.has(`delta_stale:${r.user_id}`));
 }
 
+type SyncAlertRow = { id: string; kind: string; team_id: string | null; team_name: string | null; detail: Record<string, unknown> };
+
+/**
+ * Open queue-sync alerts (app.sync_alerts) raised within the lookback and not reported
+ * before, keyed by alert id. An open alert whose detail is refreshed keeps its id and is not
+ * reported again; one raised after the previous was resolved is new. Alerts resolved before
+ * the run are left out.
+ */
+async function newSyncAlerts(tx: Tx): Promise<SyncAlertRow[]> {
+  const rows = await tx<SyncAlertRow[]>`
+    select a.id, a.kind, a.team_id, t.name as team_name, a.detail
+    from app.sync_alerts a left join app.teams t on t.id = a.team_id
+    where a.resolved_at is null and a.created_at > now() - make_interval(hours => ${ALERT_LOOKBACK_HOURS})
+    order by a.created_at, a.id
+    limit 200
+  `;
+  const fresh = await claim(tx, "sync_alert", rows.map((r) => `sync_alert:${r.id}`));
+  return rows.filter((r) => fresh.has(`sync_alert:${r.id}`));
+}
+
 const EMPTY: AlertReport = {
   skipped: null,
   errors: 0,
   deadJobs: 0,
   brokenConnections: 0,
   staleSyncs: 0,
+  syncAlerts: 0,
   hostNotices: 0,
   reconnectEmails: 0,
   queued: false,
@@ -238,6 +262,7 @@ export async function runAlerts(opts: { sql?: Sql; target?: AlertTarget } = {}):
     const deadRows = await newDeadJobs(tx);
     const broken = await newBrokenConnections(tx);
     const stale = await newStaleSyncs(tx);
+    const syncRows = await newSyncAlerts(tx);
 
     const deadJobs: DeadJobAlert[] = [];
     let hostNotices = 0;
@@ -269,9 +294,10 @@ export async function runAlerts(opts: { sql?: Sql; target?: AlertTarget } = {}):
     }
 
     const staleSyncs: StaleSyncAlert[] = stale.map((r) => ({ userName: r.name, slug: r.slug, lastSyncedAt: r.last_synced_at }));
+    const syncAlerts: QueueSyncAlert[] = syncRows.map((r) => ({ kind: r.kind, teamId: r.team_id, teamName: r.team_name, detail: r.detail }));
     const [{ now }] = await tx<{ now: Date }[]>`select now() as now`;
     const text = formatAlertMessage(
-      { errors, deadJobs, brokenConnections, staleSyncs },
+      { errors, deadJobs, brokenConnections, staleSyncs, syncAlerts },
       { baseUrl: env().APP_BASE_URL, productName: brand.productName, now },
     );
 
@@ -286,6 +312,7 @@ export async function runAlerts(opts: { sql?: Sql; target?: AlertTarget } = {}):
       deadJobs: deadJobs.length,
       brokenConnections: brokenConnections.length,
       staleSyncs: staleSyncs.length,
+      syncAlerts: syncAlerts.length,
       hostNotices,
       reconnectEmails,
       queued,

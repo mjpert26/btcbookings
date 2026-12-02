@@ -18,6 +18,7 @@ import { retryDeadJob } from "@/server/alerts/retry";
 import { CANCELLED_REMINDER_ERRORS } from "@/server/alerts/rules";
 import { listRetryableDeadJobs, loadDeadJobCounts } from "@/server/ui/overview";
 import { GET as alertsCron } from "@/app/api/cron/alerts/route";
+import { MASS_REMOVAL_ALERT, REVIEW_BOOKINGS_ALERT, STALE_ALERT, upsertOpenAlert } from "@/server/sync/apply";
 
 let sql: Sql;
 const sent: OutgoingEmail[] = [];
@@ -129,6 +130,7 @@ describe("alert selection", () => {
       deadJobs: 4,
       brokenConnections: 1,
       staleSyncs: 1,
+      syncAlerts: 0,
       hostNotices: 1,
       reconnectEmails: 1,
       queued: true,
@@ -167,7 +169,7 @@ describe("alert selection", () => {
 
     expect((await runAlerts({ target: SLACK })).deadJobs).toBe(1);
     const second = await runAlerts({ target: SLACK });
-    expect(second).toMatchObject({ errors: 0, deadJobs: 0, brokenConnections: 0, staleSyncs: 0, hostNotices: 0, queued: false });
+    expect(second).toMatchObject({ errors: 0, deadJobs: 0, brokenConnections: 0, staleSyncs: 0, syncAlerts: 0, hostNotices: 0, queued: false });
     // A repeat of the same error groups into the open entry and is not new.
     await logError(new Error("first"), { source: "cron", route: "/api/cron/x" });
     expect((await runAlerts({ target: SLACK })).errors).toBe(0);
@@ -249,6 +251,41 @@ describe("alert selection", () => {
     await sql`update app.calendar_connections set status = 'broken', broken_at = now() where user_id = ${u.id}`;
     expect(await runAlerts({ target: SLACK })).toMatchObject({ brokenConnections: 1, reconnectEmails: 1 });
     expect(await sql`select 1 from app.jobs where kind = 'outlook_reconnect_email'`).toHaveLength(2);
+  });
+
+  it("reports queue sync alerts once each, through the same Slack alert, and not when resolved or old", async () => {
+    const [team] = await sql<{ id: string }[]>`insert into app.teams (name, slug) values ('Funding Advisors', 'funding-advisors') returning id`;
+    const raise = (kind: string, detail: Record<string, unknown>) => sql.begin((tx) => upsertOpenAlert(tx, team.id, kind, detail));
+
+    const blocked = await raise(MASS_REMOVAL_ALERT, { reason: "threshold", thresholdPct: 30, counts: { removals: 7, currentActiveQueueMembers: 10 } });
+    await raise(STALE_ALERT, { staleMinutes: 30 });
+    // Resolved before the run, and raised before the lookback: neither is reported.
+    await sql`insert into app.sync_alerts (team_id, kind, detail, resolved_at) values (${team.id}, ${REVIEW_BOOKINGS_ALERT}, '{"count": 2}', now())`;
+    await sql`insert into app.sync_alerts (team_id, kind, detail, created_at) values (${team.id}, 'push_removal_budget_exceeded', '{}', ${hoursAgo(30)})`;
+
+    expect(await runAlerts({ target: SLACK })).toMatchObject({ syncAlerts: 2, queued: true });
+    const [first] = await alertJobs();
+    expect(first.payload.text).toContain("*Queue sync alerts* (<http://localhost:3000/admin/sync|Admin &gt; Sync status>)");
+    expect(first.payload.text).toContain(
+      `• <http://localhost:3000/admin/teams/${team.id}/sync|Funding Advisors>: Sync blocked: 7 of 10 queue members would be removed (threshold 30%).`,
+    );
+    expect(first.payload.text).toContain(`• <http://localhost:3000/admin/teams/${team.id}/sync|Funding Advisors>: No queue snapshot received in over 30 minutes.`);
+    expect(first.payload.text).not.toContain("upcoming booking");
+    expect(first.payload.text).not.toContain("Push removals");
+
+    // The open alert seen again by the next snapshot keeps its id: not reported again.
+    expect(await raise(MASS_REMOVAL_ALERT, { reason: "threshold", thresholdPct: 30, counts: { removals: 8, currentActiveQueueMembers: 10 } })).toBe(blocked);
+    expect(await runAlerts({ target: SLACK })).toMatchObject({ syncAlerts: 0, queued: false });
+
+    // Resolved, then raised again: a new alert, reported again.
+    await sql`update app.sync_alerts set resolved_at = now() where id = ${blocked}`;
+    await raise(MASS_REMOVAL_ALERT, { reason: "empty_queue", counts: { removals: 10 } });
+    expect(await runAlerts({ target: SLACK })).toMatchObject({ syncAlerts: 1, queued: true });
+    const jobs = await alertJobs();
+    expect(jobs).toHaveLength(2);
+    expect(jobs[1].payload.text).toContain("Sync blocked: a linked queue returned no members (10 removals pending).");
+    expect(jobs[1].payload.text).not.toContain("No queue snapshot");
+    expect(await sql`select key from app.alert_state where category = 'sync_alert'`).toHaveLength(3);
   });
 
   it("does nothing while another run holds the lock", async () => {

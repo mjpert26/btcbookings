@@ -7,7 +7,7 @@ export const maxDuration = 60;
 
 /**
  * Runs every 10 minutes (vercel.json). Reports new error log entries, jobs that went dead,
- * Outlook connections that broke and stale Outlook syncs to SLACK_ADMIN_NOTIFY_CHANNEL
+ * Outlook connections that broke, stale Outlook syncs and new queue-sync alerts to SLACK_ADMIN_NOTIFY_CHANNEL
  * through the jobs outbox, emails hosts whose connection broke, and emails hosts whose
  * Outlook event job died. Each condition is reported once.
  */

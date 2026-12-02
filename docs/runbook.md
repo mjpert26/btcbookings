@@ -79,7 +79,7 @@ where kind = 'graph_event_upsert' and status = 'dead'
 
 ## Queue sync stale or the safety rail tripped
 
-**Symptoms.** The team admin page shows "Last synced" older than 10 minutes, sync health `stale` or `blocked`, or an open alert "Mass removal blocked".
+**Symptoms.** The team admin page shows "Last synced" older than 10 minutes, sync health `stale` or `blocked`, or an open alert "Mass removal blocked". The admin Slack channel also gets a **Queue sync alerts** entry for each new alert, linking to the team's sync page.
 
 **Stale (no snapshots arriving).**
 

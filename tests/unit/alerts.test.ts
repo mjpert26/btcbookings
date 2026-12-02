@@ -5,6 +5,7 @@ import {
   formatAlertMessage,
   MAX_ENTRIES,
   safeText,
+  syncAlertSummary,
   type AlertBatch,
   type DeadJobAlert,
 } from "@/server/alerts/format";
@@ -13,7 +14,7 @@ import { CANCELLED_REMINDER_ERRORS, isCancelledReminder, RETRYABLE_DEAD_KINDS } 
 const BASE = "https://book.example.test";
 const NOW = new Date("2026-12-02T15:00:00Z");
 const opts = { baseUrl: BASE, productName: "BTC Scheduling", now: NOW };
-const empty: AlertBatch = { errors: [], deadJobs: [], brokenConnections: [], staleSyncs: [] };
+const empty: AlertBatch = { errors: [], deadJobs: [], brokenConnections: [], staleSyncs: [], syncAlerts: [] };
 
 let n = 0;
 function dead(over: Partial<DeadJobAlert> = {}): DeadJobAlert {
@@ -118,6 +119,54 @@ describe("formatAlertMessage", () => {
     expect(text).toContain("• Cy &lt;Admin&gt; (/cy): never synced.");
     expect(text).not.toContain("ann@bigthinkcapital.com");
     expect(text.startsWith(":rotating_light: *BTC Scheduling alerts*")).toBe(true);
+  });
+
+  it("lists queue sync alerts with a link to each team's sync page and no free text from the detail", () => {
+    const team = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const text = formatAlertMessage(
+      {
+        ...empty,
+        syncAlerts: [
+          {
+            kind: "mass_removal_blocked",
+            teamId: team,
+            teamName: "Funding <Advisors>",
+            detail: { reason: "threshold", thresholdPct: 30, counts: { removals: 7, currentActiveQueueMembers: 10 }, note: "ann@bigthinkcapital.com" },
+          },
+          { kind: "sync_stale", teamId: team, teamName: "Funding <Advisors>", detail: { staleMinutes: 30, lastHeardAt: "2026-12-02T13:00:00Z" } },
+          { kind: "removed_member_bookings", teamId: null, teamName: null, detail: { count: 1, bookingIds: ["b1"] } },
+        ],
+      },
+      opts,
+    )!;
+    expect(text).toContain(`*Queue sync alerts* (<${BASE}/admin/sync|Admin &gt; Sync status>)`);
+    expect(text).toContain(
+      `• <${BASE}/admin/teams/${team}/sync|Funding &lt;Advisors&gt;>: Sync blocked: 7 of 10 queue members would be removed (threshold 30%). Approve or resolve it on the team's sync page.`,
+    );
+    expect(text).toContain("No queue snapshot received in over 30 minutes.");
+    expect(text).toContain("• No team: A member removed from the queue still hosts 1 upcoming booking, kept by the team's removal policy. Reassign or cancel them.");
+    expect(text).not.toContain("ann@bigthinkcapital.com");
+    expect(text).not.toContain("b1");
+  });
+
+  it("summarizes every queue sync alert kind, and unknown kinds by name", () => {
+    expect(syncAlertSummary("mass_removal_blocked", { reason: "empty_queue", counts: { removals: 4 } })).toBe(
+      "Sync blocked: a linked queue returned no members (4 removals pending). Approve or resolve it on the team's sync page.",
+    );
+    expect(syncAlertSummary("mass_removal_blocked", {})).toBe("Sync blocked: too many queue members would be removed. Approve or resolve it on the team's sync page.");
+    expect(syncAlertSummary("push_removal_budget_exceeded", { recentPushRemovals: 5, budget: 5, windowMinutes: 60 })).toBe(
+      "Push removals stopped: 5 in 60 minutes (limit 5). Further removals wait for the queue snapshot and its safety rail.",
+    );
+    expect(syncAlertSummary("removed_member_bookings", { count: 3 })).toContain("still hosts 3 upcoming bookings");
+    expect(syncAlertSummary("sync_stale", { staleMinutes: "x" })).toBe("No queue snapshot received recently. Salesforce queue changes are not reaching the team.");
+    expect(syncAlertSummary("new_<kind>", {})).toBe("new &lt;kind&gt;.");
+  });
+
+  it("caps the queue sync alerts section", () => {
+    const syncAlerts = Array.from({ length: MAX_ENTRIES + 2 }, () => ({ kind: "sync_stale", teamId: null, teamName: null, detail: {} }));
+    const text = formatAlertMessage({ ...empty, syncAlerts }, opts)!;
+    expect(text.match(/• No team/g)).toHaveLength(MAX_ENTRIES);
+    expect(text).toContain("• …and 2 more alerts");
   });
 });
 

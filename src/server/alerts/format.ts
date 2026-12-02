@@ -27,11 +27,15 @@ export type BrokenConnectionAlert = { userName: string; slug: string; reason: st
 
 export type StaleSyncAlert = { userName: string; slug: string; lastSyncedAt: Date | null };
 
+/** An open queue-sync alert (app.sync_alerts). detail is the row's detail column. */
+export type QueueSyncAlert = { kind: string; teamId: string | null; teamName: string | null; detail: Record<string, unknown> };
+
 export type AlertBatch = {
   errors: NewErrorAlert[];
   deadJobs: DeadJobAlert[];
   brokenConnections: BrokenConnectionAlert[];
   staleSyncs: StaleSyncAlert[];
+  syncAlerts: QueueSyncAlert[];
 };
 
 /** Entries listed per section before "and N more". */
@@ -140,9 +144,61 @@ function staleLines(rows: StaleSyncAlert[], now: Date): string[] {
   });
 }
 
+/** A finite number from an alert's detail, or null. */
+function count(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * One sentence for a queue-sync alert. Only numbers and known values are read from the
+ * detail, so no free text from the database reaches Slack.
+ */
+export function syncAlertSummary(kind: string, detail: Record<string, unknown>): string {
+  const counts = (detail.counts ?? {}) as Record<string, unknown>;
+  switch (kind) {
+    case "mass_removal_blocked": {
+      const removals = count(counts.removals);
+      const active = count(counts.currentActiveQueueMembers);
+      const pct = count(detail.thresholdPct);
+      const what =
+        detail.reason === "empty_queue"
+          ? `a linked queue returned no members${removals !== null ? ` (${plural(removals, "removal")} pending)` : ""}`
+          : removals !== null && active !== null
+            ? `${removals} of ${active} queue members would be removed${pct !== null ? ` (threshold ${pct}%)` : ""}`
+            : "too many queue members would be removed";
+      return `Sync blocked: ${what}. Approve or resolve it on the team's sync page.`;
+    }
+    case "sync_stale": {
+      const minutes = count(detail.staleMinutes);
+      return `No queue snapshot received${minutes !== null ? ` in over ${minutes} minutes` : " recently"}. Salesforce queue changes are not reaching the team.`;
+    }
+    case "removed_member_bookings": {
+      const n = count(detail.count);
+      return `A member removed from the queue still hosts ${n !== null ? plural(n, "upcoming booking") : "upcoming bookings"}, kept by the team's removal policy. Reassign or cancel them.`;
+    }
+    case "push_removal_budget_exceeded": {
+      const recent = count(detail.recentPushRemovals);
+      const budget = count(detail.budget);
+      const window = count(detail.windowMinutes);
+      const what = recent !== null && budget !== null ? `: ${recent} in ${window !== null ? `${window} minutes` : "the window"} (limit ${budget})` : "";
+      return `Push removals stopped${what}. Further removals wait for the queue snapshot and its safety rail.`;
+    }
+    default:
+      return `${escapeSlack(kind.replace(/_/g, " "))}.`;
+  }
+}
+
+function syncAlertLines(rows: QueueSyncAlert[], baseUrl: string): string[] {
+  return rows.slice(0, MAX_ENTRIES).map((a) => {
+    const team = a.teamId ? link(`${baseUrl}/admin/teams/${a.teamId}/sync`, a.teamName ?? "Team") : "No team";
+    return `• ${team}: ${syncAlertSummary(a.kind, a.detail)}`;
+  });
+}
+
 /**
  * The Slack message for one cron run, or null when there is nothing new to report.
- * Sections: new errors, dead jobs, broken Outlook connections, stale Outlook syncs.
+ * Sections: new errors, dead jobs, broken Outlook connections, stale Outlook syncs, queue
+ * sync alerts.
  */
 export function formatAlertMessage(batch: AlertBatch, opts: { baseUrl: string; productName: string; now: Date }): string | null {
   const { baseUrl } = opts;
@@ -178,6 +234,17 @@ export function formatAlertMessage(batch: AlertBatch, opts: { baseUrl: string; p
         `*Outlook sync stale for more than 1 hour* (healthy connections)`,
         ...staleLines(batch.staleSyncs, opts.now),
         more(batch.staleSyncs.length, MAX_ENTRIES, "connections"),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    );
+  }
+  if (batch.syncAlerts.length) {
+    sections.push(
+      [
+        `*Queue sync alerts* (${link(`${baseUrl}/admin/sync`, "Admin > Sync status")})`,
+        ...syncAlertLines(batch.syncAlerts, baseUrl),
+        more(batch.syncAlerts.length, MAX_ENTRIES, "alerts"),
       ]
         .filter(Boolean)
         .join("\n"),

@@ -56,6 +56,15 @@ Unchanged rules:
 - The mass-removal safety rail and the push removal budget still apply
   (`docs/salesforce-changes.md`, PLAN 4.5).
 
+Queue sync alerts (`app.sync_alerts`: `mass_removal_blocked`, `sync_stale`,
+`removed_member_bookings`, `push_removal_budget_exceeded`) are also posted to the admin
+Slack channel (`SLACK_ADMIN_NOTIFY_CHANNEL`) by the alerts cron (`/api/cron/alerts`, every
+10 minutes), in the same message as the other operations alerts. Each alert is posted once
+(`app.alert_state` key `sync_alert:<alert id>`), with a link to the team's sync page. An open
+alert that a later snapshot refreshes is not posted again; an alert raised again after it was
+resolved is a new alert and is posted. Alerts resolved before the next run, and alerts raised
+more than 24 hours before it (for example before this was deployed), are not posted.
+
 ## Slack
 
 Both Slack jobs read the member's current status when they run, are idempotent, and

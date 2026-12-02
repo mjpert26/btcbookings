@@ -5,6 +5,7 @@ import { service, type Db } from "@/server/db/client";
 import { randomToken, sha256Hex } from "@/server/crypto/random";
 import { hashIp } from "@/server/http/ip";
 import { can, type Capability, type Role } from "@/lib/permissions";
+import { loginUrl, REQUEST_PATH_HEADER } from "@/server/auth/request-path";
 
 export const SESSION_COOKIE = "__Host-btc_session";
 const DEV_SESSION_COOKIE = "btc_session";
@@ -91,9 +92,14 @@ export async function getSessionUser(): Promise<SessionUser | null> {
   };
 }
 
+/**
+ * Returns the signed-in user, or redirects to sign-in. The sign-in link returns to the page
+ * being requested (recorded by src/proxy.ts, checked by safeReturnTo), so deep links such as
+ * reminder links to a booking survive sign-in.
+ */
 export async function requireUser(): Promise<SessionUser> {
   const user = await getSessionUser();
-  if (!user) redirect("/login");
+  if (!user) redirect(loginUrl((await headers()).get(REQUEST_PATH_HEADER)));
   return user;
 }
 
@@ -121,7 +127,7 @@ export async function loadActiveUser(db: Db, userId: string): Promise<SessionUse
   };
 }
 
-/** Requires a signed-in user whose role grants the capability. */
+/** Requires a signed-in user whose role grants the capability. Signed-out visitors return here after sign-in. */
 export async function requireCapability(capability: Capability): Promise<SessionUser> {
   const user = await requireUser();
   if (!can(user.role, capability)) redirect("/dashboard?error=forbidden");

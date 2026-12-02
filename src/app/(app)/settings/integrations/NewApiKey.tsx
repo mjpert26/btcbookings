@@ -21,7 +21,6 @@ export function NewApiKey() {
             <option value="30">In 30 days</option>
             <option value="90">In 90 days</option>
             <option value="365">In 1 year</option>
-            <option value="never">Never</option>
           </select>
         </label>
         <button type="submit" disabled={pending} className="h-10 rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-60">

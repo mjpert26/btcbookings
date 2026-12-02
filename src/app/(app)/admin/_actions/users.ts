@@ -8,6 +8,7 @@ import { requireAdmin } from "@/server/auth/session";
 import { withUser } from "@/server/db/client";
 import { withAuditContext, writeAudit } from "@/server/audit";
 import { decideLinkRequest, linkDecisionSchema } from "@/server/auth/link-requests";
+import { ForbiddenError, setUserActive, type SetUserActiveResult } from "@/server/auth/admin";
 import type { ActionState } from "@/lib/form-state";
 import { fail, ok, requestIpHash, str } from "@/server/ui/form";
 import { ROLE_LABEL, ROLES } from "@/lib/permissions";
@@ -51,6 +52,42 @@ export async function setRoleAction(_prev: ActionState, fd: FormData): Promise<A
   if ("error" in res) return fail(res.error ?? "Could not change the role.");
   revalidatePath("/admin/users");
   return ok(res.message);
+}
+
+const activeSchema = z.object({ userId: z.string().uuid(), active: z.enum(["true", "false"]) });
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * Deactivates or reactivates a user. Deactivation signs them out everywhere and revokes their
+ * API keys and connected apps in the same audited transaction (setUserActive). The message
+ * reports the upcoming bookings they still host, which deactivation does not move.
+ */
+export async function setUserActiveAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  const user = await requireAdmin();
+  const parsed = activeSchema.safeParse({ userId: str(fd, "userId"), active: str(fd, "active") });
+  if (!parsed.success) return fail("Invalid request.");
+  const active = parsed.data.active === "true";
+  const ipHash = await requestIpHash();
+  let res: SetUserActiveResult;
+  try {
+    res = await withAuditContext({ ipHash }, () => setUserActive(user, parsed.data.userId, active));
+  } catch (err) {
+    if (err instanceof ForbiddenError) return fail(err.message);
+    throw err;
+  }
+  revalidatePath("/admin/users");
+  if (!res.changed) return ok(`${res.name} is already ${active ? "active" : "inactive"}.`);
+  if (active) return ok(`${res.name} is active again. They need to sign in again and create new API keys.`);
+  const r = res.revoked ?? { sessions: 0, apiKeys: 0, oauthTokens: 0 };
+  const parts = [
+    `${res.name} is deactivated.`,
+    `Ended ${plural(r.sessions, "session", "sessions")} and revoked ${plural(r.apiKeys, "API key", "API keys")} and ${plural(r.oauthTokens, "app token", "app tokens")}.`,
+  ];
+  if (res.upcomingBookings) {
+    parts.push(`They still host ${plural(res.upcomingBookings, "upcoming booking", "upcoming bookings")}; reassign or cancel them.`);
+  }
+  return ok(parts.join(" "));
 }
 
 /**

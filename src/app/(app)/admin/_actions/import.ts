@@ -5,7 +5,7 @@ import { z } from "zod";
 import { requireAdmin } from "@/server/auth/session";
 import { importCalendly, ImportRefusedError, type ImportReport } from "@/server/import/calendly/run";
 import { snapshotSchema } from "@/server/import/calendly/map";
-import { CutoverForbiddenError, goLiveImportedPages, pauseImportedPages, type CutoverScope } from "@/server/import/calendly/cutover";
+import { CutoverForbiddenError, goLiveImportedPages, goLiveSummary, pauseImportedPages, type CutoverScope } from "@/server/import/calendly/cutover";
 import type { ActionState } from "@/lib/form-state";
 import { fail, ok, pgCode, str } from "@/server/ui/form";
 import { audited } from "@/server/ui/admin";
@@ -80,23 +80,26 @@ function parseScope(fd: FormData): CutoverScope | null {
   return s.kind === "all" ? { kind: "all" } : s.kind === "team" ? { kind: "team", teamId: s.id } : { kind: "user", userId: s.id };
 }
 
-async function cutover(fd: FormData, fn: typeof goLiveImportedPages, done: (n: number) => string): Promise<ActionState> {
+async function cutover<T>(fd: FormData, fn: (actor: { id: string }, scope: CutoverScope) => Promise<T>, done: (result: T) => string): Promise<ActionState> {
   const user = await requireAdmin();
   const scope = parseScope(fd);
   if (!scope) return fail("Unknown selection.");
   try {
-    const n = await audited(() => fn(user, scope));
+    const result = await audited(() => fn(user, scope));
     revalidatePath("/admin/import");
-    return ok(done(n));
+    return ok(done(result));
   } catch (err) {
     if (err instanceof CutoverForbiddenError) return fail("You do not have permission to do that.");
     throw err;
   }
 }
 
-/** Activates imported pages that were active in Calendly, for one rep, one team or everything. */
+/**
+ * Activates imported pages that were active in Calendly, for one rep, one team or everything.
+ * Everything skips pages without a connected host; one rep or team goes live with a warning.
+ */
 export async function goLiveImportedAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
-  return cutover(fd, goLiveImportedPages, (n) => (n ? `${n} page${n === 1 ? "" : "s"} live.` : "Nothing to take live."));
+  return cutover(fd, goLiveImportedPages, goLiveSummary);
 }
 
 /** Deactivates imported pages again, for one rep, one team or everything. */

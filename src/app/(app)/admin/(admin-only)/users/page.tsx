@@ -9,9 +9,11 @@ import { Input } from "@/components/ui/Field";
 import { Button, ButtonLink } from "@/components/ui/Button";
 import { ActionButton } from "@/components/app/ActionButton";
 import { formatRelative } from "@/lib/format";
-import { decideLinkRequestAction, setRoleAction } from "../../_actions/users";
+import { decideLinkRequestAction, setRoleAction, setUserActiveAction } from "../../_actions/users";
 import { listPendingLinkRequests } from "@/server/auth/link-requests";
+import { upcomingHostedBookings } from "@/server/auth/admin";
 import { ROLE_LABEL } from "@/lib/permissions";
+import { DeactivateUser } from "./DeactivateUser";
 
 export const metadata: Metadata = { title: "Users" };
 
@@ -20,7 +22,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
   const q = ((await searchParams).q ?? "").trim().slice(0, 100);
   const like = `%${q.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
 
-  const { users, adminCount, linkRequests } = await withUser(user.id, async (tx) => {
+  const { users, adminCount, linkRequests, upcoming } = await withUser(user.id, async (tx) => {
     const users = await tx<{ id: string; name: string; email: string; role: string; is_active: boolean; last_login_at: Date | null; calendar: string | null; seeded: boolean }[]>`
       select u.id, u.name, u.email, u.role, u.is_active, u.last_login_at, cc.status as calendar,
              exists (select 1 from app.admin_seeds s where s.email = u.email) as seeded
@@ -31,12 +33,13 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
     `;
     const [{ n }] = await tx<{ n: number }[]>`select count(*)::int as n from app.users where role = 'admin' and is_active`;
     const linkRequests = await listPendingLinkRequests(tx);
-    return { users, adminCount: n, linkRequests };
+    const upcoming = await upcomingHostedBookings(tx, users.map((u) => u.id));
+    return { users, adminCount: n, linkRequests, upcoming };
   });
 
   return (
     <>
-      <PageHeader title="Users" description="Everyone who has signed in or was added. Agents see their own bookings, managers read everything, admins manage everything. Role changes are audited; at least one admin must remain." />
+      <PageHeader title="Users" description="Everyone who has signed in or was added. Agents see their own bookings, managers read everything, admins manage everything. Role changes are audited; at least one admin must remain. Deactivate people who leave: it signs them out and revokes their API keys and connected apps at once." />
       {linkRequests.length ? (
         <Card className="mb-6">
           <h2 className="text-base font-semibold text-navy">Sign-ins waiting for confirmation</h2>
@@ -104,6 +107,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
               <TH>User</TH>
               <TH>Role</TH>
               <TH>Outlook</TH>
+              <TH>Upcoming bookings</TH>
               <TH>Last sign-in</TH>
               <TH>
                 <span className="sr-only">Actions</span>
@@ -112,7 +116,9 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
           </THead>
           <TBody>
             {users.map((u) => {
-              const lastAdmin = u.role === "admin" && adminCount <= 1;
+              // adminCount counts active admins only; an inactive admin is never the last one.
+              const lastAdmin = u.role === "admin" && u.is_active && adminCount <= 1;
+              const hosting = upcoming.get(u.id) ?? 0;
               return (
                 <TR key={u.id}>
                   <TD>
@@ -131,12 +137,32 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
                   <TD>
                     <StatusBadge status={u.calendar ?? "disconnected"} />
                   </TD>
+                  <TD>
+                    {hosting}
+                    {hosting && !u.is_active ? (
+                      <Badge tone="warning" className="ml-2" title="Reassign or cancel the bookings of an inactive user.">
+                        Reassign
+                      </Badge>
+                    ) : null}
+                  </TD>
                   <TD>{formatRelative(u.last_login_at)}</TD>
                   <TD>
                     {u.is_active ? (
                       <ButtonLink href={`/admin/time-off?user=${u.id}`} size="sm" variant="ghost" className="mb-1">
                         Time off<span className="sr-only"> for {u.name}</span>
                       </ButtonLink>
+                    ) : null}
+                    {u.id !== user.id && !lastAdmin ? (
+                      u.is_active ? (
+                        <span className="mb-1 inline-flex">
+                          <DeactivateUser userId={u.id} name={u.name} upcomingBookings={hosting} />
+                        </span>
+                      ) : (
+                        <ActionButton action={setUserActiveAction} hidden={{ userId: u.id, active: "true" }} size="sm" variant="subtle" pendingLabel="Saving…" className="mb-1">
+                          Reactivate
+                          <span className="sr-only"> {u.name}</span>
+                        </ActionButton>
+                      )
                     ) : null}
                     {lastAdmin ? (
                       <span className="block text-xs text-muted">Last admin</span>

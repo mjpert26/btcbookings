@@ -251,6 +251,17 @@ async function ensureSub(job: JobRow) {
  */
 export const DELTA_GRAPH_LIMITS: GraphLimits = { timeoutMs: 10_000, maxRetries: 1, maxInlineWaitSeconds: 5 };
 
+/**
+ * Limits for the Graph requests of Outlook event writes (graph_event_upsert and
+ * graph_event_delete), which run on the main worker. A throttled request whose Retry-After
+ * exceeds five seconds fails the attempt at once (GraphThrottledError, retried after at least
+ * MIN_THROTTLED_RETRY_SECONDS) instead of sleeping up to three times 20 seconds in the worker
+ * while booking emails and other outbox jobs wait. The default timeout is kept: creating an
+ * event with a Teams meeting can take several seconds, and a POST that times out after Graph
+ * created the event is only found again by its tag on the next attempt.
+ */
+export const OUTLOOK_WRITE_GRAPH_LIMITS: GraphLimits = { maxInlineWaitSeconds: 5 };
+
 async function deltaSync(job: JobRow) {
   const { userId } = parsePayload(userPayload, job);
   const report = await runWithGraphLimits(DELTA_GRAPH_LIMITS, () => syncDelta(userId));
@@ -334,8 +345,8 @@ export async function outlookJobHostId(
 
 /** Job handlers owned by the graph module. Keys are job kinds. */
 export const graphHandlers: Record<string, JobHandler> = {
-  graph_event_upsert: wrap(upsertEvent),
-  graph_event_delete: wrap(deleteEvent),
+  graph_event_upsert: wrap((job, ctx) => runWithGraphLimits(OUTLOOK_WRITE_GRAPH_LIMITS, () => upsertEvent(job, ctx))),
+  graph_event_delete: wrap((job, ctx) => runWithGraphLimits(OUTLOOK_WRITE_GRAPH_LIMITS, () => deleteEvent(job, ctx))),
   graph_subscription_ensure: wrap(ensureSub),
   graph_delta_sync: wrap(deltaSync),
 };

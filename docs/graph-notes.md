@@ -187,3 +187,11 @@ The client retries 429, 503 and 504 up to 3 times, honoring `Retry-After` (secon
 date) when it is 20 seconds or less. Longer waits are not slept in-process: the job fails with
 `RetryAfterError` and the worker reschedules it after the given delay. A 401 triggers one
 forced token refresh and one retry.
+
+Jobs hold their requests to lower limits (`runWithGraphLimits`). Delta syncs use a 10-second
+timeout, one retry and inline waits of at most 5 seconds (`DELTA_GRAPH_LIMITS`). Outlook event
+writes (`graph_event_upsert`, `graph_event_delete`) run on the main worker, so their inline
+waits are also capped at 5 seconds (`OUTLOOK_WRITE_GRAPH_LIMITS`): during a throttling incident
+each attempt fails at once and is retried after at least a minute, instead of sleeping in the
+worker while booking emails and other outbox jobs wait. They keep the default 15-second
+timeout, because creating an event with a Teams meeting can take several seconds.

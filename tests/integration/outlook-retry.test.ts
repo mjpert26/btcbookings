@@ -9,7 +9,7 @@ import { backoffSeconds, enqueue, KIND_MAX_ATTEMPTS } from "@/server/jobs/queue"
 import { runJobs } from "@/server/jobs/worker";
 import { DeferJobError } from "@/server/jobs/types";
 import { jobHandlers, mainWorkerKinds } from "@/server/jobs/registry";
-import { graphHandlers, MIN_THROTTLED_RETRY_SECONDS, reconcileMissingEvents } from "@/server/graph/jobs";
+import { graphHandlers, MIN_THROTTLED_RETRY_SECONDS, OUTLOOK_WRITE_GRAPH_LIMITS, reconcileMissingEvents } from "@/server/graph/jobs";
 import { createBooking } from "@/server/booking/create";
 import { rescheduleByInvitee } from "@/server/booking/manage";
 import { reassignBooking } from "@/server/booking/jobs";
@@ -80,6 +80,31 @@ describe("Outlook event retries", () => {
       expect(job.delay).toBeGreaterThan(MIN_THROTTLED_RETRY_SECONDS - 2);
       await sql`update app.jobs set run_at = now() where booking_id = ${bookingId}`;
     }
+  });
+
+  it("does not hold the main worker in long inline waits while Graph throttles event writes", async () => {
+    expect(OUTLOOK_WRITE_GRAPH_LIMITS).toEqual({ maxInlineWaitSeconds: 5 });
+    const host = await makeUser(sql);
+    const et = await makeIndividualEventType(sql, host.id);
+    const start = inDays(3);
+    const upsertId = await makeBooking(sql, { eventTypeId: et, start, end: new Date(start.getTime() + 1800_000), hosts: [{ userId: host.id }] });
+    const cancelled = await makeBooking(sql, { eventTypeId: et, start: inDays(4), end: new Date(inDays(4).getTime() + 1800_000), status: "cancelled", hosts: [{ userId: host.id }] });
+    mock.on("GET", /\/me\/events\?/, graphError(429, "TooManyRequests", { "retry-after": "20" }));
+    mock.on("DELETE", /\/me\/events\//, graphError(503, "ServiceUnavailable", { "retry-after": "20" }));
+    await enqueue(sql, { kind: "graph_event_upsert", payload: { bookingId: upsertId }, bookingId: upsertId });
+    await enqueue(sql, { kind: "graph_event_delete", payload: { bookingId: cancelled, userId: host.id, graphEventId: "AAMk-1" }, bookingId: cancelled });
+    await runJobs(graphHandlers, { sql, deadlineMs: 5000 });
+
+    // Each write fails at once with the Retry-After as its delay, instead of sleeping 3 x 20 seconds in the worker.
+    expect(mock.sleeps).toEqual([]);
+    const jobs = await sql<{ kind: string; status: string; delay: number }[]>`
+      select kind, status, extract(epoch from (run_at - now()))::float8 as delay from app.jobs order by kind
+    `;
+    expect(jobs.map((j) => [j.kind, j.status])).toEqual([
+      ["graph_event_delete", "failed"],
+      ["graph_event_upsert", "failed"],
+    ]);
+    for (const j of jobs) expect(j.delay).toBeGreaterThan(MIN_THROTTLED_RETRY_SECONDS - 2);
   });
 
   it("honors a Retry-After longer than the floor", async () => {

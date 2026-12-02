@@ -41,6 +41,9 @@ const OWNER_MODE_LABEL: Record<string, string> = {
   assignment_rules: "Assignment rules",
 };
 
+/** The Skipped Converted log applies only when the page can skip a converted Lead (not "Always create"). */
+const skipLog = (r: Pick<Row, "log_skipped_converted" | "lead_mode">) => r.log_skipped_converted === true && r.lead_mode !== "create";
+
 /**
  * Every booking page with its Salesforce lead settings (on/off, lead handling, ISO, owner mode)
  * and the partner extras that are on. Variants without their own settings show the parent's
@@ -138,9 +141,9 @@ export default async function LeadRoutingPage() {
                     <TD>{r.create_sf_lead ? <Badge tone="success">On</Badge> : <Badge>Off</Badge>}</TD>
                     <TD>
                       {r.lead_mode ? (LEAD_MODE_LABEL[r.lead_mode] ?? r.lead_mode) : <span className="text-muted">Default</span>}
-                      {r.log_skipped_converted || r.partner_email || r.partner_duplicate_check ? (
+                      {skipLog(r) || r.partner_email || r.partner_duplicate_check ? (
                         <div className="mt-1 flex flex-wrap gap-1">
-                          {r.log_skipped_converted && r.lead_mode !== "create" ? <Badge tone="neutral">Skip log</Badge> : null}
+                          {skipLog(r) ? <Badge tone="neutral">Skip log</Badge> : null}
                           {r.partner_email ? <Badge tone="neutral">Partner email</Badge> : null}
                           {r.partner_duplicate_check ? <Badge tone="neutral">Duplicate check</Badge> : null}
                         </div>

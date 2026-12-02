@@ -289,10 +289,13 @@ const RECONCILE_WINDOW_MS = 6 * 3600_000;
  * Re-queues graph_event_upsert for confirmed future bookings whose primary host has a
  * healthy Outlook connection but no Outlook event, when no upsert job for the booking is
  * open (pending, running or waiting to retry). This repairs bookings whose upsert job died,
- * for example during a long Graph outage. Imported bookings are left alone. Returns the
- * number of jobs enqueued.
+ * for example during a long Graph outage. Imported bookings are left alone. Bookings already
+ * re-queued in the current window are left out of the selection, so when the nearest
+ * RECONCILE_BATCH keep failing, later runs in the window move on to the next bookings.
+ * Returns the number of jobs enqueued.
  */
 export async function reconcileMissingEvents(db: Db = service(), now = Date.now()): Promise<number> {
+  const window = Math.floor(now / RECONCILE_WINDOW_MS);
   const rows = await db<{ id: string }[]>`
     select b.id
     from app.bookings b
@@ -304,10 +307,13 @@ export async function reconcileMissingEvents(db: Db = service(), now = Date.now(
         select 1 from app.jobs j
         where j.kind = 'graph_event_upsert' and j.booking_id = b.id and j.status in ('pending', 'running', 'failed')
       )
+      and not exists (
+        select 1 from app.jobs j
+        where j.kind = 'graph_event_upsert' and j.idempotency_key = b.id::text || ${`:upsert:reconcile:${window}`}
+      )
     order by b.start_at
     limit ${RECONCILE_BATCH}
   `;
-  const window = Math.floor(now / RECONCILE_WINDOW_MS);
   let n = 0;
   for (const r of rows) {
     const payload: JobPayloads["graph_event_upsert"] = { bookingId: r.id };

@@ -213,6 +213,20 @@ describe("reconcileMissingEvents", () => {
     expect(await reconcileMissingEvents(sql, now)).toBe(0);
     expect(await reconcileMissingEvents(sql, now + 6 * 3600_000)).toBe(1);
   });
+
+  it("moves on to later bookings when the first batch already had its retry in this window", async () => {
+    const { book } = await setup();
+    const ids: string[] = [];
+    for (let i = 0; i < 101; i++) ids.push(await book());
+    const now = Date.now();
+    expect(await reconcileMissingEvents(sql, now)).toBe(100);
+    // The nearest 100 die again at once (for example a permanent mailbox error).
+    await sql`update app.jobs set status = 'dead' where kind = 'graph_event_upsert'`;
+    expect(await reconcileMissingEvents(sql, now)).toBe(1);
+    const [last] = await upsertJobs(ids[100]);
+    expect(last.status).toBe("pending");
+    expect(await reconcileMissingEvents(sql, now)).toBe(0);
+  });
 });
 
 describe("Teams confirmation waits for the meeting link", () => {

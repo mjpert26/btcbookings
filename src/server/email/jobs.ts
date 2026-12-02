@@ -4,7 +4,7 @@ import { service, type Sql } from "@/server/db/client";
 import { env } from "@/server/env";
 import { decryptSecret } from "@/server/crypto/aes";
 import { isLocale, pickLocalized, type Locale } from "@/i18n/locales";
-import { PermanentJobError, type JobContext, type JobHandler, type JobResult, type JobRow } from "@/server/jobs/types";
+import { DeferJobError, PermanentJobError, type JobContext, type JobHandler, type JobResult, type JobRow } from "@/server/jobs/types";
 import { bookingById, bookingHosts, chainRoot, eventInfo, type BookingRow } from "@/server/booking/view";
 import { eventPath } from "@/server/booking/load";
 import { buildIcs } from "@/server/booking/ics";
@@ -41,6 +41,39 @@ const INVITEE_KIND: Record<string, InviteeKind> = {
 
 function skip(reason: string): JobResult {
   return { result: { skipped: reason } };
+}
+
+/**
+ * Longest a Teams booking's confirmation or rescheduled email waits for its meeting link,
+ * from the creation of the Outlook upsert job (for a new booking, the booking's creation).
+ */
+export const TEAMS_LINK_WAIT_MS = 5 * 60_000;
+/** Delay between checks for the Teams meeting link. */
+const TEAMS_LINK_RECHECK_SECONDS = 20;
+
+/**
+ * True while the confirmation or rescheduled email of a Teams booking should wait for its
+ * meeting link: the active primary host has no Outlook event yet, and an Outlook upsert job
+ * of the booking created less than TEAMS_LINK_WAIT_MS ago is still open (pending, running
+ * or waiting to retry). That job creates the event and stores its link in the same
+ * transaction as the event id. This covers a new booking and a round-robin reassignment,
+ * where the booking still holds the link of the previous host's event, which is being
+ * deleted. After that the email goes out with the link the booking has.
+ */
+async function awaitingTeamsLink(sql: Sql, p: Payload, b: BookingRow, now: number): Promise<boolean> {
+  if (p.template !== "booking_confirmed" && p.template !== "booking_rescheduled") return false;
+  if (b.location_type !== "teams") return false;
+  const [row] = await sql<{ open: boolean }[]>`
+    select exists (
+      select 1 from app.jobs
+      where kind = 'graph_event_upsert' and booking_id = ${b.id} and status in ('pending', 'running', 'failed')
+        and created_at > ${new Date(now - TEAMS_LINK_WAIT_MS)}
+    ) and not exists (
+      select 1 from app.booking_hosts
+      where booking_id = ${b.id} and role = 'primary' and active and graph_event_id is not null
+    ) as open
+  `;
+  return row.open;
 }
 
 /**
@@ -213,6 +246,10 @@ export async function handleEmailSend(
   if (p.recipient === "invitee") {
     if (p.template === "host_booking_notice" || p.template === "host_conflict_flagged" || p.template === "host_booking_reminder") {
       throw new PermanentJobError("Host template addressed to the invitee");
+    }
+    if (await awaitingTeamsLink(sql, p, booking, now)) {
+      // Does not use up an attempt; the job runs again after the delay.
+      throw new DeferJobError("Waiting for the Teams meeting link", TEAMS_LINK_RECHECK_SECONDS);
     }
     const { rendered, ics } = await inviteeEmail(sql, p, booking);
     email = {

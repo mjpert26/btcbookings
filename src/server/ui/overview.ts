@@ -1,5 +1,6 @@
 import "server-only";
 import type { Db } from "@/server/db/client";
+import { notCancelledReminder, RETRYABLE_DEAD_KINDS } from "@/server/alerts/rules";
 
 export type AdminCounts = {
   /** app.sync_alerts with resolved_at null. */
@@ -29,4 +30,62 @@ export async function loadAdminCounts(db: Db): Promise<AdminCounts> {
          where cc.status = 'broken') as "brokenOutlookConnections"
   `;
   return c;
+}
+
+/** Days of dead jobs counted and listed on the admin overview. */
+export const DEAD_JOB_DAYS = 7;
+
+export type DeadJobCount = { kind: string; dead: number };
+
+/**
+ * Dead jobs per kind that died in the last DEAD_JOB_DAYS, most first. Reminders cancelled on
+ * purpose (booking cancelled, host removed) did not fail and are not counted. Run as an admin
+ * under withUser.
+ */
+export async function loadDeadJobCounts(db: Db): Promise<DeadJobCount[]> {
+  return db<DeadJobCount[]>`
+    select j.kind, count(*)::int as dead
+    from app.jobs j
+    where j.status = 'dead' and j.updated_at > now() - make_interval(days => ${DEAD_JOB_DAYS})
+      and ${notCancelledReminder(db)}
+    group by j.kind
+    order by dead desc, j.kind
+  `;
+}
+
+export type RetryableDeadJob = {
+  id: string;
+  kind: string;
+  template: string | null;
+  bookingId: string | null;
+  inviteeName: string | null;
+  attempts: number;
+  lastError: string | null;
+  deadAt: Date;
+};
+
+/**
+ * Dead jobs of the kinds the overview can retry (RETRYABLE_DEAD_KINDS) that died in the
+ * last DEAD_JOB_DAYS, newest first. An Outlook upsert is left out once a newer upsert job
+ * exists for its booking (the reconcile cron or an earlier retry queued one). Run as an
+ * admin under withUser.
+ */
+export async function listRetryableDeadJobs(db: Db, limit = 25): Promise<RetryableDeadJob[]> {
+  return db<RetryableDeadJob[]>`
+    select j.id, j.kind, j.payload ->> 'template' as template, j.booking_id as "bookingId",
+           b.invitee_name as "inviteeName", j.attempts, j.last_error as "lastError", j.updated_at as "deadAt"
+    from app.jobs j
+    left join app.bookings b on b.id = j.booking_id
+    where j.status = 'dead' and j.updated_at > now() - make_interval(days => ${DEAD_JOB_DAYS})
+      and j.kind = any(${[...RETRYABLE_DEAD_KINDS]}::text[])
+      and ${notCancelledReminder(db)}
+      and not (
+        j.kind = 'graph_event_upsert' and exists (
+          select 1 from app.jobs n
+          where n.kind = 'graph_event_upsert' and n.booking_id = j.booking_id and n.created_at > j.created_at
+        )
+      )
+    order by j.updated_at desc, j.id
+    limit ${limit}
+  `;
 }

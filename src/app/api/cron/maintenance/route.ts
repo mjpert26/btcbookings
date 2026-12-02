@@ -6,7 +6,7 @@ import { purgeErrorLog } from "@/server/errors/admin";
 
 export const dynamic = "force-dynamic";
 
-/** Daily cleanup of expired sessions, OAuth state and tokens, nonces, rate-limit windows, old job attempts, old error log entries, the 30-day API request log and finished webhook deliveries older than 30 days. */
+/** Daily cleanup of expired sessions, OAuth state and tokens, nonces, rate-limit windows, old job attempts, succeeded jobs (90 days; delta syncs 7 days), old error log entries, the 30-day API request log and finished webhook deliveries older than 30 days. */
 export async function GET(req: Request) {
   const denied = assertCron(req);
   if (denied) return denied;
@@ -17,6 +17,8 @@ export async function GET(req: Request) {
   await purgeRateLimits(sql);
   await sql`delete from app.job_attempts where created_at < now() - interval '180 days'`;
   await sql`delete from app.jobs where status = 'succeeded' and updated_at < now() - interval '90 days'`;
+  // Delta syncs run for every mailbox every 15 minutes; keep their successes for 7 days only.
+  await sql`delete from app.jobs where kind = 'graph_delta_sync' and status = 'succeeded' and updated_at < now() - interval '7 days'`;
   await purgeErrorLog(sql);
   await sql`delete from app.api_request_log where created_at < now() - interval '30 days'`;
   await sql`delete from app.webhook_deliveries where created_at < now() - interval '30 days' and status <> 'pending'`;

@@ -1,10 +1,11 @@
 import "server-only";
-import { service, type Db } from "@/server/db/client";
+import { service, serviceTx, type Db } from "@/server/db/client";
 import { env } from "@/server/env";
 import { randomToken, safeEqual, sha256Hex } from "@/server/crypto/random";
 import { graphClient, isGraphStatus } from "@/server/graph/client";
 import { CalendarConnectionBroken } from "@/server/graph/tokens";
 import { enqueue } from "@/server/jobs/queue";
+import { enqueueDeltaSync } from "@/server/graph/delta";
 
 /**
  * Graph change-notification subscriptions on each user's /me/events.
@@ -105,11 +106,7 @@ async function createSubscription(userId: string): Promise<void> {
     where user_id = ${userId}
   `;
   // Changes made while there was no subscription are picked up by a delta sync.
-  await enqueue(service(), {
-    kind: "graph_delta_sync",
-    payload: { userId },
-    idempotencyKey: `delta:${userId}:${deltaBucket()}`,
-  });
+  await serviceTx((tx) => enqueueDeltaSync(tx, userId, { key: `subscribed:${deltaBucket()}` }));
 }
 
 async function deleteStaleSubscriptions(userId: string): Promise<void> {
@@ -147,7 +144,7 @@ export async function deleteSubscription(userId: string): Promise<void> {
   `;
 }
 
-/** 30-second bucket used to coalesce delta sync jobs per user. */
+/** 30-second bucket: change notifications run their delta sync at the end of it, so a burst becomes one sync. */
 export function deltaBucket(now = Date.now()): number {
   return Math.floor(now / 30_000);
 }

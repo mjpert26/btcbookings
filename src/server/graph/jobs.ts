@@ -1,7 +1,9 @@
 import "server-only";
 import { z } from "zod";
-import { service, serviceTx } from "@/server/db/client";
+import { service, serviceTx, type Db } from "@/server/db/client";
 import { PermanentJobError, RetryAfterError, type JobContext, type JobHandler, type JobRow } from "@/server/jobs/types";
+import { backoffSeconds, enqueue } from "@/server/jobs/queue";
+import type { JobPayloads } from "@/server/jobs/kinds";
 import {
   bookingFilter,
   graphClient,
@@ -9,7 +11,9 @@ import {
   GraphError,
   GraphThrottledError,
   isGraphStatus,
+  runWithGraphLimits,
   type GraphEvent,
+  type GraphLimits,
   type GraphPage,
 } from "@/server/graph/client";
 import { CalendarConnectionBroken } from "@/server/graph/tokens";
@@ -21,14 +25,27 @@ import { syncDelta } from "@/server/graph/delta";
 /** 4xx statuses that can succeed on a later attempt. */
 const TRANSIENT_4XX = new Set([408, 409, 412, 423, 429]);
 
-export function toJobError(err: unknown): unknown {
+/**
+ * Shortest wait before a throttled Graph job runs again. Graph often answers 503 with a
+ * Retry-After of a few seconds; without a floor a job would use up its attempts in minutes.
+ */
+export const MIN_THROTTLED_RETRY_SECONDS = 60;
+
+/**
+ * Maps an error from a Graph job to the worker's error types. `attempt` is the job's
+ * current attempt number: a throttled job waits for the longest of Retry-After,
+ * MIN_THROTTLED_RETRY_SECONDS and the normal backoff for that attempt.
+ */
+export function toJobError(err: unknown, attempt = 1): unknown {
   if (err instanceof PermanentJobError || err instanceof RetryAfterError) return err;
   if (err instanceof CalendarConnectionBroken) {
     return new PermanentJobError(`Outlook connection unavailable (${err.message}). The user must reconnect Outlook.`, {
       reason: "calendar_connection_broken",
     });
   }
-  if (err instanceof GraphThrottledError) return new RetryAfterError(err.message, err.retryAfterSeconds);
+  if (err instanceof GraphThrottledError) {
+    return new RetryAfterError(err.message, Math.max(err.retryAfterSeconds, MIN_THROTTLED_RETRY_SECONDS, backoffSeconds(attempt)));
+  }
   if (err instanceof GraphError && err.status >= 400 && err.status < 500 && !TRANSIENT_4XX.has(err.status)) {
     return new PermanentJobError(err.message, { status: err.status, code: err.code });
   }
@@ -40,7 +57,7 @@ function wrap(handler: JobHandler): JobHandler {
     try {
       return await handler(job, ctx);
     } catch (err) {
-      throw toJobError(err);
+      throw toJobError(err, job.attempts);
     }
   };
 }
@@ -223,9 +240,15 @@ async function ensureSub(job: JobRow) {
   return { result: { outcome: await ensureSubscription(userId) } };
 }
 
+/**
+ * Limits for the Graph requests of a delta sync. A mailbox whose requests hang fails each
+ * attempt after one 10-second timeout instead of holding the delta worker for minutes.
+ */
+export const DELTA_GRAPH_LIMITS: GraphLimits = { timeoutMs: 10_000, maxRetries: 1, maxInlineWaitSeconds: 5 };
+
 async function deltaSync(job: JobRow) {
   const { userId } = parsePayload(userPayload, job);
-  const report = await syncDelta(userId);
+  const report = await runWithGraphLimits(DELTA_GRAPH_LIMITS, () => syncDelta(userId));
   return {
     result: {
       mode: report.mode,
@@ -235,6 +258,73 @@ async function deltaSync(job: JobRow) {
       ...(report.skipped ? { skipped: report.skipped } : {}),
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Reconciliation of bookings without an Outlook event
+// ---------------------------------------------------------------------------
+
+/** Bookings re-queued per run at most. */
+const RECONCILE_BATCH = 100;
+/** A booking is re-queued at most once per window: the window number is part of the idempotency key. */
+const RECONCILE_WINDOW_MS = 6 * 3600_000;
+
+/**
+ * Re-queues graph_event_upsert for confirmed future bookings whose primary host has a
+ * healthy Outlook connection but no Outlook event, when no upsert job for the booking is
+ * open (pending, running or waiting to retry). This repairs bookings whose upsert job died,
+ * for example during a long Graph outage. Imported bookings are left alone. Returns the
+ * number of jobs enqueued.
+ */
+export async function reconcileMissingEvents(db: Db = service(), now = Date.now()): Promise<number> {
+  const rows = await db<{ id: string }[]>`
+    select b.id
+    from app.bookings b
+    join app.booking_hosts bh on bh.booking_id = b.id and bh.role = 'primary' and bh.active
+    join app.calendar_connections cc on cc.user_id = bh.user_id and cc.status = 'healthy'
+    where b.status = 'confirmed' and b.start_at > ${new Date(now)} and b.import_source is null
+      and bh.graph_event_id is null
+      and not exists (
+        select 1 from app.jobs j
+        where j.kind = 'graph_event_upsert' and j.booking_id = b.id and j.status in ('pending', 'running', 'failed')
+      )
+    order by b.start_at
+    limit ${RECONCILE_BATCH}
+  `;
+  const window = Math.floor(now / RECONCILE_WINDOW_MS);
+  let n = 0;
+  for (const r of rows) {
+    const payload: JobPayloads["graph_event_upsert"] = { bookingId: r.id };
+    // Same key format as enqueueGraphUpsert in booking/side-effects.ts, with a reconcile suffix.
+    const id = await enqueue(db, {
+      kind: "graph_event_upsert",
+      payload,
+      idempotencyKey: `${r.id}:upsert:reconcile:${window}`,
+      bookingId: r.id,
+    });
+    if (id) n++;
+  }
+  return n;
+}
+
+/**
+ * The host whose Outlook calendar a graph_event_upsert or graph_event_delete job writes:
+ * the booking's active primary host for an upsert (the event is created on that calendar),
+ * the payload's user for a delete. Null for other kinds or when there is no such host.
+ */
+export async function outlookJobHostId(
+  db: Db,
+  job: { kind: string; booking_id: string | null; payload: Record<string, unknown> },
+): Promise<string | null> {
+  if (job.kind === "graph_event_delete") {
+    const parsed = deletePayload.safeParse(job.payload);
+    return parsed.success ? parsed.data.userId : null;
+  }
+  if (job.kind !== "graph_event_upsert" || !job.booking_id) return null;
+  const [host] = await db<{ user_id: string }[]>`
+    select user_id from app.booking_hosts where booking_id = ${job.booking_id} and role = 'primary' and active limit 1
+  `;
+  return host?.user_id ?? null;
 }
 
 /** Job handlers owned by the graph module. Keys are job kinds. */

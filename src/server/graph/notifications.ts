@@ -3,6 +3,7 @@ import { z } from "zod";
 import { serviceTx } from "@/server/db/client";
 import { enqueue } from "@/server/jobs/queue";
 import { deltaBucket, verifyClientStates } from "@/server/graph/subscriptions";
+import { enqueueDeltaSync } from "@/server/graph/delta";
 
 /**
  * Inbound Graph change and lifecycle notifications.
@@ -65,14 +66,16 @@ export async function handleChangeNotifications(req: Request): Promise<Response>
   if (!items) return badRequest();
 
   const verified = await verifyClientStates(items.map((i) => ({ subscriptionId: i.subscriptionId, clientState: i.clientState })));
-  const userIds = [...new Set(verified.filter((v) => v !== null).map((v) => v.userId))];
+  // Sorted, so concurrent requests take the per-user locks of enqueueDeltaSync in the same order.
+  const userIds = [...new Set(verified.filter((v) => v !== null).map((v) => v.userId))].sort();
   if (userIds.length) {
     const bucket = deltaBucket();
-    // Run at the end of the 30-second bucket so a burst of changes becomes one sync.
+    // Run at the end of the 30-second bucket so a burst of changes becomes one sync. A user
+    // whose delta job is still waiting gets no second one.
     const runAt = new Date((bucket + 1) * 30_000);
     await serviceTx(async (tx) => {
       for (const userId of userIds) {
-        await enqueue(tx, { kind: "graph_delta_sync", payload: { userId }, idempotencyKey: `delta:${userId}:${bucket}`, runAt });
+        await enqueueDeltaSync(tx, userId, { key: String(bucket), runAt });
       }
     });
   }
@@ -88,6 +91,7 @@ export async function handleLifecycleNotifications(req: Request): Promise<Respon
 
   const verified = await verifyClientStates(items.map((i) => ({ subscriptionId: i.subscriptionId, clientState: i.clientState })));
   const now = Date.now();
+  const missed = new Set<string>();
   await serviceTx(async (tx) => {
     for (let i = 0; i < items.length; i++) {
       const v = verified[i];
@@ -117,12 +121,12 @@ export async function handleLifecycleNotifications(req: Request): Promise<Respon
           idempotencyKey: `ensure:${v.userId}:removed:${v.subscriptionId}`,
         });
       } else if (event === "missed") {
-        await enqueue(tx, {
-          kind: "graph_delta_sync",
-          payload: { userId: v.userId },
-          idempotencyKey: `delta:${v.userId}:${deltaBucket(now)}`,
-        });
+        missed.add(v.userId);
       }
+    }
+    // After the loop and sorted, so the per-user locks are taken in a consistent order.
+    for (const userId of [...missed].sort()) {
+      await enqueueDeltaSync(tx, userId, { key: `missed:${deltaBucket(now)}` });
     }
   });
   return accepted();

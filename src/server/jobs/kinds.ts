@@ -17,6 +17,8 @@
  * | slack_dm_send             | slack                | booking (agent reminders, if enabled)|
  * | webhook_dispatch          | webhooks             | bookings triggers (booking events)  |
  * | webhook_deliver           | webhooks             | webhook_dispatch, admin test        |
+ * | slack_admin_alert         | alerts               | alerts cron                         |
+ * | outlook_reconnect_email   | alerts               | alerts cron (connection broke)      |
  */
 export type JobPayloads = {
   graph_event_upsert: { bookingId: string };
@@ -52,6 +54,14 @@ export type JobPayloads = {
   webhook_dispatch: { bookingId: string; event: string; eventId: string; occurredAt: string };
   /** One delivery to one endpoint (app.webhook_deliveries). bookingId is absent for test deliveries. */
   webhook_deliver: { deliveryId: string; bookingId?: string };
+  /**
+   * One message to the admin Slack channel (SLACK_ADMIN_NOTIFY_CHANNEL). The text is built
+   * when the alerts cron detects the conditions, so it is carried in the payload. It never
+   * holds tokens, secrets or invitee contact details.
+   */
+  slack_admin_alert: { text: string };
+  /** Email asking a host to reconnect Outlook after their connection turned broken. */
+  outlook_reconnect_email: { userId: string };
 };
 
 /**
@@ -59,5 +69,12 @@ export type JobPayloads = {
  * other booking emails, so a worker limited to these kinds sends those too.
  */
 export const REMINDER_JOB_KINDS = ["email_send", "sms_send", "slack_dm_send"] as const;
+
+/**
+ * Job kinds run only by /api/cron/graph-delta-jobs. The main /api/cron/jobs worker never
+ * claims them, so slow or failing mailboxes cannot hold up Outlook writes, emails,
+ * Salesforce leads or webhooks.
+ */
+export const DELTA_JOB_KINDS = ["graph_delta_sync"] as const;
 
 export type JobKind = keyof JobPayloads;

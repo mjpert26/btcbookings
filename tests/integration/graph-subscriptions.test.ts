@@ -146,7 +146,7 @@ describe("renewal and delta crons", () => {
     await makeUser(sql);
     await makeUser(sql, { calendar: "broken" });
     const res = await deltaCron(cronReq("/api/cron/graph-delta"));
-    expect(await res.json()).toEqual({ enqueued: 2 });
+    expect(await res.json()).toEqual({ enqueued: 2, reconciled: 0 });
     await deltaCron(cronReq("/api/cron/graph-delta"));
     expect(await sql`select 1 from app.jobs where kind = 'graph_delta_sync'`).toHaveLength(2);
   });

@@ -36,6 +36,11 @@ async function emailJob(bookingId: string, key: string) {
   return job;
 }
 
+/** The booking's Outlook upsert has run, so a Teams confirmation does not wait for the meeting link. */
+async function upsertDone(bookingId: string) {
+  await sql`update app.jobs set status = 'succeeded' where kind = 'graph_event_upsert' and booking_id = ${bookingId}`;
+}
+
 describe("email_send handler", () => {
   it("renders the English confirmation with an ICS attachment and the manage link", async () => {
     const host = await makeHost(sql, { name: "Dana Host" });
@@ -43,6 +48,7 @@ describe("email_send handler", () => {
     const who = invitee({ name: "Pat Smith" });
     const res = await createBooking({ owner: { kind: "user", slug: host.slug }, eventSlug: ev.slug, language: "en", start: futureSlot(3), durationMin: 30, ...who });
     const [b] = await sql`select id from app.bookings`;
+    await upsertDone(b.id);
     const out = await handleEmailSend(await emailJob(b.id, `${b.id}:confirmed`), ctx);
     expect(out).toEqual({ result: { sent: true, providerId: "re_test" } });
     expect(sent).toHaveLength(1);
@@ -70,6 +76,7 @@ describe("email_send handler", () => {
     await makeEvent(sql, { teamId: team.id }, { slug: "consulta", language: "es", parentId: parent.id, name: "Consulta" });
     await createBooking({ owner: { kind: "team", slug: team.slug }, eventSlug: "consulta", language: "es", start: futureSlot(3), durationMin: 30, ...invitee({ name: "Ana" }) });
     const [b] = await sql`select id from app.bookings`;
+    await upsertDone(b.id);
     await handleEmailSend(await emailJob(b.id, `${b.id}:confirmed`), ctx);
     const e = sent[0];
     expect(e.subject).toMatch(/^Confirmada: Consulta el /);
@@ -114,6 +121,8 @@ describe("email_send handler", () => {
     const host = await makeHost(sql, { notifyByEmail: true, name: "Host Person" });
     const ev = await makeEvent(sql, { userId: host.id }, { language: "en" });
     await createBooking({ owner: { kind: "user", slug: host.slug }, eventSlug: ev.slug, language: "en", start: futureSlot(3), durationMin: 30, ...invitee({ name: "Ivy" }) });
+    const [b] = await sql`select id from app.bookings`;
+    await upsertDone(b.id);
     const report = await runJobs(emailHandlers, { kinds: ["email_send"], sql });
     // Confirmation and host notice are due now; reminders are delayed.
     expect(report.succeeded).toBe(2);

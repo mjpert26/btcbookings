@@ -56,8 +56,14 @@ async function emailJob(bookingId: string, key: string) {
   return job;
 }
 
+/** The booking's Outlook upsert has run, so a Teams confirmation does not wait for the meeting link. */
+async function upsertDone(bookingId: string) {
+  await sql`update app.jobs set status = 'succeeded' where kind = 'graph_event_upsert' and booking_id = ${bookingId}`;
+}
+
 async function sendEmail(bookingId: string, key: string): Promise<OutgoingEmail> {
   const before = sent.length;
+  await upsertDone(bookingId);
   const out = await handleEmailSend(await emailJob(bookingId, key), ctx);
   expect(out).toMatchObject({ result: { sent: true } });
   expect(sent).toHaveLength(before + 1);

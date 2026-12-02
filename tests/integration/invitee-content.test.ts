@@ -88,6 +88,8 @@ describe("confirmation calendar file (UX-02)", () => {
     const [job] = await sql<{ id: string; payload: Record<string, unknown>; idempotency_key: string }[]>`
       select id, payload, idempotency_key from app.jobs where booking_id = ${b.id} and idempotency_key = ${`${b.id}:confirmed`}
     `;
+    // The Outlook upsert has run, so the Teams confirmation does not wait for the meeting link.
+    await sql`update app.jobs set status = 'succeeded' where kind = 'graph_event_upsert' and booking_id = ${b.id}`;
     await handleEmailSend(job, { log: () => {} });
     const ics = (sent[0].attachments?.[0].content ?? "").replace(/\r\n[ \t]/g, "");
     const organizer = ics.split("\r\n").filter((l) => l.startsWith("ORGANIZER"));

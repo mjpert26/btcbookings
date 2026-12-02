@@ -11,6 +11,7 @@ import {
   type GraphPage,
 } from "@/server/graph/client";
 import { windowsToIana } from "@/server/graph/timezones";
+import { allDayDate } from "@/server/scheduling";
 import type { BusyBlock } from "@/server/scheduling/types";
 
 /** Upper bound on pages followed in one listing, as a guard against a looping nextLink. */
@@ -18,7 +19,11 @@ export const MAX_PAGES = 200;
 const PAGE_SIZE = 200;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** A Graph event normalized for the busy_blocks cache. */
+/**
+ * A Graph event normalized for the busy_blocks cache. For all-day events, startAt and endAt
+ * are the event's dates at UTC midnight (end exclusive); the slot engine resolves them to
+ * the host's local days, so a change of the host's time zone needs no resync.
+ */
 export type ParsedEvent = {
   graphEventId: string;
   icalUid: string | null;
@@ -49,11 +54,21 @@ export function taggedBookingId(e: GraphEvent): string | null {
   return candidate && UUID_RE.test(candidate) ? candidate.toLowerCase() : null;
 }
 
+/** The UTC midnight of the calendar date an all-day event boundary stands for. */
+function allDayUtcMidnight(d: Date): Date {
+  return DateTime.fromISO(allDayDate(d.getTime()), { zone: "UTC" }).toJSDate();
+}
+
 /** Returns null for removed, cancelled or malformed events (callers treat them as absent). */
 export function parseEvent(e: GraphEvent): ParsedEvent | null {
   if (e["@removed"] || e.isCancelled) return null;
-  const startAt = parseGraphDateTime(e.start);
-  const endAt = parseGraphDateTime(e.end);
+  const isAllDay = Boolean(e.isAllDay);
+  let startAt = parseGraphDateTime(e.start);
+  let endAt = parseGraphDateTime(e.end);
+  if (isAllDay && startAt && endAt) {
+    startAt = allDayUtcMidnight(startAt);
+    endAt = allDayUtcMidnight(endAt);
+  }
   if (!startAt || !endAt || endAt <= startAt) return null;
   return {
     graphEventId: e.id,
@@ -61,7 +76,7 @@ export function parseEvent(e: GraphEvent): ParsedEvent | null {
     startAt,
     endAt,
     showAs: (e.showAs ?? "busy").toString(),
-    isAllDay: Boolean(e.isAllDay),
+    isAllDay,
     taggedBookingId: taggedBookingId(e),
   };
 }

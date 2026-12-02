@@ -14,8 +14,10 @@
  *   blocked range intersects no busy block whose showAs is in host.unavailableShowAs, no
  *   time-off block (host.timeOff, always blocking) and no existing booked range (which
  *   already includes that booking's buffers).
- * - All-day events follow the same showAs rule; the stored range is authoritative.
- *   All-day events whose showAs is not in the unavailable set (e.g. "free") never block.
+ * - All-day events follow the same showAs rule and block the host's local calendar days
+ *   (host.timezone). The busy cache stores them as their dates at UTC midnight; they are
+ *   re-anchored to local midnight here (see resolveAllDay). All-day events whose showAs is
+ *   not in the unavailable set (e.g. "free") never block.
  * - Host schedule: when host.schedule is non-null, the host is available only where BOTH
  *   the event type schedule and the host's own schedule are open (intersection). The slot
  *   itself must fit inside the host's schedule; buffers may extend outside working hours.
@@ -24,8 +26,9 @@
  * - Daily caps (host.dailyCap) and the event cap (settings.maxPerDay) are counted per host
  *   per local date in the host's zone, keyed by the slot's start.
  */
-import { DateTime } from "luxon";
+import { DateTime, IANAZone } from "luxon";
 import type {
+  BusyBlock,
   GenerateSlotsInput,
   HostAvailabilityInput,
   Interval,
@@ -155,6 +158,31 @@ export function mergeRanges(ranges: Range[]): Range[] {
   return out;
 }
 
+/**
+ * The calendar date ("YYYY-MM-DD") an all-day event boundary stands for. The busy cache
+ * stores all-day events as their dates at UTC midnight. Rounding to the nearest UTC
+ * midnight also accepts a boundary converted from the event's own zone (offsets up to
+ * 12 hours), such as 08:00Z for midnight in Los Angeles.
+ */
+export function allDayDate(ms: number): string {
+  return DateTime.fromMillis(ms + DAY / 2, { zone: "UTC" }).toISODate()!;
+}
+
+/**
+ * Re-anchors an all-day block to the host's local calendar days: from local midnight on
+ * its first date to local midnight after its last date. An invalid zone keeps the block.
+ */
+export function resolveAllDay(block: Range, zone: string): Range {
+  if (!IANAZone.isValidZone(zone)) return { start: block.start, end: block.end };
+  const start = localToInstant(allDayDate(block.start), "00:00", zone);
+  const end = localToInstant(allDayDate(block.end), "00:00", zone);
+  return end > start ? { start, end } : { start: block.start, end: block.end };
+}
+
+function blockingRange(b: BusyBlock, zone: string): Range {
+  return b.isAllDay ? resolveAllDay(b, zone) : { start: b.start, end: b.end };
+}
+
 /** Index of the first merged range whose end is after `point`. */
 function firstEndingAfter(merged: Range[], point: number): number {
   let lo = 0;
@@ -190,7 +218,7 @@ function prepareHost(host: HostAvailabilityInput, from: number, to: number): Pre
   const unavailable = new Set(host.unavailableShowAs);
   const busy = host.busy
     .filter((b) => unavailable.has(b.showAs))
-    .map((b) => ({ start: b.start, end: b.end }));
+    .map((b) => blockingRange(b, host.timezone));
   return {
     host,
     blocking: mergeRanges([...busy, ...(host.timeOff ?? []), ...host.booked]),

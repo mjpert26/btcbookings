@@ -41,6 +41,40 @@ describe("event parsing", () => {
     expect(parseEvent({ ...base, end: base.start })).toBeNull();
   });
 
+  it("stores all-day events as their dates at UTC midnight", () => {
+    const allDay = (start: string, end: string, timeZone = "UTC") => ({
+      id: "pto",
+      isAllDay: true,
+      showAs: "oof",
+      start: { dateTime: `${start}.0000000`, timeZone },
+      end: { dateTime: `${end}.0000000`, timeZone },
+    });
+    const iso = (e: ReturnType<typeof parseEvent>) => [e?.startAt.toISOString(), e?.endAt.toISOString()];
+    // As Graph returns them with Prefer: outlook.timezone="UTC".
+    expect(iso(parseEvent(allDay("2026-12-08T00:00:00", "2026-12-09T00:00:00")))).toEqual([
+      "2026-12-08T00:00:00.000Z",
+      "2026-12-09T00:00:00.000Z",
+    ]);
+    expect(parseEvent(allDay("2026-12-08T00:00:00", "2026-12-09T00:00:00"))).toMatchObject({ isAllDay: true, showAs: "oof" });
+    // Midnight in the event's own zone, or that midnight converted to UTC, keeps its dates.
+    expect(iso(parseEvent(allDay("2026-12-08T00:00:00", "2026-12-11T00:00:00", "Pacific Standard Time")))).toEqual([
+      "2026-12-08T00:00:00.000Z",
+      "2026-12-11T00:00:00.000Z",
+    ]);
+    expect(iso(parseEvent(allDay("2026-12-08T08:00:00", "2026-12-09T08:00:00")))).toEqual([
+      "2026-12-08T00:00:00.000Z",
+      "2026-12-09T00:00:00.000Z",
+    ]);
+    expect(iso(parseEvent(allDay("2026-12-07T23:00:00", "2026-12-08T23:00:00")))).toEqual([
+      "2026-12-08T00:00:00.000Z",
+      "2026-12-09T00:00:00.000Z",
+    ]);
+    // Timed events are unchanged.
+    expect(parseEvent({ ...allDay("2026-12-08T08:00:00", "2026-12-08T09:00:00"), isAllDay: false })?.startAt.toISOString()).toBe(
+      "2026-12-08T08:00:00.000Z",
+    );
+  });
+
   it("reads the booking tag from the extended property or transactionId", () => {
     const prop = "String {66f5a359-4659-4638-81a3-d1d2b2f5c5b4} Name BtcBookingId";
     expect(taggedBookingId({ id: "e", singleValueExtendedProperties: [{ id: prop, value: BOOKING }] })).toBe(BOOKING);

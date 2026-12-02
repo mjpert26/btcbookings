@@ -1,0 +1,130 @@
+import { describe, expect, it } from "vitest";
+import { generateSlots } from "@/server/scheduling";
+import { allDayDate, resolveAllDay } from "@/server/scheduling/slots";
+import type { BusyBlock, GenerateSlotsInput, Slot } from "@/server/scheduling";
+import { parseEvent } from "@/server/graph/busy";
+import { LA, NY, host, local, schedule, settings, t, weekdays } from "./scheduling-fixtures";
+
+const HOUR = 3_600_000;
+
+function onDate(slots: Slot[], date: string, zone: string): string[] {
+  return slots
+    .map((s) => local(s.start, zone))
+    .filter((l) => l.startsWith(date))
+    .map((l) => l.slice(11));
+}
+
+function times(from: string, to: string, stepMin: number): string[] {
+  const out: string[] = [];
+  for (let m = toMin(from); m <= toMin(to); m += stepMin) {
+    out.push(`${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`);
+  }
+  return out;
+}
+
+function toMin(hhmm: string): number {
+  const [h, m] = hhmm.split(":").map(Number);
+  return h * 60 + m;
+}
+
+/** An Outlook all-day event as Graph returns it with Prefer: outlook.timezone="UTC". */
+function graphAllDay(startDate: string, endDate: string, showAs = "oof"): BusyBlock {
+  const parsed = parseEvent({
+    id: `pto-${startDate}`,
+    isAllDay: true,
+    showAs,
+    start: { dateTime: `${startDate}T00:00:00.0000000`, timeZone: "UTC" },
+    end: { dateTime: `${endDate}T00:00:00.0000000`, timeZone: "UTC" },
+  });
+  if (!parsed) throw new Error("all-day event did not parse");
+  return { start: parsed.startAt.getTime(), end: parsed.endAt.getTime(), showAs: parsed.showAs, isAllDay: parsed.isAllDay };
+}
+
+const workday = (zone: string, start: string, end: string) => {
+  const day = [{ start, end }];
+  return schedule(zone, { mon: day, tue: day, wed: day, thu: day, fri: day });
+};
+
+/** Wednesday 2026-12-02, 12:00 in Los Angeles. */
+const NOW = Date.parse("2026-12-02T20:00:00Z");
+
+function individual(zone: string, sched = workday(zone, "09:00", "17:00"), patch: Partial<GenerateSlotsInput> = {}) {
+  return (busy: BusyBlock[]) =>
+    generateSlots({
+      mode: "individual",
+      settings: settings({ schedule: sched }),
+      hosts: [host("u1", { timezone: zone, busy })],
+      now: NOW,
+      ...patch,
+    });
+}
+
+describe("all-day Outlook events block the host's local calendar day", () => {
+  it("Los Angeles host in winter: the whole out-of-office day is blocked and the day before is not", () => {
+    const run = individual(LA);
+    const before = run([]);
+    expect(onDate(before, "2026-12-08", LA)).toEqual(times("09:00", "16:30", 30));
+
+    const slots = run([graphAllDay("2026-12-08", "2026-12-09")]);
+    // 16:00-17:00 PST is 00:00-01:00 UTC on the next date; it used to stay bookable.
+    expect(onDate(slots, "2026-12-08", LA)).toEqual([]);
+    // The previous afternoon used to be blocked from 16:00.
+    expect(onDate(slots, "2026-12-07", LA)).toEqual(times("09:00", "16:30", 30));
+    expect(onDate(slots, "2026-12-09", LA)).toEqual(times("09:00", "16:30", 30));
+  });
+
+  it("New York host with evening hours: 19:00-22:00 on the day off is blocked, the evening before is free", () => {
+    const run = individual(NY, workday(NY, "09:00", "22:00"));
+    const slots = run([graphAllDay("2026-12-08", "2026-12-09")]);
+    expect(onDate(slots, "2026-12-08", NY)).toEqual([]);
+    expect(onDate(slots, "2026-12-07", NY)).toEqual(times("09:00", "21:30", 30));
+    expect(onDate(slots, "2026-12-09", NY)).toEqual(times("09:00", "21:30", 30));
+  });
+
+  it("New York host on the default template is unaffected on neighboring days", () => {
+    const run = individual(NY, weekdays(NY));
+    const slots = run([graphAllDay("2026-12-08", "2026-12-09")]);
+    expect(onDate(slots, "2026-12-08", NY)).toEqual([]);
+    expect(onDate(slots, "2026-12-07", NY)).toEqual(times("09:30", "18:00", 30));
+    expect(onDate(slots, "2026-12-09", NY)).toEqual(times("09:30", "18:00", 30));
+  });
+
+  it("multi-day events block every local day and end at local midnight", () => {
+    const slots = individual(LA)([graphAllDay("2026-12-08", "2026-12-11")]);
+    for (const d of ["2026-12-08", "2026-12-09", "2026-12-10"]) expect(onDate(slots, d, LA)).toEqual([]);
+    expect(onDate(slots, "2026-12-07", LA)).toHaveLength(16);
+    expect(onDate(slots, "2026-12-11", LA)).toHaveLength(16);
+  });
+
+  it("uses the host's zone, not the event type schedule's zone", () => {
+    // Event type schedule in New York, open around the clock; the host lives in Los Angeles.
+    const slots = generateSlots({
+      mode: "individual",
+      settings: settings({ schedule: workday(NY, "00:00", "24:00") }),
+      hosts: [host("u1", { timezone: LA, busy: [graphAllDay("2026-12-08", "2026-12-09")] })],
+      now: NOW,
+    });
+    // The Los Angeles day off runs from 03:00 ET on Dec 8 to 03:00 ET on Dec 9.
+    expect(onDate(slots, "2026-12-08", NY)).toEqual(times("00:00", "02:30", 30));
+    expect(onDate(slots, "2026-12-09", NY)).toEqual(times("03:00", "23:30", 30));
+  });
+
+  it("all-day events whose status is not unavailable still never block", () => {
+    const slots = individual(LA)([graphAllDay("2026-12-08", "2026-12-09", "free")]);
+    expect(onDate(slots, "2026-12-08", LA)).toHaveLength(16);
+  });
+
+  it("resolves boundaries stored as UTC midnight or as converted local midnight", () => {
+    const utc = { start: Date.parse("2026-12-08T00:00:00Z"), end: Date.parse("2026-12-09T00:00:00Z") };
+    const converted = { start: Date.parse("2026-12-08T08:00:00Z"), end: Date.parse("2026-12-09T08:00:00Z") };
+    const expected = { start: t("2026-12-08T00:00", LA), end: t("2026-12-09T00:00", LA) };
+    expect(resolveAllDay(utc, LA)).toEqual(expected);
+    expect(resolveAllDay(converted, LA)).toEqual(expected);
+    expect(allDayDate(Date.parse("2026-12-07T22:00:00Z"))).toBe("2026-12-08");
+    // A day that contains a DST change keeps its real length.
+    const fallBack = resolveAllDay({ start: Date.parse("2026-11-01T00:00:00Z"), end: Date.parse("2026-11-02T00:00:00Z") }, NY);
+    expect(fallBack.end - fallBack.start).toBe(25 * HOUR);
+    // An invalid zone keeps the stored range instead of failing the whole page.
+    expect(resolveAllDay(utc, "Not/AZone")).toEqual(utc);
+  });
+});

@@ -118,6 +118,20 @@ test("the Spanish variant renders in Spanish and routes to its own pool", async 
   await expect(page.getByText("Carlos Mendez")).toBeVisible();
 });
 
+test("mixed-case and Calendly-style addresses move to the booking page", async ({ page }) => {
+  await page.goto("/Dana-Rivera/Intro-Call?month=2026-12");
+  await expect(page).toHaveURL(/\/dana-rivera\/intro-call\?month=2026-12$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Intro call" })).toBeVisible();
+
+  await page.goto("/Dana-Rivera-bigthinkcapital/intro-call/es?utm_source=sf");
+  await expect(page).toHaveURL(/\/dana-rivera\/intro-call\/es\?utm_source=sf$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Llamada inicial" })).toBeVisible();
+
+  await page.goto("/dana-rivera-bigthinkcapital");
+  await expect(page).toHaveURL(/\/dana-rivera$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Dana Rivera" })).toBeVisible();
+});
+
 test.describe("not found", () => {
   // The browser logs a console error for every 404 document.
   test.use({ allowedConsoleErrors: [/status of 404/] });

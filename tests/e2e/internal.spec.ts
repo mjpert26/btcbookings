@@ -310,6 +310,42 @@ test.describe("admin", () => {
     }
   });
 
+  test("salesforce partner extras", async ({ page }) => {
+    await go(page, "/admin/event-types/e1000000-0000-4000-8000-000000000003/salesforce");
+    await expect(page.getByRole("group", { name: "Partner extras" })).toBeVisible();
+    await page.getByLabel("Lead source (ISO)").fill("0015e00000AbCdEAAV");
+    const notify = page.getByRole("switch", { name: "Email the partner when a new Lead is created" });
+    await expect(notify).toHaveAttribute("aria-checked", "false");
+    await notify.click();
+    await page.getByRole("button", { name: "Save Salesforce settings" }).click();
+    await expect(page.getByText("Add at least one partner recipient.")).toBeVisible();
+
+    await page.getByLabel("Partner recipients").fill("Partner@Example.com\nops@example.com");
+    await page.getByLabel("BCC (optional)").fill("audit@example.com, ops@example.com");
+    await page.getByLabel("Reply-To (optional)").fill("not-an-address");
+    await page.getByRole("button", { name: "Save Salesforce settings" }).click();
+    await expect(page.getByText("Enter a valid email address.")).toBeVisible();
+    await page.getByLabel("Reply-To (optional)").fill("reply@example.com");
+    await page.getByRole("switch", { name: "Check for duplicates and email the partner" }).click();
+    await page.getByRole("button", { name: "Save Salesforce settings" }).click();
+    await expect(page.getByText(/Saved\./)).toBeVisible();
+
+    await page.reload();
+    await page.waitForLoadState("networkidle");
+    await expect(page.getByRole("switch", { name: "Email the partner when a new Lead is created" })).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByRole("switch", { name: "Check for duplicates and email the partner" })).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByRole("switch", { name: "Log skipped converted Leads in Salesforce" })).toHaveAttribute("aria-checked", "false");
+    // Lowercased, and the To address removed from BCC.
+    await expect(page.getByLabel("Partner recipients")).toHaveValue("partner@example.com\nops@example.com");
+    await expect(page.getByLabel("BCC (optional)")).toHaveValue("audit@example.com");
+    await expect(page.getByLabel("Reply-To (optional)")).toHaveValue("reply@example.com");
+    await page.screenshot({ path: path.join(SHOTS, "admin-sf-partner-extras.png"), fullPage: true });
+
+    await go(page, "/admin/salesforce/lead-routing");
+    await expect(page.getByText("Partner email").first()).toBeVisible();
+    await expect(page.getByText("Duplicate check").first()).toBeVisible();
+  });
+
   test("variant salesforce inheritance page", async ({ page }) => {
     await visit(page, "/admin/event-types/e1000000-0000-4000-8000-000000000002/salesforce", "admin-sf-variant");
     await expect(page.getByRole("switch", { name: "Override Salesforce settings" })).toBeVisible();

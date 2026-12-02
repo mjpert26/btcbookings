@@ -109,13 +109,35 @@ Sources:
   `syncStateNotFound`, `syncStateInvalid` or `resyncRequired` as "start a full round".
 
 App behavior (`src/server/graph/delta.ts`):
-- Window: UTC today minus 1 day to UTC today plus 60 days. A delta link is bound to its
-  window, so when the window moves (daily) the next sync is a full round for the new window.
+- Window: UTC today minus 1 day to UTC today plus the longest booking window of the active
+  event types plus 7 days (`longestBookingWindowDays()`; 60 + 7 days with today's pages). A
+  delta link is bound to its window, so when the window moves (daily) or the longest booking
+  window changes, the next sync is a full round for the new window. A 365-day booking window
+  on any active page makes every user's daily full round about six times larger.
 - Full round: upserts every event and deletes cached rows in the window that were not
   returned. Incremental round: upserts changed events and deletes removed ones.
+- All-day events are cached as their dates at UTC midnight (`is_all_day = true`). The slot
+  engine moves them to the host's local day in `users.timezone` (set from the Outlook mailbox
+  zone at first sign-in, or from the Calendly zone on import), so a day off blocks the host's
+  whole local day. An all-day event that Graph returns as local midnight converted to UTC is
+  rounded to the nearest UTC midnight, which is correct for zones up to 12 hours from UTC
+  (every US zone). The live `getSchedule` check before a booking treats all-day
+  items as timed; the cached row still blocks the real local day.
 - The delta link is stored encrypted (`calendar_connections.delta_link_enc`, AES-GCM with the
   user id as AAD). Absolute next and delta links are only followed on graph.microsoft.com.
-- The 15-minute cron (`/api/cron/graph-delta`) enqueues a sync for every healthy connection.
+- The 15-minute cron (`/api/cron/graph-delta`) enqueues a sync, due within the next 10
+  minutes, for every healthy connection that has none waiting. Delta sync jobs run only on
+  their own per-minute worker (`/api/cron/graph-delta-jobs`), never on the main outbox worker,
+  so a slow or failing mailbox delays only other delta syncs. Each user has at most one
+  waiting sync plus one follow-up behind a running one; a change notification moves a waiting
+  sync forward. A delta sync job gets 3 attempts; the next notification or cron run starts a
+  new one. Succeeded delta sync jobs are deleted after 7 days.
+- The same cron re-queues the Outlook event write (`graph_event_upsert`) of confirmed future
+  bookings whose primary host has a healthy connection but no event and no open upsert job,
+  at most once per booking per 6-hour window.
+- Outlook event writes (`graph_event_upsert`, `graph_event_delete`) get 14 attempts, about
+  3.5 to 7 hours of retries, so a Graph outage of a few hours does not leave a booking without
+  its event. A throttled job waits at least 60 seconds.
 - `syncCalendarWindow` in `busy.ts` uses plain calendarView (which does support `$select`
   and `$expand`) to rebuild an arbitrary window, expanding the BtcBookingId property.
 

@@ -16,6 +16,20 @@ Server errors are recorded in `app.error_log` so admins can review and resolve t
 
 Next.js redirect, not-found and similar control-flow signals are ignored. Errors that a module catches and handles are not recorded unless the module calls `logError()`.
 
+### Entries that modules record
+
+These are handled conditions that an admin needs to see. What to do about each is in `docs/runbook.md` ("Monitoring").
+
+| Error name | Source and route | Context | When |
+|---|---|---|---|
+| `TurnstileConfigurationError` | `route`, `/api/public/book`, `/api/public/manage` or `/api/public/lookup` | `action`, `codes`; for hostname problems also `acceptedHostnames` | Turnstile verification failed for a reason that blocks every visitor: `hostname_mismatch`, `no_hostnames`, `invalid-input-secret`, `missing-input-secret`, `settings_unavailable`, `site_key_missing`, `turnstile_unreachable`, or an unknown code. One entry per route, action and code. Visitor failures are only logged to the console |
+| `DailyCapReached` | `route`, `/api/public/book` or `/api/public/lookup` | `cap`, `max` | A daily cap refused a request (`book:global`, `book:page:<slug>`, `lookup:global`). One entry per cap per UTC day |
+| `SmsNotConfiguredError` | `job`, `sms_send` | `jobKind`, `provider`, `missingSettings` | A reminder text was held back because the active SMS provider is missing settings |
+| `SlackUserNotFound` | `job`, `slack_dm_send` | job, user and booking ids | A host's email matches no Slack account; the message names the host's page slug. One entry per host |
+| `EntraAccountGone` | `job` | `userId`, `entraError`, counts of what was revoked | Entra reported the account disabled or deleted during a token refresh; the user's access was revoked |
+
+The alerts cron (`/api/cron/alerts`, every 10 minutes) posts every new unresolved entry to the admin Slack channel (`SLACK_ADMIN_NOTIFY_CHANNEL`) once. A repeat of the same fingerprint is not posted again until the entry is resolved and the error comes back.
+
 ## Recording an error from code
 
 ```ts

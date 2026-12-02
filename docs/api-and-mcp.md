@@ -48,7 +48,7 @@ The app is an OAuth 2.1 authorization server, following the MCP authorization sp
 
 ### Transport
 
-Streamable HTTP, stateless and JSON-only. `POST /mcp` takes JSON-RPC requests (or batches) and answers with JSON. `GET /mcp` and `DELETE /mcp` return 405, because the server never streams. The supported protocol versions are 2025-11-25, 2025-06-18 and 2025-03-26.
+Streamable HTTP, stateless and JSON-only. `POST /mcp` takes one JSON-RPC message per request and answers with JSON. A JSON-RPC batch (an array) is rejected with HTTP 400 and error `-32600` ("Batch requests are not supported"), after counting once against the caller's rate limit, so a batch cannot multiply the calls one request makes. This also applies to clients that negotiate 2025-03-26; the BTC MCP Gateway and common MCP clients send single messages. `GET /mcp` and `DELETE /mcp` return 405, because the server never streams. The supported protocol versions are 2025-11-25, 2025-06-18 and 2025-03-26.
 
 ### Tools
 

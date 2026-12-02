@@ -1,5 +1,6 @@
 import "server-only";
 import { env } from "@/server/env";
+import { logErrorAfterResponse } from "@/server/errors/log";
 import { integrationSettings, settingUnavailable } from "@/server/settings/integrations";
 
 export type TurnstileResult = { ok: true } | { ok: false; reason: string };
@@ -93,4 +94,69 @@ export async function verifyTurnstile(
   if (result.action !== opts.action) return { ok: false, reason: "action_mismatch" };
   if (!result.hostname || !hostnames.has(result.hostname)) return { ok: false, reason: "hostname_mismatch" };
   return { ok: true };
+}
+
+/**
+ * Failure reasons caused by the visitor or a bot rather than by this deployment: no token, or a
+ * token Cloudflare reports as missing, invalid, expired or already redeemed.
+ */
+const VISITOR_FAILURE_CODES = new Set(["missing_token", "missing-input-response", "invalid-input-response", "timeout-or-duplicate"]);
+
+/**
+ * `visitor`: an ordinary failed or replayed challenge. `configuration`: a failure that blocks
+ * every invitee until someone fixes it, such as a wrong or unreadable secret, a hostname or
+ * action that does not match, a missing site key, or Cloudflare being unreachable. Unknown
+ * reasons count as configuration failures so that they are seen.
+ */
+export type TurnstileFailureKind = "visitor" | "configuration";
+
+/** The individual codes in a verifyTurnstile() reason (Cloudflare error codes are comma-joined). */
+export function turnstileReasonCodes(reason: string): string[] {
+  return reason
+    .split(",")
+    .map((c) => c.trim().slice(0, 64))
+    .filter(Boolean)
+    .slice(0, 10);
+}
+
+export function turnstileFailureKind(reason: string): TurnstileFailureKind {
+  const codes = turnstileReasonCodes(reason);
+  return codes.length > 0 && codes.every((c) => VISITOR_FAILURE_CODES.has(c)) ? "visitor" : "configuration";
+}
+
+class TurnstileConfigurationError extends Error {
+  override name = "TurnstileConfigurationError";
+}
+
+/**
+ * Reports a failed verification. Every failure gets a structured console.warn with the action
+ * and reason codes. Configuration failures are also recorded in the error log (after the
+ * response is sent) with a fingerprint that is stable per route, action and reason, so a
+ * misconfiguration shows up in Admin > Errors as one entry with a count. The token, the IP
+ * address and the form's contents are never logged. Never throws.
+ */
+export async function reportTurnstileFailure(reason: string, opts: { action: TurnstileAction; route: string }): Promise<void> {
+  try {
+    let codes = turnstileReasonCodes(reason);
+    let kind = turnstileFailureKind(reason);
+    if (kind === "visitor" && codes.includes("missing_token")) {
+      // Without a site key the forms render no widget, so every request arrives without a token.
+      const config = await integrationSettings();
+      if (!config.TURNSTILE_SITE_KEY) {
+        kind = "configuration";
+        codes = ["site_key_missing"];
+      }
+    }
+    console.warn("[turnstile] verification failed", { action: opts.action, kind, codes });
+    if (kind === "visitor") return;
+    const hostnameProblem = codes.includes("hostname_mismatch") || codes.includes("no_hostnames");
+    await logErrorAfterResponse(new TurnstileConfigurationError(`Turnstile verification failed for action ${opts.action}: ${codes.join(", ")}`), {
+      source: "route",
+      route: opts.route,
+      method: "POST",
+      context: { action: opts.action, codes, ...(hostnameProblem ? { acceptedHostnames: [...turnstileHostnames()] } : {}) },
+    });
+  } catch {
+    console.error("[turnstile] could not report a verification failure");
+  }
 }

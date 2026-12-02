@@ -116,14 +116,18 @@ function toolResult(id: JsonRpcId, value: unknown, isError: boolean): JsonRpcRes
   };
 }
 
-/** Handles a request body: a single message or a batch. Returns null when only notifications were sent. */
-export async function handleBody(caller: Caller, body: unknown, report?: ToolErrorReporter): Promise<JsonRpcResponse | JsonRpcResponse[] | null> {
-  if (Array.isArray(body)) {
-    if (!body.length) return rpcError(null, INVALID_REQUEST, "Empty batch");
-    const out = (await Promise.all(body.slice(0, 50).map((m) => handleMessage(caller, m, report)))).filter((r): r is JsonRpcResponse => r !== null);
-    return out.length ? out : null;
-  }
+export const BATCH_NOT_SUPPORTED = "Batch requests are not supported";
+
+/**
+ * Handles a request body: one JSON-RPC message. Returns null for a notification.
+ *
+ * JSON-RPC batches (arrays) are refused. Each HTTP request counts once against the per-token
+ * rate limit, so a batch would let one request run many tool calls. MCP removed batching in
+ * protocol version 2025-06-18. POST /mcp rejects a batch with HTTP 400 before it gets here.
+ */
+export async function handleBody(caller: Caller, body: unknown, report?: ToolErrorReporter): Promise<JsonRpcResponse | null> {
+  if (Array.isArray(body)) return rpcError(null, INVALID_REQUEST, BATCH_NOT_SUPPORTED);
   return handleMessage(caller, body, report);
 }
 
-export { PARSE_ERROR, INTERNAL_ERROR, rpcError };
+export { PARSE_ERROR, INVALID_REQUEST, INTERNAL_ERROR, rpcError };

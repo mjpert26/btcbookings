@@ -3,11 +3,13 @@ import { z } from "zod";
 import { LOCALES } from "@/i18n/locales";
 import { clientIp, hashIp } from "@/server/http/ip";
 import { rateLimit } from "@/server/http/rate-limit";
-import { verifyTurnstile } from "@/server/http/turnstile";
-import { emailKey, json, jsonError, limit, readJson, sameOrigin } from "@/server/booking/http";
+import { reportTurnstileFailure, verifyTurnstile } from "@/server/http/turnstile";
+import { emailKey, json, jsonError, limit, readJson, reportDailyCapReached, sameOrigin, type DailyCap } from "@/server/booking/http";
 import { routeVisitor } from "@/server/home/route";
 
 export const dynamic = "force-dynamic";
+
+const ROUTE = "/api/public/lookup";
 
 /** Lookups per hashed IP, and per email, in a ten-minute window. */
 const IP_MAX = 5;
@@ -15,6 +17,11 @@ const EMAIL_MAX = 3;
 const WINDOW_SECONDS = 600;
 /** Salesforce lookups per day across all visitors. Above it, visitors go to the new-business page. */
 const GLOBAL_DAILY_MAX = 1000;
+const LOOKUP_CAP: DailyCap = {
+  key: "lookup:global",
+  max: GLOBAL_DAILY_MAX,
+  description: "home page Salesforce lookups (visitors are sent to the new-business page without a lookup)",
+};
 
 const bodySchema = z.object({
   email: z.string().trim().max(254).pipe(z.email()).transform((v) => v.toLowerCase()),
@@ -39,14 +46,20 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) return jsonError(400, "invalid");
   const body = parsed.data;
 
+  const turnstile = await verifyTurnstile(body.turnstileToken, { action: "lookup", remoteIp: clientIp(req.headers) });
+  if (!turnstile.ok) {
+    await reportTurnstileFailure(turnstile.reason, { action: "lookup", route: ROUTE });
+    return jsonError(400, "verification_failed");
+  }
+
+  // After Turnstile, so unverified requests cannot use up an email's allowance.
   const emailLimited = await limit([{ key: `lookup:email:${emailKey(body.email)}`, max: EMAIL_MAX, windowSeconds: WINDOW_SECONDS }]);
   if (emailLimited) return emailLimited;
 
-  const turnstile = await verifyTurnstile(body.turnstileToken, { action: "lookup", remoteIp: clientIp(req.headers) });
-  if (!turnstile.ok) return jsonError(400, "verification_failed");
-
   // At the daily cap the visitor still gets a page: the new-business pool, without a lookup.
-  const daily = await rateLimit("lookup:global", GLOBAL_DAILY_MAX, 86_400);
+  // Each lookup costs a Salesforce call whatever its result, so this cap counts lookups.
+  const daily = await rateLimit(LOOKUP_CAP.key, LOOKUP_CAP.max, 86_400);
+  if (!daily.allowed) await reportDailyCapReached(LOOKUP_CAP, ROUTE);
 
   try {
     const result = await routeVisitor(body.email, { locale: body.lang, skipLookup: !daily.allowed });

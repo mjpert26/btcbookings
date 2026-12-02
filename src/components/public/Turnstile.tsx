@@ -42,8 +42,10 @@ export type TurnstileHandle = { reset: () => void };
 export type TurnstileSize = "normal" | "compact" | "flexible";
 
 /**
- * Cloudflare Turnstile widget. Rendered only when a site key is configured; without one
- * the server skips verification outside production.
+ * Cloudflare Turnstile widget. Rendered only when a site key is configured. The server
+ * decides on the secret alone, in every environment: with a secret configured it requires a
+ * valid token (a form without a site key then fails verification), and without one it skips
+ * verification.
  */
 export const Turnstile = forwardRef<
   TurnstileHandle,

@@ -15,8 +15,7 @@ export async function rateLimit(
   windowSeconds: number,
   db: Db = service(),
 ): Promise<RateLimitResult> {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const windowStart = new Date((nowSec - (nowSec % windowSeconds)) * 1000);
+  const { windowStart, retryAfterSeconds } = currentWindow(windowSeconds);
   const [row] = await db<{ count: number }[]>`
     insert into app.rate_limits (key, window_start, count)
     values (${key}, ${windowStart}, 1)
@@ -24,8 +23,36 @@ export async function rateLimit(
     returning count
   `;
   const count = Number(row.count);
-  const retryAfterSeconds = windowSeconds - (nowSec % windowSeconds);
   return { allowed: count <= limit, remaining: Math.max(0, limit - count), retryAfterSeconds };
+}
+
+/**
+ * Reads the current window's count for `key` without adding to it. `allowed` is true while
+ * fewer than `limit` have been counted, so one more may be. Used for limits that count
+ * completed actions: check with peekRateLimit() first, then call rateLimit() once the action
+ * has succeeded. Concurrent requests can pass the check together, so such a limit can be
+ * exceeded by the number of requests in flight.
+ */
+export async function peekRateLimit(
+  key: string,
+  limit: number,
+  windowSeconds: number,
+  db: Db = service(),
+): Promise<RateLimitResult> {
+  const { windowStart, retryAfterSeconds } = currentWindow(windowSeconds);
+  const [row] = await db<{ count: number }[]>`
+    select count from app.rate_limits where key = ${key} and window_start = ${windowStart}
+  `;
+  const count = row ? Number(row.count) : 0;
+  return { allowed: count < limit, remaining: Math.max(0, limit - count), retryAfterSeconds };
+}
+
+function currentWindow(windowSeconds: number): { windowStart: Date; retryAfterSeconds: number } {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return {
+    windowStart: new Date((nowSec - (nowSec % windowSeconds)) * 1000),
+    retryAfterSeconds: windowSeconds - (nowSec % windowSeconds),
+  };
 }
 
 /** Deletes expired windows. Called from the daily maintenance cron. */

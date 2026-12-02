@@ -29,12 +29,22 @@ Settings changes record only the fields that changed. `writeAuditDiff()` compare
 | Team settings | `team.settings_update` | `team` | Outlook conflict policy, removal policy, mass-removal threshold |
 | Team member settings | `team.member_update` | `team_member` | Weight, priority tier, daily cap |
 | Queue sync settings | `team.sync_settings.update` | `team` | Roster source, removal policy, mass-removal threshold |
-| Salesforce settings | `sf_settings.update`, `sf_settings.toggle` | `event_type_sf_settings` | Each lead setting, inheritance and provenance |
+| Salesforce settings | `sf_settings.update`, `sf_settings.toggle` | `event_type_sf_settings` | Each lead setting, inheritance and provenance. Also written for every page a bulk apply changes |
+| Salesforce settings in bulk | `sf_settings.bulk_apply` | `event_type_sf_settings` (entity id null) | One entry per run: the target, `replaceExisting`, the template (including the ISO), and the ids of the pages created, replaced, kept and no longer in the target. See `docs/n8n-workflows.md` ("Bulk settings") |
 | Slack channel | `slack_channel.updated` (and created, removed, dry run) | `team_slack_channel` | Mode, protected users, notice channel |
 | Partner branding | `team.page_settings_update`, `team.logo_*` | `team` | Page settings; logo metadata |
-| Users and roles | `user.role_change`, `user.promote_admin`, `user.demote_admin`, `user.update`, `user.deactivate` | `user` | Role, name, active state |
+| Users and roles | `user.role_change`, `user.promote_admin`, `user.demote_admin`, `user.update`, `user.deactivate`, `user.reactivate` | `user` | Role, name, active state. A deactivation in Admin > Users (`user.deactivate`) or through the API (`user.update`) also records `sessionsEnded`, `apiKeysRevoked` and `oauthTokensRevoked`; a reactivation records them when it revoked something a request in flight had created. See `docs/runbook.md` ("Offboarding") |
 
-Existing event-style entries (team admins added or removed, queues linked, API keys, OAuth clients, callback URLs, imports) are unchanged.
+Event-style entries:
+
+| Area | Action | Entity | Contents |
+|---|---|---|---|
+| Dead job retry (Admin overview, booking page) | `job.retry` | `job` | Before: status, max attempts, last error (redacted). After: status, kind, attempts, max attempts, booking id. Outlook event and email jobs only |
+| Salesforce lead job retry | `sf_lead_job.retry` | `job` | Before: status, max attempts, last error. After: status, attempts, max attempts, booking id |
+| Salesforce lead job bulk retry | `sf_lead_job.retry_bulk` | `job` (entity id null) | The booking filter, the re-queued job ids, the skipped jobs with their reason, and whether more remain. Each re-queued job also gets `sf_lead_job.retry` |
+| Calendly go-live | `import.calendly.go_live` | `import`, `team` or `user` | Scope, page ids taken live, `skippedNotConnected` (Take everything live) and `liveWithoutCalendar` (rep or team pages taken live without a connected host) |
+
+Other event-style entries (team admins added or removed, queues linked, API keys, OAuth clients, callback URLs, imports) are unchanged.
 
 **Secrets.** Tokens, keys and secrets are never passed to the audit log. As a safety net, `writeAudit()` replaces the values of secret-looking keys (`secret`, `password`, `access_token`, `refresh_token`, `manage_token`, `token_hash`, `token_enc` and similar) with `[redacted]`. Only scalar and array values are redacted: when such a key holds an object, the object is searched instead, and keys containing `@` or whitespace are never treated as secret names. This keeps maps keyed by data (team hosts by member email, booking questions by question key, overrides by date) readable, for example a host `signing.desk@...` or a question `signing_authority`. Phone numbers are stored only masked to the last four digits (`maskPhone()`, for example `***-4567`). Webhook endpoint URLs are stored as their origin plus `urlHash` (`auditUrl()` in `src/server/webhooks/admin.ts`), because the path is often the receiver's credential. Integration key changes at Admin > Settings (`settings.update`, `settings.remove`, entity type `integration_setting`) store only `{ key, source, last4 }`, and `last4` is null for keys that are not secret; see `docs/settings.md`. Home page routing changes (`home_routing.update`, entity type `home_routing`) store the chosen page ids and the excluded owner emails; a test run from Admin > Home page (`home_routing.test`) stores only the outcome, never the email tested; see `docs/home-page.md`.
 

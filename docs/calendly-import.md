@@ -73,15 +73,46 @@ What is created:
 
 ## 4. Go live
 
-Reps are offered as hosts only once they have signed in and connected Outlook. The **Imported booking pages** panel shows Outlook coverage per rep and per team. Use **Go live** on a rep or team, or **Take everything live**, which asks for confirmation. **Pause** returns pages to the dormant state. Every change is audited (`import.calendly.go_live`, `import.calendly.pause`).
+Reps are offered as hosts only once they have signed in and connected Outlook. The **Imported booking pages** panel shows Outlook coverage per rep and per team, and a **waiting for Outlook** count of ready pages that would offer no times: a personal page whose rep has not connected Outlook, a team page none of whose hosts has, or a collective page with a required host who has not (a collective page also needs at least one required host).
+
+- **Go live** on a rep or team row takes that row's ready pages live. When some of them have no connected host, it asks first; **Go live anyway** takes them live, and they offer no times until a host connects.
+- **Take everything live** (with confirmation) takes every ready page live except those waiting for Outlook, and reports how many it skipped. Take those live per rep or team once a host signs in.
+- **Pause** returns pages to the dormant state. Invitees who booked on a paused page can still cancel but cannot reschedule.
+
+Every change is audited: `import.calendly.go_live` records the page ids, the number of pages skipped and the number taken live without a connected host; `import.calendly.pause` records the page ids.
+
+**During the launch, go live per rep, then per team; do not use Take everything live.** Go live for a rep once the panel shows them connected. Go live for a team only once its pages have Salesforce settings, booking notifications are set up, and most hosts (every required host of a collective page) are connected. Swap each rep's Calendly links only after their page is live. The full cutover order is in `docs/runbook.md` ("Launch cutover").
 
 Calendly links keep working until you retire them, and a rep can be booked in both systems during the overlap. Outlook busy time protects against double booking once the rep's calendar is connected.
 
 Calendly-style paths also work on BTC Scheduler: `/{name}-bigthinkcapital[/...]` and `/{name}bigthinkcapital[/...]` redirect permanently (308) to `/{name}[/...]` with the query string kept, the same suffixes the importer strips from user slugs. A path is not redirected when a user has the suffixed slug itself. Paths are matched case-insensitively (mixed case first redirects to lowercase).
 
+### Link map
+
+Imported pages keep the Calendly API URI of their event type in `app.event_types.import_ref`, not the public Calendly link. To map Calendly links to BTC Scheduler links, join this list with the Calendly API event type list (`uri` to `scheduling_url`):
+
+```sql
+select et.import_ref as calendly_uri,
+       'https://book.bigthinkcapital.com'
+         || case when et.team_id is not null then '/t/' || t.slug else '/' || u.slug end
+         || '/' || et.slug || case when et.language = 'en' then '' else '/' || et.language end as booking_url,
+       et.is_active as live
+from app.event_types et
+left join app.teams t on t.id = et.team_id
+left join app.users u on u.id = et.owner_user_id
+where et.import_source = 'calendly'
+order by booking_url;
+```
+
+Use a link only once `live` is true and the page shows times.
+
 ## 5. Keep in sync until Calendly is retired
 
-Pull and import again as often as needed, for example daily during the overlap. Each run:
+Re-import every day while Calendly links are live: from the day before launch (a full pull with invitees, see `docs/runbook.md`) until every rep's and partner's links point to BTC Scheduler and the Calendly event types are turned off. A daily run takes about 20 minutes: pull, build the snapshot, dry run, review the warnings, apply, then delete the snapshot files. Runs also add reps and pages created in Calendly since the previous pull; their pages start inactive and go live like the others.
+
+Imported bookings get no reminders, notifications or Outlook writes from BTC Scheduler. Keep Calendly and its n8n flows running until the last imported booking has passed.
+
+Each run:
 
 - applies Calendly cancellations, time changes and host reassignments;
 - frees the time of cancelled meetings before holding new ones;

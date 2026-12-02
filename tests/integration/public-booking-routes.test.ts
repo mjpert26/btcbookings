@@ -58,12 +58,22 @@ beforeEach(async () => {
   resetIntegrationSettingsCache();
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   resetEnvCache();
   resetIntegrationSettingsCache();
 });
+
+/**
+ * Freezes Date (timers stay real) for tests that count requests in a short rate-limit window.
+ * Windows are aligned to the epoch, so a run that crosses a boundary would start a new count
+ * halfway through and the expected 429 would not come.
+ */
+function freezeClock() {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+}
 
 /** Turns Turnstile on, as production runs it (site key and secret configured). */
 function enableTurnstile(opts: { siteKey?: boolean } = {}) {
@@ -205,6 +215,7 @@ describe("POST /api/public/book", () => {
   });
 
   it("limits requests per IP with 429 and Retry-After", async () => {
+    freezeClock();
     const ip = "192.0.2.10";
     for (let i = 0; i < 10; i++) expect((await book("{}", { ip })).status).toBe(400);
     const limited = await book("{}", { ip });
@@ -216,6 +227,7 @@ describe("POST /api/public/book", () => {
   });
 
   it("applies the per-email limit only to requests that passed Turnstile", async () => {
+    freezeClock();
     enableTurnstile();
     const { ref } = await bookingPage();
     const email = "same.person@example.com";
@@ -467,6 +479,7 @@ describe("POST /api/public/manage", () => {
   });
 
   it("limits writes per IP with 429 and Retry-After", async () => {
+    freezeClock();
     const ip = "192.0.2.20";
     const unknown = "B".repeat(43);
     for (let i = 0; i < 10; i++) expect((await manage({ action: "cancel", token: unknown }, { ip })).status).toBe(404);
@@ -518,6 +531,7 @@ describe("GET /api/public/slots", () => {
   });
 
   it("limits requests per IP with 429 and Retry-After", async () => {
+    freezeClock();
     const ip = "192.0.2.30";
     for (let i = 0; i < 60; i++) expect((await slots({}, ip)).status).toBe(400);
     const limited = await slots({}, ip);
@@ -558,6 +572,7 @@ describe("POST /api/public/lookup", () => {
   const lookup = (body: unknown, ip?: string) => lookupPOST(post("/api/public/lookup", body, { ip }));
 
   it("applies the per-email limit only after Turnstile and reports failures for action lookup", async () => {
+    freezeClock();
     enableTurnstile();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const email = "merchant@example.com";

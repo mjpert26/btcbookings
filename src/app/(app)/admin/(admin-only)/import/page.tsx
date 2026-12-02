@@ -111,7 +111,7 @@ export default async function ImportPage() {
               <Badge tone="success">{live} live</Badge>
               <Badge tone="navy">{ready} ready to go live</Badge>
               {readyWithoutOutlook ? (
-                <Badge tone="warning" title="Ready pages whose rep, or every host of a team page, has not connected Outlook.">
+                <Badge tone="warning" title="Ready pages that would offer no times: their rep, or every host of a team page (a required host of a collective page), has not connected Outlook.">
                   {readyWithoutOutlook} waiting for Outlook
                 </Badge>
               ) : null}

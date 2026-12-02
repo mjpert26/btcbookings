@@ -69,9 +69,10 @@ function eligible(tx: Tx) {
 }
 
 /**
- * Whether the page has a host who can be offered times: for a personal page its owner, for a
- * team page at least one of its hosts (every active member when it lists none), who is active
- * and has a healthy Outlook connection. Mirrors the host loading of the booking engine.
+ * Whether the page can offer times: for a personal page its owner, for a team page at least
+ * one of its hosts (every active member when it lists none), is active and has a healthy
+ * Outlook connection. A collective page needs every required host in that pool connected,
+ * and at least one required host. Mirrors loadPool() and the slot rules of the booking engine.
  */
 function hostConnected(tx: Tx) {
   return tx`
@@ -79,7 +80,15 @@ function hostConnected(tx: Tx) {
       select 1 from app.users u
       join app.calendar_connections cc on cc.user_id = u.id and cc.status = 'healthy'
       where u.id = et.owner_user_id and u.is_active
-    ) else exists (
+    ) when et.scheduling_mode = 'collective' then coalesce((
+      select bool_and(coalesce(cc.status = 'healthy', false)) filter (where coalesce(h.is_required, true))
+      from app.team_members tm
+      join app.users u on u.id = tm.user_id and u.is_active
+      left join app.event_type_hosts h on h.event_type_id = et.id and h.team_member_id = tm.id
+      left join app.calendar_connections cc on cc.user_id = u.id
+      where tm.team_id = et.team_id and tm.status = 'active'
+        and (h.team_member_id is not null or not exists (select 1 from app.event_type_hosts h2 where h2.event_type_id = et.id))
+    ), false) else exists (
       select 1 from app.team_members tm
       join app.users u on u.id = tm.user_id and u.is_active
       join app.calendar_connections cc on cc.user_id = u.id and cc.status = 'healthy'

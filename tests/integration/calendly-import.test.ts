@@ -332,6 +332,35 @@ describe("Calendly import", () => {
     expect(goLiveSummary(await goLiveImportedPages(admin, { kind: "all" }))).toBe("Nothing to take live.");
   });
 
+  it("takes a collective team page live only when every required host has connected Outlook", async () => {
+    await importCalendly(snapshot(), { apply: true, actorUserId: null, now: NOW });
+    const admin = await makeUser(sql, { role: "admin" });
+    // The imported team page lists all three members as required hosts.
+    const [page] = await sql<{ id: string }[]>`update app.event_types set scheduling_mode = 'collective' where team_id is not null returning id`;
+    const member = async (email: string) =>
+      (await sql<{ id: string; user_id: string }[]>`select id, user_id from app.team_members where email = ${email}`)[0];
+    const aidan = await member("aidan.miller@bigthinkcapital.com");
+    const jesse = await member("jesse.axman@bigthinkcapital.com");
+    const chris = await member("chris.stokum@bigthinkcapital.com");
+    const teamRow = async () => (await listImportedPages(admin)).find((r) => r.kind === "team");
+
+    // One connected host is not enough: a collective page needs every required host.
+    await sql`insert into app.calendar_connections (user_id, status) values (${chris.user_id}, 'healthy')`;
+    expect(await teamRow()).toMatchObject({ ready: 1, readyNotConnected: 1 });
+    expect((await goLiveImportedPages(admin, { kind: "all" })).skipped).toEqual({ personal: 2, team: 1 });
+
+    // Only required hosts count: Jesse is made optional and stays disconnected.
+    expect(await sql`select 1 from app.event_type_hosts where event_type_id = ${page.id}`).toHaveLength(3);
+    await sql`update app.event_type_hosts set is_required = false where event_type_id = ${page.id} and team_member_id = ${jesse.id}`;
+    expect((await goLiveImportedPages(admin, { kind: "all" })).skipped).toEqual({ personal: 2, team: 1 });
+    await sql`insert into app.calendar_connections (user_id, status) values (${aidan.user_id}, 'healthy')`;
+    expect(await teamRow()).toMatchObject({ ready: 1, readyNotConnected: 0 });
+    // Aidan's personal pages now have a connected owner too.
+    expect(await goLiveImportedPages(admin, { kind: "all" })).toEqual({ live: 3, skipped: { personal: 0, team: 0 }, liveWithoutCalendar: 0 });
+    const [et] = await sql<{ is_active: boolean }[]>`select is_active from app.event_types where id = ${page.id}`;
+    expect(et.is_active).toBe(true);
+  });
+
   it("drops any job enqueued for an imported booking and refuses host cancellation", async () => {
     await importCalendly(snapshot(), { apply: true, actorUserId: null, now: NOW });
     const [b] = await sql<{ id: string }[]>`select id from app.bookings where import_ref = ${EV("1")}`;

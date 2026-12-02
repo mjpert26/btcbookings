@@ -31,7 +31,7 @@ export function GoLiveAll({ ready, skipped }: { ready: number; skipped: number }
       triggerVariant="primary"
       triggerSize="sm"
       title={`Take ${pages(going)} live?`}
-      description="Only pages whose rep, or at least one host of a team page, has connected Outlook go live. Old Calendly links keep working, so the same rep can be booked in both systems."
+      description="Only pages whose rep, or at least one host of a team page (every required host of a collective page), has connected Outlook go live. Old Calendly links keep working, so the same rep can be booked in both systems."
     >
       <ActionForm action={goLiveImportedAction} className="flex flex-col gap-4">
         <input type="hidden" name="kind" value="all" />

@@ -33,7 +33,7 @@ A key counts as unavailable when it may be set in the panel but its value cannot
 | Text messages (SendBlue) | `SENDBLUE_API_KEY`, `SENDBLUE_API_SECRET`, `SENDBLUE_WEBHOOK_SECRET` | secret |
 | Text messages (SendBlue) | `SENDBLUE_FROM_NUMBER` (E.164) | plain |
 | Slack | `SLACK_BOT_TOKEN` | secret |
-| Slack | `SLACK_ADMIN_NOTIFY_CHANNEL` | plain |
+| Slack | `SLACK_ADMIN_NOTIFY_CHANNEL`, `SLACK_BOOKINGS_CHANNEL` (channel id), `SLACK_HOST_DMS` (`on` or `off`) | plain |
 | Bot protection (Turnstile) | `TURNSTILE_SECRET_KEY` | secret |
 | Bot protection (Turnstile) | `TURNSTILE_SITE_KEY` | plain |
 | Salesforce and n8n | `N8N_SIGNING_SECRET`, `N8N_LOOKUP_TOKEN` (at least 32 characters), `SF_SYNC_SIGNING_SECRET`, `SF_QUEUE_PUSH_BEARER` | secret |
@@ -50,7 +50,28 @@ These stay in Vercel and cannot be changed in the app: `DATABASE_URL`, `TOKEN_EN
 - Decryption happens only in the resolver, on the service connection.
 - Check constraints allow only the managed key names and require `value_enc` for secrets and `value_plain` for plain keys.
 
-Migrations: `supabase/migrations/20261112120000_integration_settings.sql`; `supabase/migrations/20261113120000_twilio_settings.sql` adds `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_FROM_NUMBER` to the allowed keys. Saving a Twilio key fails until it is applied. `supabase/migrations/20261116120000_home_routing.sql` adds `N8N_LOOKUP_TOKEN` (secret) and creates the home page routing table; saving `N8N_LOOKUP_TOKEN` fails until it is applied.
+Migrations: `supabase/migrations/20261112120000_integration_settings.sql`; `supabase/migrations/20261113120000_twilio_settings.sql` adds `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_FROM_NUMBER` to the allowed keys. Saving a Twilio key fails until it is applied. `supabase/migrations/20261116120000_home_routing.sql` adds `N8N_LOOKUP_TOKEN` (secret) and creates the home page routing table; saving `N8N_LOOKUP_TOKEN` fails until it is applied. `supabase/migrations/20261202150000_slack_booking_notices.sql` adds `SLACK_BOOKINGS_CHANNEL` and `SLACK_HOST_DMS`. The key check lists every key, so a migration that adds keys must list all earlier ones too (`tests/unit/integration-settings.test.ts` compares the list with `MANAGED_KEYS`).
+
+## Notes per key
+
+### Slack settings
+
+- `SLACK_ADMIN_NOTIFY_CHANNEL`: the channel for sync notices of linked channels that have no notice channel of their own, and for the operations alerts of the alerts cron (new errors, dead jobs, broken Outlook connections, stalled calendar syncs, queue sync alerts). Invite the bot to it.
+- `SLACK_BOOKINGS_CHANNEL`: the channel id (`C...` or `G...`) that gets a post for every booking created, rescheduled, cancelled or reassigned in the app. Unset: no posts. Invite the bot to a private channel.
+- `SLACK_HOST_DMS`: `on` sends hosts a Slack message for the same changes and 5 minutes before each meeting; `off` or unset sends none.
+
+Set the two booking keys here rather than in Vercel. Like the Twilio keys, they have a strict format, and an invalid Vercel value (for example `SLACK_HOST_DMS=true` or a channel name) makes the environment check fail, so every request to the app fails until it is corrected; this page refuses invalid values instead. Setup and message content: `docs/slack-setup.md` (sections 9 and 10).
+
+### SMS settings
+
+Text message reminders can be turned on in the event type editor only while the active provider has every setting it needs, and reminder texts are held back otherwise:
+
+- Twilio (used when `TWILIO_ACCOUNT_SID` is set): `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`.
+- SendBlue (otherwise): `SENDBLUE_API_KEY`, `SENDBLUE_API_SECRET`, `SENDBLUE_FROM_NUMBER`, `SENDBLUE_WEBHOOK_SECRET`.
+
+The reply webhook secret is required so STOP replies are recorded. A held-back text finishes as `sms_not_configured` and records one `SmsNotConfiguredError` entry in Admin > Errors with the provider and the missing keys. Pages that already have SMS turned on keep it, so unrelated edits still save; their texts are held back until the provider is complete. See `docs/reminders.md`.
+
+### Lookup token
 
 `N8N_LOOKUP_TOKEN` is the bearer token the app sends to the n8n account-manager lookup used by the public home page. It must equal the value of the Header Auth credential **BTC Scheduler lookup token** in n8n (`Bearer <token>`). Without it, the home page skips the lookup and offers the new-business page. See `docs/home-page.md`.
 
@@ -115,7 +136,19 @@ The site key and the secret key belong to one Cloudflare widget and must match. 
 
 The public forms send a Turnstile token with a fixed action: the booking form sends `book`, the reschedule form `reschedule`, the cancel form `cancel`, and the home page email form `lookup` (`src/components/public/Turnstile.tsx`). When `TURNSTILE_SECRET_KEY` is set, `verifyTurnstile()` (`src/server/http/turnstile.ts`) accepts a token only when Cloudflare's siteverify reports success, the token's action equals the form's action, and the token was issued on a hostname in `TURNSTILE_HOSTNAMES` (Vercel only; defaults to the hostname of `APP_BASE_URL`, and `localhost` and `127.0.0.1` are ignored in production). Tokens are single-use: a replayed token is refused (`timeout-or-duplicate`). Siteverify errors, non-2xx answers and timeouts (10 seconds) refuse the request.
 
-Every refusal is logged as a console warning with its action and reason codes. Refusals caused by the visitor (no token, an invalid, expired or replayed token, or a token solved on another form, `action_mismatch`) stop there. Refusals that point at the deployment (a wrong secret, a hostname mismatch, a missing site key, Cloudflare unreachable, or an unknown reason) are also recorded in Admin > Errors as `TurnstileConfigurationError`, which the alerts cron posts to the admin Slack channel.
+Every refusal is logged as a console warning (`[turnstile] verification failed`) with its action and reason codes. Refusals caused by the visitor (no token, an invalid, expired or replayed token, or a token solved on another form, `action_mismatch`) stop there. Refusals that point at the deployment are also recorded in Admin > Errors as `TurnstileConfigurationError`, which the alerts cron posts to the admin Slack channel. One entry per route, action and code; hostname problems also list the accepted hostnames.
+
+| Code | Meaning | Fix |
+|---|---|---|
+| `hostname_mismatch` | The token was issued on a hostname not in `TURNSTILE_HOSTNAMES`. | Add the hostname to `TURNSTILE_HOSTNAMES` (Vercel) and to the widget's hostname list in Cloudflare, or remove a wrong value. |
+| `no_hostnames` | No usable hostname is configured (`localhost` and `127.0.0.1` do not count in production). | Set `TURNSTILE_HOSTNAMES`, or unset it to use the hostname of `APP_BASE_URL`. |
+| `invalid-input-secret`, `missing-input-secret` | Cloudflare does not accept the secret key. | Set the widget's secret key here and run **Check secret key**. |
+| `settings_unavailable` | The saved secret cannot be read and Vercel has none. | Set the secret again. |
+| `site_key_missing` | The secret is set but the site key is not, so the forms send no token. | Set `TURNSTILE_SITE_KEY`, or remove the secret. |
+| `turnstile_unreachable` | Siteverify timed out or answered with an error status. | Check Cloudflare's status; requests fail until it answers. |
+| other codes | An unexpected siteverify answer. | Look the code up in Cloudflare's documentation. |
+
+A site key from another widget than the secret cannot be told apart from a forged token (`invalid-input-response`), so it is logged as a visitor failure only, and **Check secret key** does not detect it either. If every form fails with `verification_failed` and Admin > Errors has nothing, check that both keys belong to the same widget.
 
 Every hostname in `TURNSTILE_HOSTNAMES` must also be listed under Hostname management on the widget in the Cloudflare dashboard, or the widget does not issue tokens there.
 

@@ -1,6 +1,11 @@
 # Slack setup
 
-BTC Scheduler keeps Slack channels, and optionally one Slack user group per team, in step
+BTC Scheduler uses Slack for four things: channel and user group sync with team membership
+(sections 5 to 8), operations alerts to an admin channel (section 9), booking
+notifications to a bookings channel and to hosts (section 10), and agent reminder direct
+messages (`docs/reminders.md`). All of them use the same bot token.
+
+The app keeps Slack channels, and optionally one Slack user group per team, in step
 with team membership. The direction is one way:
 
 Salesforce Queue -> team member status in BTC Scheduler -> Slack channels and user group.
@@ -52,7 +57,7 @@ is issued.
 
 ## 4. Configure the token
 
-The simplest way: at **Admin > Settings** (Slack), set the bot token (`SLACK_BOT_TOKEN`) and, optionally, the admin notice channel (`SLACK_ADMIN_NOTIFY_CHANNEL`), then select **Check token** (Slack `auth.test`; nothing is posted). No redeploy is needed, and a value set there overrides Vercel. See `docs/settings.md`.
+The simplest way: at **Admin > Settings** (Slack), set the bot token (`SLACK_BOT_TOKEN`) and, optionally, the admin notice channel (`SLACK_ADMIN_NOTIFY_CHANNEL`, which also receives operations alerts, section 9), the bookings channel (`SLACK_BOOKINGS_CHANNEL`) and host direct messages (`SLACK_HOST_DMS`, section 10), then select **Check token** (Slack `auth.test`; nothing is posted). No redeploy is needed, and a value set there overrides Vercel. See `docs/settings.md`.
 
 Or set them in Vercel:
 
@@ -63,7 +68,9 @@ Or set them in Vercel:
    Admin notices go to a channel config's own notice channel when set, otherwise to this one.
 4. Redeploy so the functions pick up the new variables.
 
-The token is read only on the server. It is never stored in the database or written to logs.
+Set `SLACK_BOOKINGS_CHANNEL` and `SLACK_HOST_DMS` in Admin > Settings, not in Vercel. Their format is checked strictly, and an invalid Vercel value (for example `SLACK_HOST_DMS=true`, or a `#channel` name instead of an id) makes every request to the app fail until it is corrected. Admin > Settings refuses invalid values instead.
+
+The token is read only on the server. When it is set in Admin > Settings it is stored encrypted; it is never written to logs.
 
 ## 5. Add the bot to channels
 
@@ -71,8 +78,11 @@ The token is read only on the server. It is never stored in the database or writ
   `/invite @BTC Scheduler`. Until then the channel shows health "bot not in channel".
 - **Public channels:** nothing to do. The first sync calls `conversations.join`
   (`channels:join` scope) and retries.
-- **Notice channel:** invite the bot to the channel that receives admin notices. The app
-  does not request `chat:write.public`, so it can only post where it is a member.
+- **Notice channel:** invite the bot to the channel that receives admin notices and
+  operations alerts. The app does not request `chat:write.public`, so it can only post where
+  it is a member.
+- **Bookings channel:** for a private channel, invite the bot. For a public channel the bot
+  joins on its first post (`channels:join`).
 
 To find a channel id: open the channel, click its name, and copy the id at the bottom of the
 About tab (it starts with `C`; older private channels may start with `G`).
@@ -153,11 +163,80 @@ Workspace owners can restrict who may create and change user groups in the works
 permission settings (check the current menu names in Slack's help centre). If the app is
 not allowed, Slack returns `permission_denied` and the user group shows an error.
 
-## 9. Troubleshooting
+## 9. Operations alerts
+
+The alerts cron (`/api/cron/alerts`, every 10 minutes) posts operations alerts to
+`SLACK_ADMIN_NOTIFY_CHANNEL`: new Admin > Errors entries, jobs that went dead, Outlook
+connections that broke, Outlook calendar syncs stalled for more than an hour, and queue sync
+alerts. Each condition is posted once. The full list and what to do are in `docs/runbook.md`
+("Monitoring").
+
+1. Choose a channel for admins, preferably private, and copy its id.
+2. Invite the bot: `/invite @BTC Scheduler`. Without it the alert post fails with
+   `not_in_channel`; the failure is recorded in Admin > Errors and the alert is not posted
+   again.
+3. Set `SLACK_ADMIN_NOTIFY_CHANNEL` (and `SLACK_BOT_TOKEN`) in Admin > Settings.
+
+While the channel or the token is unset, the cron records nothing, so the first run after
+both are set posts every condition of the last 24 hours. Alerts contain host names, page
+slugs, booking ids and redacted error text, never invitee details or tokens.
+
+## 10. Booking notifications
+
+Replaces the n8n flow "Calendly — Notifications" for bookings made in BTC Scheduler. Both
+settings are unset by default, so nothing is sent until an admin sets them in **Admin >
+Settings** (Slack). They are checked when a job is queued and again when it runs, so turning
+one off also stops messages already queued.
+
+| Setting | Value | Effect |
+|---|---|---|
+| `SLACK_BOOKINGS_CHANNEL` | A channel id (`C...` or `G...`), not the channel name | A post for every booking created, rescheduled, cancelled or reassigned in the app |
+| `SLACK_HOST_DMS` | `on` or `off` | `on`: a direct message to the assigned host at the same moments (a reassignment messages the new host), and a reminder 5 minutes before the meeting |
+
+Setup:
+
+1. Copy the bookings channel id (the Calendly flow posts to `#calendly-meetings`,
+   `C09220MLLK0`). For a private channel, invite the bot first; otherwise Slack answers
+   `channel_not_found` or `not_in_channel` and the post fails (Admin > Errors says to invite
+   the bot). A public channel is joined on the first post.
+2. Set `SLACK_BOOKINGS_CHANNEL` and, for host messages, `SLACK_HOST_DMS` to `on`.
+3. Make a test booking and check the channel and the host's Slack messages.
+
+Messages are in English. They show the meeting name (with the partner on team pages), the
+host, the start time in the host's time zone with its abbreviation (the previous time on a
+reschedule), the invitee's name and company, the location or Teams link (the invitee's
+phone only for phone meetings), a link to the booking in the app (`/bookings/{id}`), and who
+cancelled on cancellations. Invitee emails, manage links, other answers and cancellation
+reasons are never included. For Teams meetings, a notice waits up to 3 minutes for the join
+link. The content differs from the Calendly flow on purpose: times are in the host's zone
+rather than Eastern, and the invitee's email and lead source are left out.
+
+Rules:
+
+- Hosts are found in Slack by email. A host whose email matches no Slack account is skipped
+  (`no_slack_account`) and recorded once in Admin > Errors as `SlackUserNotFound`, with the
+  host's page slug; make the Slack account's email match.
+- A notice that has not gone out when the booking is cancelled or rescheduled is skipped as
+  superseded, so a "New booking" never follows the cancellation.
+- The 5-minute reminder is an ordinary agent reminder: it is cancelled and recreated on
+  cancel, reschedule and reassignment, and a page that already has a Slack agent reminder at
+  5 minutes sends one message, not two. A page with a Slack agent reminder at another offset
+  sends both. Turning `SLACK_HOST_DMS` on adds the 5-minute reminder only to bookings created,
+  rescheduled or reassigned after that.
+- Deactivated hosts get no messages (`host_inactive`).
+- Not covered: the previous host when a reschedule moves a round-robin booking to another
+  host, and a host removed from a collective booking.
+- Bookings imported from Calendly never get these messages. Keep "Calendly — Notifications"
+  running for Calendly bookings until Calendly is retired. Posts for app bookings and
+  Calendly bookings can share one channel; the same booking is never posted twice.
+
+## 11. Troubleshooting
 
 | Health or error | Meaning | Fix |
 |---|---|---|
 | bot not in channel | Private channel the bot is not in, or a wrong channel id. | `/invite @BTC Scheduler` in the channel, then run a health check. |
+| Admin alert or booking post fails with `not_in_channel` or `channel_not_found` (Admin > Errors) | The bot is not in the admin or bookings channel, or the id is wrong. | `/invite @BTC Scheduler` in the channel, or correct the id in Admin > Settings. |
+| `SlackUserNotFound` in Admin > Errors | A host's email matches no Slack account. | Make the Slack account's email match the BTC Scheduler email. |
 | error: removals blocked (`restricted_action`) | Workspace settings stop the app removing members. | Section 6. |
 | error: missing scope | The installed app lacks a scope. | Update the app from `slack/manifest.yml` and reinstall. |
 | error: token invalid or revoked | `SLACK_BOT_TOKEN` is wrong or the app was uninstalled. | Reinstall, then set the new token at Admin > Settings (no redeploy). |

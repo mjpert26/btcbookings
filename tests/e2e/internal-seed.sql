@@ -78,9 +78,14 @@ insert into app.booking_answers (booking_id, question_key, value) values
   ('b1000000-0000-4000-8000-000000000001', 'company', 'Reyes Logistics LLC');
 update app.booking_answers a set question_id = q.id from app.event_type_questions q where q.key = a.question_key and q.event_type_id = 'e1000000-0000-4000-8000-000000000001';
 
-insert into app.jobs (kind, payload, status, attempts, last_error, booking_id, idempotency_key) values
-  ('sf_lead_create', '{"bookingId": "b1000000-0000-4000-8000-000000000002"}', 'dead', 8, 'n8n returned 502 Bad Gateway', 'b1000000-0000-4000-8000-000000000002', 'b1000000-0000-4000-8000-000000000002'),
-  ('sf_lead_create', '{"bookingId": "b1000000-0000-4000-8000-000000000003"}', 'succeeded', 1, null, 'b1000000-0000-4000-8000-000000000003', 'b1000000-0000-4000-8000-000000000003');
+-- The succeeded job's result carries a partner duplicate check and the partner email notes
+-- (docs/partner-extras.md), which Admin > Salesforce jobs lists under the Lead.
+insert into app.jobs (kind, payload, status, attempts, last_error, booking_id, idempotency_key, result) values
+  ('sf_lead_create', '{"bookingId": "b1000000-0000-4000-8000-000000000002"}', 'dead', 8, 'n8n returned 502 Bad Gateway', 'b1000000-0000-4000-8000-000000000002', 'b1000000-0000-4000-8000-000000000002', null),
+  ('sf_lead_create', '{"bookingId": "b1000000-0000-4000-8000-000000000003"}', 'succeeded', 1, null, 'b1000000-0000-4000-8000-000000000003', 'b1000000-0000-4000-8000-000000000003',
+   '{"status": "updated", "leadId": "00Q5e00000XyZaBEAV", "mode": "match_or_create",
+     "partnerCheck": {"kind": "lead_stale", "recordType": "lead", "recordId": "00Q5e00000XyZaBEAV", "noteDays": 21, "matchedBy": "email"},
+     "partnerEmails": [{"family": "duplicate", "template": "partner_duplicate_lead_stale", "jobId": "c1000000-0000-4000-8000-000000000001"}]}');
 update app.bookings set sf_lead_id = '00Q5e00000XyZaBEAV' where id = 'b1000000-0000-4000-8000-000000000003';
 
 insert into app.audit_log (actor_user_id, action, entity_type, entity_id, after) values

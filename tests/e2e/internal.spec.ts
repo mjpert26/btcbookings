@@ -344,6 +344,12 @@ test.describe("admin", () => {
     await go(page, "/admin/salesforce/lead-routing");
     await expect(page.getByText("Partner email").first()).toBeVisible();
     await expect(page.getByText("Duplicate check").first()).toBeVisible();
+
+    // The lead job result shows what the duplicate check found and the partner email it queued.
+    await go(page, "/admin/salesforce/jobs?status=succeeded");
+    const result = page.getByRole("list", { name: "Job result" }).first();
+    await expect(result).toContainText("Duplicate check: Lead without a note within 3 days (00Q5e00000XyZaBEAV, last note 21 days ago, matched by email)");
+    await expect(result).toContainText("Duplicate notice: queued (Lead Accepted)");
   });
 
   test("variant salesforce inheritance page", async ({ page }) => {

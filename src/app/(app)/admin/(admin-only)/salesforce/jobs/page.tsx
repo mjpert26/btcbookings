@@ -4,6 +4,7 @@ import { z } from "zod";
 import { requireAdmin } from "@/server/auth/session";
 import { withUser } from "@/server/db/client";
 import { listSfLeadJobs, SF_REQUEUE_SPACING_SECONDS, type SfLeadJobView } from "@/server/salesforce/admin";
+import { leadJobResultLines } from "@/server/salesforce/job-result";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card } from "@/components/ui/Card";
 import { Badge, StatusBadge } from "@/components/ui/Badge";
@@ -142,6 +143,8 @@ export default async function SfJobsPage({ searchParams }: { searchParams: Promi
 }
 
 function JobRow({ job: j, zone, invitee, eventType }: { job: SfLeadJobView; zone: string; invitee?: string; eventType?: string }) {
+  // Skip reason, n8n problems and the partner extras outcome (docs/partner-extras.md).
+  const resultLines = leadJobResultLines(j.result);
   return (
     <TR>
       <TD className="whitespace-nowrap">{formatDateTime(new Date(j.createdAt), zone)}</TD>
@@ -170,6 +173,13 @@ function JobRow({ job: j, zone, invitee, eventType }: { job: SfLeadJobView; zone
       <TD>
         {j.sfLeadStatus ? <StatusBadge status={j.sfLeadStatus} /> : null}
         {j.sfLeadId ? <div className="mt-1 font-mono text-xs text-muted">{j.sfLeadId}</div> : null}
+        {resultLines.length ? (
+          <ul className="mt-1 space-y-0.5 break-words text-xs text-muted" aria-label="Job result">
+            {resultLines.map((line, i) => (
+              <li key={i}>{line}</li>
+            ))}
+          </ul>
+        ) : null}
       </TD>
       <TD className="max-w-sm">
         {j.lastError ? <p className="break-words text-xs text-danger">{j.lastError}</p> : <span className="text-muted">—</span>}

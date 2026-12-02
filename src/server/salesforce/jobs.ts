@@ -25,6 +25,7 @@ import {
   type SfSettingsRow,
 } from "@/server/salesforce/settings";
 import { leadPartner, loadAnswers, loadBooking, loadPrimaryHost } from "@/server/salesforce/booking-data";
+import { decidePartnerEmails, type PartnerCheck, type PartnerLeadStatus } from "@/server/salesforce/partner-extras";
 
 /**
  * sf_lead_create: sends one booking to the n8n lead workflow, which matches, updates or
@@ -52,6 +53,11 @@ import { leadPartner, loadAnswers, loadBooking, loadPrimaryHost } from "@/server
  *   skipped    Booking cancelled before the send, lead creation disabled since enqueue, or
  *              n8n skipped the booking (converted Lead, or no open Lead in update-only mode
  *              or on a reschedule; the job result holds reason and matchedConvertedId).
+ *
+ * Partner emails (docs/partner-extras.md): when the page has a partner email option on, the
+ * created, updated, skipped and duplicate outcomes enqueue partner_email jobs in the same
+ * transaction that records the outcome (recordOutcome). The job result then holds
+ * partnerCheck (what the n8n duplicate check found) and partnerEmails (one note per option).
  */
 
 export const SF_LEAD_JOB_KIND = "sf_lead_create";
@@ -80,9 +86,20 @@ const responseSchema = z.object({
   error: z.string().nullish(),
   retryable: z.boolean().nullish(),
   problems: z.array(z.string()).nullish(),
+  /** Partner duplicate check (options.partnerDuplicateCheck); null when the option is off. */
+  partnerCheck: z
+    .object({
+      kind: z.enum(["lead_recent", "lead_stale", "opp_recent", "opp_stale", "none", "unavailable"]),
+      recordType: z.enum(["lead", "opportunity"]).nullish(),
+      recordId: z.string().max(18).nullish(),
+      noteDays: z.number().nullish(),
+      matchedBy: z.enum(["email", "phone"]).nullish(),
+    })
+    .nullish()
+    // A malformed partnerCheck must never block recording the lead outcome.
+    .catch(null),
 });
 export type LeadWebhookResponse = z.infer<typeof responseSchema>;
-
 
 /**
  * A failure that is retried on the lead retry schedule (src/server/salesforce/retry.ts),
@@ -112,6 +129,55 @@ async function setLeadStatus(db: Db, bookingId: string, status: string, leadId?:
     update app.bookings set sf_lead_status = ${status}, sf_lead_id = coalesce(${leadId ?? null}, sf_lead_id)
     where id in (select id from chain)
   `;
+}
+
+/**
+ * Records a final lead outcome (created, updated, skipped or duplicate) and, in the same
+ * transaction, enqueues the partner emails the page's options and the outcome call for
+ * (decidePartnerEmails). Each email job is keyed by booking and family, so an outcome that
+ * is recorded again (an admin retry answered from n8n's Redis record) sends nothing twice.
+ * Returns one note per enabled option for the job result.
+ */
+async function recordOutcome(
+  sql: Sql,
+  a: {
+    bookingId: string;
+    status: "created" | "updated" | "skipped" | "duplicate";
+    leadId?: string | null;
+    /** The status n8n reported: "existing" is stored as created. */
+    responseStatus: PartnerLeadStatus;
+    isReschedule: boolean;
+    partnerCheck: PartnerCheck | null;
+    settings: SfSettingsRow;
+  },
+): Promise<Record<string, unknown>[]> {
+  return (await sql.begin(async (tx) => {
+    await setLeadStatus(tx, a.bookingId, a.status, a.leadId);
+    const [b] = await tx<{ status: string }[]>`select status from app.bookings where id = ${a.bookingId} for update`;
+    const plans = decidePartnerEmails({
+      settings: a.settings,
+      status: a.responseStatus,
+      isReschedule: a.isReschedule,
+      leadId: a.leadId ?? null,
+      partnerCheck: a.partnerCheck,
+      bookingStatus: b?.status ?? "cancelled",
+    });
+    const notes: Record<string, unknown>[] = [];
+    for (const plan of plans) {
+      if (!plan.template) {
+        notes.push({ family: plan.family, skipped: plan.skipped });
+        continue;
+      }
+      const jobId = await enqueue(tx, {
+        kind: "partner_email",
+        payload: { bookingId: a.bookingId, template: plan.template },
+        idempotencyKey: `partner_email:${a.bookingId}:${plan.family}`,
+        bookingId: a.bookingId,
+      });
+      notes.push({ family: plan.family, template: plan.template, jobId });
+    }
+    return notes;
+  })) as Record<string, unknown>[];
 }
 
 /** An earlier booking of a reschedule chain and its sf_lead_create job, if any. */
@@ -423,6 +489,29 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
       ...(body.error ? { error: body.error } : {}),
       ...(body.problems?.length ? { problems: body.problems } : {}),
     };
+    const partnerCheck: PartnerCheck | null = body.partnerCheck
+      ? {
+          kind: body.partnerCheck.kind,
+          recordType: body.partnerCheck.recordType ?? null,
+          recordId: body.partnerCheck.recordId ?? null,
+          noteDays: body.partnerCheck.noteDays ?? null,
+          matchedBy: body.partnerCheck.matchedBy ?? null,
+        }
+      : null;
+    // Admin-only (Admin > Salesforce jobs): what the duplicate check found.
+    if (partnerCheck) result.partnerCheck = partnerCheck;
+    const outcome = async (status: "created" | "updated" | "skipped" | "duplicate", responseStatus: PartnerLeadStatus, leadId?: string | null) => {
+      const notes = await recordOutcome(sql, {
+        bookingId,
+        status,
+        leadId,
+        responseStatus,
+        isReschedule,
+        partnerCheck,
+        settings: effective.settings!,
+      });
+      if (notes.length) result.partnerEmails = notes;
+    };
 
     switch (body.status) {
       case "created":
@@ -431,7 +520,7 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
           await setLeadStatus(sql, bookingId, "failed");
           throw new PermanentJobError(`n8n returned ${body.status} without a valid Lead Id`, result);
         }
-        await setLeadStatus(sql, bookingId, "created", body.leadId);
+        await outcome("created", body.status, body.leadId);
         return { result };
       }
       case "updated": {
@@ -439,17 +528,18 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
           await setLeadStatus(sql, bookingId, "failed");
           throw new PermanentJobError("n8n returned updated without a valid Lead Id", result);
         }
-        await setLeadStatus(sql, bookingId, "updated", body.leadId);
+        await outcome("updated", "updated", body.leadId);
         return { result };
       }
       case "skipped": {
         // A converted Lead, or no open Lead to update. A final outcome, not an error.
-        await setLeadStatus(sql, bookingId, "skipped");
+        await outcome("skipped", "skipped");
         return { result };
       }
       case "duplicate": {
         const leadId = isSalesforceId(body.leadId, [ID_PREFIX.lead]) ? body.leadId : null;
-        await setLeadStatus(sql, bookingId, "duplicate", leadId);
+        // The outcome and any partner email commit before the job is marked dead.
+        await outcome("duplicate", "duplicate", leadId);
         throw new PermanentJobError(`Duplicate in Salesforce: ${body.error ?? "matched an existing record"}`, result);
       }
       case "error": {

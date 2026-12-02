@@ -31,6 +31,7 @@ const KINDS = {
   webhook_deliver: true,
   slack_admin_alert: true,
   outlook_reconnect_email: true,
+  partner_email: true,
 } as const satisfies Record<JobKind, true>;
 
 const ALL_KINDS = Object.keys(KINDS).sort();

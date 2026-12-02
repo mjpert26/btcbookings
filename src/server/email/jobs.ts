@@ -21,6 +21,7 @@ import { loadAgentReminderData, reminderDisabledReason, reminderSkipReason } fro
 import { loadReminderSettings } from "@/server/booking/side-effects";
 import type { InviteeEmailData, InviteeKind } from "@/server/email/templates/invitee";
 import { laterOutlookJob } from "@/server/alerts/rules";
+import { handlePartnerEmail } from "@/server/email/partner-jobs";
 
 const payloadSchema = z.object({
   template: z.enum([
@@ -262,7 +263,7 @@ export async function handleEmailSend(
     if (disabled) return skip(disabled);
   }
 
-  let email: OutgoingEmail;
+  let email: OutgoingEmail & { to: string };
   const idempotencyKey = `email_send:${job.idempotency_key ?? job.id}`;
   if (p.recipient === "invitee") {
     if (p.template.startsWith("host_")) {
@@ -299,4 +300,5 @@ export async function handleEmailSend(
 /** Job handlers owned by the email module. Keys are job kinds. */
 export const emailHandlers: Record<string, JobHandler> = {
   email_send: (job, ctx) => handleEmailSend(job, ctx),
+  partner_email: (job, ctx) => handlePartnerEmail(job, ctx),
 };

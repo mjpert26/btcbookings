@@ -1,8 +1,10 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectTestDb, makeUser, truncateAll } from "../helpers/db";
-import { makeEvent, makeHost } from "../helpers/booking-flow-fixtures";
+import { futureSlot, makeEvent, makeHost, makeTeam } from "../helpers/booking-flow-fixtures";
 import type { Sql } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
+import type { OutgoingEmail } from "@/server/email/send";
+import type { SfLeadMode } from "@/server/salesforce/settings";
 
 /**
  * Per-page partner extras (docs/partner-extras.md): settings, validation, audit, bulk,
@@ -37,6 +39,14 @@ const { saveSfSettingsAction } = await import("@/app/(app)/admin/_actions/salesf
 const { toggleOverrideAction } = await import("@/app/(app)/event-types/_actions");
 const { applySfSettingsBulk, saveSfSettings, SfSettingsValidationError } = await import("@/server/salesforce/admin");
 const { getEffectiveSfSettings } = await import("@/server/salesforce/settings");
+const { retrySfLeadJob } = await import("@/server/salesforce/admin");
+const { createSalesforceHandlers } = await import("@/server/salesforce/jobs");
+const { runJobs } = await import("@/server/jobs/worker");
+const { createBooking } = await import("@/server/booking/create");
+const { cancelByInvitee, rescheduleByInvitee } = await import("@/server/booking/manage");
+const { handlePartnerEmail, partnerStartEt } = await import("@/server/email/partner-jobs");
+const { emailHandlers } = await import("@/server/email/jobs");
+const { setEmailTransport } = await import("@/server/email/send");
 type SfSettingsInput = import("@/server/salesforce/admin").SfSettingsInput;
 
 const ISO = "001Hp00002abcdeIAA";
@@ -48,10 +58,17 @@ beforeAll(() => {
 afterAll(async () => {
   await sql.end();
 });
+const sent: OutgoingEmail[] = [];
 beforeEach(async () => {
   await truncateAll(sql);
   current.user = null;
+  sent.length = 0;
+  setEmailTransport(async (e) => {
+    sent.push(e);
+    return { id: "re_partner", skipped: false };
+  });
 });
+afterEach(() => setEmailTransport(null));
 
 function signIn(u: { id: string; email: string }, role: SessionUser["role"] = "admin") {
   current.user = { id: u.id, email: u.email, name: "Signed In", slug: "signed-in", role, timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: "healthy" };
@@ -374,5 +391,385 @@ describe("partner extras in bulk", () => {
     const [pageAudit] = await sql<{ after: Record<string, unknown> }[]>`
       select after from app.audit_log where action = 'sf_settings.update' and entity_id = ${existing.id}`;
     expect(pageAudit.after).toMatchObject({ partnerDuplicateCheck: true, partnerEmailTo: ["partner@example.com"] });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Lead outcome, enqueue and the partner email job
+// ---------------------------------------------------------------------------
+
+const LEAD = "00QHp00000AbCdEIAA";
+const LEAD2 = "00QHp00000ZyXwVIAA";
+const OPP = "006Hp00000AbCdEIAA";
+
+type Call = { url: string; body: Record<string, unknown> };
+type Reply = { status: number; body?: unknown };
+
+function mockFetch(responses: Reply[]) {
+  const calls: Call[] = [];
+  let i = 0;
+  const fn = (async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+    const r = responses[Math.min(i++, responses.length - 1)];
+    return new Response(JSON.stringify(r.body ?? ""), { status: r.status, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  return { fn, calls };
+}
+
+const runSf = (http: ReturnType<typeof mockFetch>) => runJobs(createSalesforceHandlers({ fetch: http.fn }), { sql });
+const reply = (body: Record<string, unknown>): Reply => ({ status: 200, body });
+
+type PageOpts = {
+  mode?: SfLeadMode;
+  notify?: boolean;
+  dup?: boolean;
+  log?: boolean;
+  to?: string[];
+  bcc?: string[];
+  replyTo?: string | null;
+};
+
+/** A team page with Salesforce on, a company question mapped to Lead.Company and the given partner extras. */
+async function page(o: PageOpts = {}) {
+  const host = await makeHost(sql, { name: "Rep One" });
+  const team = await makeTeam(sql, [host.id], { name: "Pono Capital Group" });
+  const ev = await makeEvent(sql, { teamId: team.id }, { name: "Consult" });
+  const to = o.to ?? (o.notify || o.dup ? ["partner@example.com"] : []);
+  await sql`
+    insert into app.event_type_sf_settings
+      (event_type_id, create_sf_lead, lead_mode, static_values, field_mapping, log_skipped_converted,
+       partner_notify_lead_created, partner_duplicate_check, partner_email_to, partner_email_bcc, partner_email_reply_to)
+    values (${ev.id}, true, ${o.mode ?? "match_or_create"}, ${sql.json({ csbs__ISO__c: ISO })}, ${sql.json({ "q:biz": "Company" })},
+            ${o.log ?? false}, ${o.notify ?? false}, ${o.dup ?? false}, ${to}::text[], ${o.bcc ?? []}::text[], ${o.replyTo ?? null})`;
+  await sql`
+    insert into app.event_type_questions (event_type_id, key, type, label, position)
+    values (${ev.id}, 'biz', 'text', ${sql.json({ en: "Business name", es: "Nombre del negocio" })}, 1)`;
+  return { host, ev, ref: { kind: "team" as const, slug: team.slug } };
+}
+
+let slot = 0;
+async function book(p: Awaited<ReturnType<typeof page>>, email = "Ana@Example.com") {
+  slot++;
+  return createBooking({
+    owner: p.ref,
+    eventSlug: p.ev.slug,
+    language: "en",
+    start: futureSlot(2 + Math.floor(slot / 6), 13 + (slot % 6)),
+    durationMin: 30,
+    name: "Ana Ruiz",
+    email,
+    phone: "+13055550100",
+    timezone: "America/New_York",
+    answers: { biz: "Ruiz Bakery" },
+  });
+}
+
+type JobRowT = { id: string; booking_id: string; payload: Record<string, unknown>; status: string; idempotency_key: string; result: Record<string, unknown> | null };
+const partnerJobs = () =>
+  sql<JobRowT[]>`select id, booking_id, payload, status, idempotency_key, result from app.jobs where kind = 'partner_email' order by created_at, id`;
+const sfJob = async (bookingId: string) =>
+  (await sql<JobRowT[]>`select id, booking_id, payload, status, idempotency_key, result from app.jobs where kind = 'sf_lead_create' and booking_id = ${bookingId}`)[0];
+const leadStatus = async (bookingId: string) =>
+  (await sql<{ sf_lead_status: string | null; sf_lead_id: string | null }[]>`select sf_lead_status, sf_lead_id from app.bookings where id = ${bookingId}`)[0];
+const ctx = { log: () => {} };
+
+describe("Meeting Booked email (partner_notify_lead_created)", () => {
+  it("enqueues one partner_lead_created job when n8n created the Lead", async () => {
+    const p = await page({ notify: true });
+    const r = await book(p);
+    const http = mockFetch([reply({ status: "created", leadId: LEAD })]);
+    expect((await runSf(http)).succeeded).toBe(1);
+    expect(http.calls[0].body.options).toMatchObject({ partnerDuplicateCheck: false, logSkippedConverted: false });
+    const jobs = await partnerJobs();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({
+      booking_id: r.bookingId,
+      payload: { bookingId: r.bookingId, template: "partner_lead_created" },
+      idempotency_key: `partner_email:${r.bookingId}:lead_created`,
+      status: "pending",
+    });
+    const job = await sfJob(r.bookingId);
+    expect(job.result).toMatchObject({ status: "created", partnerEmails: [{ family: "lead_created", template: "partner_lead_created", jobId: jobs[0].id }] });
+    expect(job.result).not.toHaveProperty("partnerCheck");
+    expect(await leadStatus(r.bookingId)).toEqual({ sf_lead_status: "created", sf_lead_id: LEAD });
+  });
+
+  it("also sends for existing (a replayed created)", async () => {
+    const p = await page({ notify: true });
+    const r = await book(p);
+    await runSf(mockFetch([reply({ status: "existing", leadId: LEAD })]));
+    expect((await partnerJobs()).map((j) => j.payload)).toEqual([{ bookingId: r.bookingId, template: "partner_lead_created" }]);
+  });
+
+  it("sends nothing when an existing Lead was updated or the booking was skipped", async () => {
+    const p = await page({ notify: true });
+    const a = await book(p);
+    await runSf(mockFetch([reply({ status: "updated", leadId: LEAD })]));
+    const b = await book(p, "other@example.com");
+    await runSf(mockFetch([reply({ status: "skipped", leadId: null, reason: "converted_lead", matchedConvertedId: LEAD2 })]));
+    expect(await partnerJobs()).toHaveLength(0);
+    expect((await sfJob(a.bookingId)).result).toMatchObject({ status: "updated", partnerEmails: [{ family: "lead_created", skipped: "no_new_lead" }] });
+    expect((await sfJob(b.bookingId)).result).toMatchObject({ status: "skipped", partnerEmails: [{ family: "lead_created", skipped: "no_new_lead" }] });
+  });
+
+  it("sends nothing for a reschedule job", async () => {
+    const p = await page({ notify: true, dup: true });
+    const r1 = await book(p);
+    await runSf(mockFetch([reply({ status: "created", leadId: LEAD })]));
+    expect(await partnerJobs()).toHaveLength(1);
+    const r2 = await rescheduleByInvitee(r1.token, { start: futureSlot(9, 16) });
+    const http = mockFetch([reply({ status: "created", leadId: LEAD, partnerCheck: { kind: "opp_recent", recordType: "opportunity", recordId: OPP, noteDays: 1 } })]);
+    await runSf(http);
+    expect(http.calls[0].body).toMatchObject({ bookingId: r2.bookingId, isReschedule: true, options: { partnerDuplicateCheck: false } });
+    expect((await partnerJobs()).map((j) => j.booking_id)).toEqual([r1.bookingId]);
+    expect((await sfJob(r2.bookingId)).result).toMatchObject({
+      partnerEmails: [
+        { family: "lead_created", skipped: "reschedule" },
+        { family: "duplicate", skipped: "reschedule" },
+      ],
+    });
+  });
+
+  it("sends nothing for a booking cancelled before the job ran", async () => {
+    const p = await page({ notify: true });
+    const r = await book(p);
+    await cancelByInvitee(r.token, undefined);
+    const http = mockFetch([reply({ status: "created", leadId: LEAD })]);
+    await runSf(http);
+    expect(http.calls).toHaveLength(0);
+    expect(await partnerJobs()).toHaveLength(0);
+  });
+
+  it("sends nothing for a booking cancelled while n8n was working", async () => {
+    const p = await page({ notify: true });
+    const r = await book(p);
+    const fn = (async () => {
+      await cancelByInvitee(r.token, undefined);
+      return new Response(JSON.stringify({ status: "created", leadId: LEAD }), { status: 200 });
+    }) as typeof fetch;
+    await runJobs(createSalesforceHandlers({ fetch: fn }), { sql });
+    expect(await partnerJobs()).toHaveLength(0);
+    expect((await sfJob(r.bookingId)).result).toMatchObject({ partnerEmails: [{ family: "lead_created", skipped: "booking_cancelled" }] });
+  });
+
+  it("sends nothing for an imported booking", async () => {
+    const p = await page({ notify: true });
+    const r = await book(p);
+    await sql`update app.bookings set import_source = 'calendly', import_ref = 'x' where id = ${r.bookingId}`;
+    const http = mockFetch([reply({ status: "created", leadId: LEAD })]);
+    await runSf(http);
+    expect(http.calls).toHaveLength(0);
+    // The jobs_skip_imported_bookings trigger also drops partner_email jobs for imported bookings.
+    await sql`
+      insert into app.jobs (kind, payload, idempotency_key, booking_id)
+      values ('partner_email', ${sql.json({ bookingId: r.bookingId, template: "partner_lead_created" })}, ${"partner_email:" + r.bookingId + ":lead_created"}, ${r.bookingId})`;
+    expect(await partnerJobs()).toHaveLength(0);
+  });
+
+  it("sends nothing for a superseded job; the new booking's job that takes over sends once", async () => {
+    const p = await page({ notify: true });
+    const r1 = await book(p);
+    const j1 = await sfJob(r1.bookingId);
+    await sql`update app.jobs set status = 'running', attempts = 1, locked_until = now() + interval '5 minutes' where id = ${j1.id}`;
+    const r2 = await rescheduleByInvitee(r1.token, { start: futureSlot(9, 16) });
+    await sql`update app.jobs set status = 'failed', locked_until = null, run_at = now() + interval '1 hour' where id = ${j1.id}`;
+    const http = mockFetch([reply({ status: "created", leadId: LEAD })]);
+    await runSf(http);
+    expect(http.calls.map((c) => c.body.bookingId)).toEqual([r2.bookingId]);
+    expect(await sfJob(r1.bookingId)).toMatchObject({ status: "succeeded", result: { skipped: "superseded_by_reschedule" } });
+    expect((await partnerJobs()).map((j) => j.booking_id)).toEqual([r2.bookingId]);
+  });
+
+  it("keeps one email job when a dead duplicate job is retried and n8n replays the outcome", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const p = await page({ notify: true, dup: true });
+    const r = await book(p);
+    const dup = reply({
+      status: "duplicate",
+      leadId: null,
+      matchedRecordId: OPP,
+      error: "Duplicate",
+      partnerCheck: { kind: "opp_recent", recordType: "opportunity", recordId: OPP, noteDays: 2 },
+    });
+    await runSf(mockFetch([dup]));
+    const job = await sfJob(r.bookingId);
+    expect(job.status).toBe("dead");
+    expect((await partnerJobs()).map((j) => j.payload.template)).toEqual(["partner_duplicate_opp_recent"]);
+    await retrySfLeadJob(admin, job.id);
+    await runSf(mockFetch([dup]));
+    expect((await sfJob(r.bookingId)).status).toBe("dead");
+    expect(await partnerJobs()).toHaveLength(1);
+  });
+});
+
+describe("duplicate notices (partner_duplicate_check)", () => {
+  const lead = (kind: "lead_recent" | "lead_stale", recordId = LEAD) => ({ kind, recordType: "lead", recordId, noteDays: kind === "lead_recent" ? 2 : 21, matchedBy: "email" });
+  const opp = (kind: "opp_recent" | "opp_stale") => ({ kind, recordType: "opportunity", recordId: OPP, noteDays: kind === "opp_recent" ? 3 : 30, matchedBy: null });
+
+  async function outcome(body: Record<string, unknown>) {
+    const p = await page({ dup: true });
+    const r = await book(p);
+    const http = mockFetch([reply(body)]);
+    await runSf(http);
+    const jobs = (await partnerJobs()).filter((j) => j.booking_id === r.bookingId);
+    return { r, http, jobs, sf: await sfJob(r.bookingId) };
+  }
+
+  it("asks n8n for the check and maps each response to the right notice", async () => {
+    const stale = await outcome({ status: "updated", leadId: LEAD, partnerCheck: lead("lead_stale") });
+    expect(stale.http.calls[0].body.options).toMatchObject({ partnerDuplicateCheck: true });
+    expect(stale.jobs.map((j) => [j.payload.template, j.idempotency_key])).toEqual([["partner_duplicate_lead_stale", `partner_email:${stale.r.bookingId}:duplicate`]]);
+    expect(stale.sf.result).toMatchObject({
+      partnerCheck: { kind: "lead_stale", recordType: "lead", recordId: LEAD, noteDays: 21, matchedBy: "email" },
+      partnerEmails: [{ family: "duplicate", template: "partner_duplicate_lead_stale" }],
+    });
+
+    const recent = await outcome({ status: "updated", leadId: LEAD, partnerCheck: lead("lead_recent") });
+    expect(recent.jobs.map((j) => j.payload.template)).toEqual(["partner_duplicate_lead_recent"]);
+
+    const other = await outcome({ status: "updated", leadId: LEAD, partnerCheck: lead("lead_recent", LEAD2) });
+    expect(other.jobs).toHaveLength(0);
+    expect(other.sf.result).toMatchObject({ partnerEmails: [{ family: "duplicate", skipped: "reattributed" }] });
+
+    const skipped = await outcome({ status: "skipped", leadId: null, reason: "converted_lead", matchedConvertedId: LEAD2, partnerCheck: lead("lead_stale") });
+    expect(skipped.jobs).toHaveLength(0);
+    expect(skipped.sf.result).toMatchObject({ partnerEmails: [{ family: "duplicate", skipped: "not_attributed" }] });
+
+    const created = await outcome({ status: "created", leadId: LEAD, partnerCheck: opp("opp_stale") });
+    expect(created.jobs.map((j) => j.payload.template)).toEqual(["partner_duplicate_opp_stale"]);
+  });
+
+  it("enqueues the notice for a duplicate although the lead job is dead", async () => {
+    const d = await outcome({ status: "duplicate", leadId: null, matchedRecordId: OPP, error: "Duplicate rule", partnerCheck: opp("opp_recent") });
+    expect(d.sf.status).toBe("dead");
+    expect(d.sf.result).toMatchObject({ status: "duplicate", partnerEmails: [{ family: "duplicate", template: "partner_duplicate_opp_recent" }] });
+    expect(d.jobs.map((j) => [j.payload.template, j.status])).toEqual([["partner_duplicate_opp_recent", "pending"]]);
+    expect(await leadStatus(d.r.bookingId)).toMatchObject({ sf_lead_status: "duplicate" });
+  });
+
+  it("sends nothing without a partnerCheck, on a retryable error or for a malformed partnerCheck", async () => {
+    const none = await outcome({ status: "updated", leadId: LEAD });
+    expect(none.jobs).toHaveLength(0);
+    expect(none.sf.result).toMatchObject({ partnerEmails: [{ family: "duplicate", skipped: "no_partner_check" }] });
+
+    const err = await outcome({ status: "error", leadId: null, error: "Partner duplicate check failed: HTTP_503", retryable: true, problems: [], partnerCheck: null });
+    expect(err.jobs).toHaveLength(0);
+    expect(err.sf.status).toBe("failed");
+    expect(await leadStatus(err.r.bookingId)).toMatchObject({ sf_lead_status: "pending" });
+
+    const bad = await outcome({ status: "updated", leadId: LEAD, partnerCheck: { kind: "maybe", recordId: 42 } });
+    expect(bad.sf.status).toBe("succeeded");
+    expect(await leadStatus(bad.r.bookingId)).toEqual({ sf_lead_status: "updated", sf_lead_id: LEAD });
+    expect(bad.jobs).toHaveLength(0);
+    expect(bad.sf.result).not.toHaveProperty("partnerCheck");
+    expect(bad.sf.result).toMatchObject({ partnerEmails: [{ family: "duplicate", skipped: "no_partner_check" }] });
+  });
+});
+
+describe("partner_email handler", () => {
+  async function queued(o: PageOpts = {}) {
+    const p = await page({ notify: true, to: ["partner@example.com", "ops@example.com"], bcc: ["audit@example.com"], replyTo: "reply@example.com", ...o });
+    const r = await book(p);
+    await runSf(mockFetch([reply({ status: "created", leadId: LEAD })]));
+    const [job] = await partnerJobs();
+    return { p, r, job };
+  }
+
+  it("sends one email to the page's recipients with BCC and Reply-To", async () => {
+    const { r, job } = await queued();
+    expect(await handlePartnerEmail(job, ctx)).toEqual({ result: { sent: true, providerId: "re_partner" } });
+    expect(sent).toHaveLength(1);
+    const email = sent[0];
+    expect(email).toMatchObject({
+      to: ["partner@example.com", "ops@example.com"],
+      bcc: ["audit@example.com"],
+      replyTo: "reply@example.com",
+      subject: "Meeting Booked - Ana Ruiz (Ruiz Bakery)",
+      tag: "partner_lead_created",
+      idempotencyKey: `partner_email:partner_email:${r.bookingId}:lead_created`,
+    });
+    // Company from the page's mapping (q:biz -> Company), the host's name and the start in Eastern Time.
+    const [b] = await sql<{ start_at: Date }[]>`select start_at from app.bookings where id = ${r.bookingId}`;
+    expect(email.html).toContain(">Ruiz Bakery</td>");
+    expect(email.html).toContain(">Rep One</td>");
+    expect(email.html).toContain(`>${partnerStartEt(b.start_at)} ET</td>`);
+    expect(email.text).toContain("Business: Ruiz Bakery\nMeeting With: Rep One");
+
+    // The worker drains the job and records counts only, never addresses.
+    sent.length = 0;
+    expect((await runJobs(emailHandlers, { kinds: ["partner_email"], sql })).succeeded).toBe(1);
+    expect(sent).toHaveLength(1);
+    const [attempt] = await sql<{ request_summary: Record<string, unknown> }[]>`select request_summary from app.job_attempts where job_id = ${job.id}`;
+    expect(attempt.request_summary).toEqual({ template: "partner_lead_created", recipients: 2, bcc: 1 });
+  });
+
+  it("uses the duplicate templates with the invitee's company and email", async () => {
+    const p = await page({ dup: true });
+    await book(p, "Ana.Ruiz@Example.com");
+    await runSf(mockFetch([reply({ status: "updated", leadId: LEAD, partnerCheck: { kind: "lead_stale", recordType: "lead", recordId: LEAD, noteDays: 9 } })]));
+    const [job] = await partnerJobs();
+    await handlePartnerEmail(job, ctx);
+    expect(sent[0]).toMatchObject({ to: ["partner@example.com"], bcc: [], subject: "Duplicate Lead Received - Lead Accepted", tag: "partner_duplicate_lead_stale" });
+    expect(sent[0]).not.toHaveProperty("replyTo");
+    expect(sent[0].html).toContain("<strong>Company:</strong> Ruiz Bakery");
+    expect(sent[0].html).toContain("<strong>Email:</strong> ana.ruiz@example.com");
+  });
+
+  it("skips when the option was turned off, the recipients emptied or the booking cancelled", async () => {
+    const off = await queued();
+    await sql`update app.event_type_sf_settings set partner_notify_lead_created = false where event_type_id = ${off.p.ev.id}`;
+    expect(await handlePartnerEmail(off.job, ctx)).toEqual({ result: { skipped: "partner_email_disabled" } });
+
+    // The database requires recipients while an option is on. Without that check the handler
+    // still refuses to send to nobody (checked in a transaction that is rolled back).
+    await truncateAll(sql);
+    const empty = await queued();
+    const ROLLBACK = new Error("rollback");
+    await expect(
+      sql.begin(async (tx) => {
+        await tx`alter table app.event_type_sf_settings drop constraint event_type_sf_settings_partner_recipients_required`;
+        await tx`update app.event_type_sf_settings set partner_email_to = '{}' where event_type_id = ${empty.p.ev.id}`;
+        expect(await handlePartnerEmail(empty.job, ctx, { sql: tx })).toEqual({ result: { skipped: "no_recipients" } });
+        throw ROLLBACK;
+      }),
+    ).rejects.toBe(ROLLBACK);
+    const [constraint] = await sql`select 1 from pg_constraint where conname = 'event_type_sf_settings_partner_recipients_required'`;
+    expect(constraint).toBeTruthy();
+
+    await truncateAll(sql);
+    const cancelled = await queued();
+    await cancelByInvitee(cancelled.r.token, undefined);
+    expect(await handlePartnerEmail(cancelled.job, ctx)).toEqual({ result: { skipped: "booking_cancelled" } });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("rejects an invalid payload permanently", async () => {
+    await expect(handlePartnerEmail({ id: "x", payload: { bookingId: "nope", template: "partner_lead_created" }, idempotency_key: null }, ctx)).rejects.toThrow(
+      "Invalid partner_email payload",
+    );
+  });
+});
+
+describe("Skipped Converted log option", () => {
+  it("asks n8n to log the skip and records the skip as before", async () => {
+    const p = await page({ log: true });
+    const r = await book(p);
+    const http = mockFetch([
+      reply({ status: "skipped", leadId: null, reason: "converted_lead", matchedConvertedId: LEAD2, problems: ["Lead Log (Skipped Converted) insert failed"] }),
+    ]);
+    expect((await runSf(http)).succeeded).toBe(1);
+    expect(http.calls[0].body.options).toMatchObject({ logSkippedConverted: true, partnerDuplicateCheck: false });
+    expect(await leadStatus(r.bookingId)).toEqual({ sf_lead_status: "skipped", sf_lead_id: null });
+    const job = await sfJob(r.bookingId);
+    expect(Object.keys(job.result!).sort()).toEqual(["leadId", "matchedConvertedId", "mode", "problems", "reason", "status"]);
+    expect(job.result).toMatchObject({ status: "skipped", reason: "converted_lead", problems: ["Lead Log (Skipped Converted) insert failed"] });
+  });
+
+  it("never asks for the log in create mode", async () => {
+    const p = await page({ log: true, mode: "create" });
+    await book(p);
+    const http = mockFetch([reply({ status: "created", leadId: LEAD })]);
+    await runSf(http);
+    expect(http.calls[0].body.options).toMatchObject({ logSkippedConverted: false });
   });
 });

@@ -4,7 +4,12 @@ import { PermanentJobError } from "@/server/jobs/types";
 import { IntegrationSettingUnavailableError, integrationSettings, settingUnavailable, type IntegrationConfig } from "@/server/settings/integrations";
 
 export type OutgoingEmail = {
-  to: string;
+  /** One recipient, or several (partner emails). */
+  to: string | string[];
+  /** Blind copies (partner emails). */
+  bcc?: string[];
+  /** Reply-To address; without it replies go to EMAIL_FROM. */
+  replyTo?: string;
   subject: string;
   html: string;
   text: string;
@@ -67,7 +72,9 @@ export async function sendEmail(email: OutgoingEmail, deps: SendEmailDeps = {}):
   const e = deps.config ?? (await integrationSettings());
   if (!e.RESEND_API_KEY) {
     if (settingUnavailable(e, "RESEND_API_KEY")) throw new IntegrationSettingUnavailableError("RESEND_API_KEY");
-    console.info(`[email] RESEND_API_KEY not set; not sent: ${email.tag} to ${redactEmail(email.to)}`);
+    const to = Array.isArray(email.to) ? email.to : [email.to];
+    const more = to.length > 1 ? ` (+${to.length - 1})` : "";
+    console.info(`[email] RESEND_API_KEY not set; not sent: ${email.tag} to ${redactEmail(to[0] ?? "")}${more}`);
     return { id: null, skipped: true };
   }
   const resend = deps.resend ? deps.resend(e.RESEND_API_KEY) : new Resend(e.RESEND_API_KEY);
@@ -75,6 +82,8 @@ export async function sendEmail(email: OutgoingEmail, deps: SendEmailDeps = {}):
     {
       from: e.EMAIL_FROM,
       to: email.to,
+      ...(email.bcc?.length ? { bcc: email.bcc } : {}),
+      ...(email.replyTo ? { replyTo: email.replyTo } : {}),
       subject: email.subject,
       html: email.html,
       text: email.text,

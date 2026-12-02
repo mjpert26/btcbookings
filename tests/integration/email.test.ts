@@ -5,7 +5,7 @@ import type { Sql } from "@/server/db/client";
 import { createBooking } from "@/server/booking/create";
 import { cancelByInvitee } from "@/server/booking/manage";
 import { handleEmailSend } from "@/server/email/jobs";
-import { setEmailTransport, type OutgoingEmail } from "@/server/email/send";
+import { sendEmail, setEmailTransport, type OutgoingEmail, type ResendLike } from "@/server/email/send";
 import { runJobs } from "@/server/jobs/worker";
 import { emailHandlers } from "@/server/email/jobs";
 
@@ -129,5 +129,76 @@ describe("email_send handler", () => {
     const notice = sent.find((e) => e.to === host.email)!;
     expect(notice.subject).toMatch(/^New booking: Intro call with Ivy on /);
     expect(notice.html).toContain("New meeting booked");
+  });
+});
+
+describe("sendEmail", () => {
+  function fakeResend() {
+    const payloads: Record<string, unknown>[] = [];
+    const options: unknown[] = [];
+    const factory = (): ResendLike => ({
+      emails: {
+        send: (async (payload: Record<string, unknown>, opts: unknown) => {
+          payloads.push(payload);
+          options.push(opts);
+          return { data: { id: "em_test" }, error: null, headers: null };
+        }) as unknown as ResendLike["emails"]["send"],
+      },
+    });
+    return { factory, payloads, options };
+  }
+  const config = { RESEND_API_KEY: "re_test_key", EMAIL_FROM: "BTC Scheduler <scheduling@example.com>" };
+
+  it("passes several recipients, BCC and Reply-To to Resend", async () => {
+    setEmailTransport(null);
+    const resend = fakeResend();
+    const res = await sendEmail(
+      {
+        to: ["partner@example.com", "ops@example.com"],
+        bcc: ["audit@example.com"],
+        replyTo: "support@example.com",
+        subject: "Meeting Booked - Ana Ruiz (Ruiz Bakery)",
+        html: "<p>x</p>",
+        text: "x",
+        idempotencyKey: "partner_email:k1",
+        tag: "partner_lead_created",
+      },
+      { config, resend: resend.factory },
+    );
+    expect(res).toEqual({ id: "em_test", skipped: false });
+    expect(resend.payloads[0]).toMatchObject({
+      from: config.EMAIL_FROM,
+      to: ["partner@example.com", "ops@example.com"],
+      bcc: ["audit@example.com"],
+      replyTo: "support@example.com",
+      subject: "Meeting Booked - Ana Ruiz (Ruiz Bakery)",
+    });
+    expect(resend.options[0]).toEqual({ idempotencyKey: "partner_email:k1" });
+  });
+
+  it("leaves BCC and Reply-To out for a single-recipient email", async () => {
+    setEmailTransport(null);
+    const resend = fakeResend();
+    await sendEmail({ to: "invitee@example.com", subject: "Hi", html: "", text: "", idempotencyKey: "k2", tag: "booking_confirmed" }, { config, resend: resend.factory });
+    expect(resend.payloads[0].to).toBe("invitee@example.com");
+    expect(resend.payloads[0]).not.toHaveProperty("bcc");
+    expect(resend.payloads[0]).not.toHaveProperty("replyTo");
+  });
+
+  it("logs only a redacted first recipient and a count without an API key", async () => {
+    setEmailTransport(null);
+    const lines: string[] = [];
+    const info = console.info;
+    console.info = (line: string) => void lines.push(line);
+    try {
+      const res = await sendEmail(
+        { to: ["partner@example.com", "ops@example.com"], subject: "x", html: "", text: "", idempotencyKey: "k3", tag: "partner_lead_created" },
+        { config: { RESEND_API_KEY: "", EMAIL_FROM: config.EMAIL_FROM } },
+      );
+      expect(res).toEqual({ id: null, skipped: true });
+    } finally {
+      console.info = info;
+    }
+    expect(lines).toEqual(["[email] RESEND_API_KEY not set; not sent: partner_lead_created to p***@example.com (+1)"]);
   });
 });

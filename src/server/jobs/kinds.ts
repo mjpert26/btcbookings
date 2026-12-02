@@ -1,3 +1,5 @@
+import type { PartnerEmailTemplate } from "@/server/salesforce/partner-extras";
+
 /**
  * Job kinds and their payloads. This is the contract between the module that enqueues a
  * job and the module that handles it. Payloads carry ids only; handlers load fresh state.
@@ -20,6 +22,7 @@
  * | webhook_deliver           | webhooks             | webhook_dispatch, admin test        |
  * | slack_admin_alert         | alerts               | alerts cron                         |
  * | outlook_reconnect_email   | alerts               | alerts cron (connection broke)      |
+ * | partner_email             | email                | salesforce (lead outcome, partner email option on) |
  */
 export type JobPayloads = {
   graph_event_upsert: { bookingId: string };
@@ -70,6 +73,11 @@ export type JobPayloads = {
   slack_admin_alert: { text: string };
   /** Email asking a host to reconnect Outlook after their connection turned broken. */
   outlook_reconnect_email: { userId: string };
+  /**
+   * Partner notification (docs/partner-extras.md). The template is decided by the lead
+   * outcome when it is recorded; recipients and booking data are loaded when it is sent.
+   */
+  partner_email: { bookingId: string; template: PartnerEmailTemplate };
 };
 
 /** Booking changes that Slack booking notices report (slack_dm_send and slack_channel_post). */

@@ -309,7 +309,8 @@ export type LeadBuildInput = {
 
 /** Lead field length limits enforced by Salesforce for the standard fields set by default. */
 const FIELD_LIMITS: Record<string, number> = { firstname: 40, lastname: 80, company: 255, email: 80, phone: 40 };
-const COMPANY_QUESTION_KEYS = ["company", "company_name", "business_name", "business"];
+/** Question keys whose answer is the Company when no mapping or static value sets it. */
+export const COMPANY_QUESTION_KEYS = ["company", "company_name", "business_name", "business"];
 const LANGUAGE_NAMES: Record<string, string> = { en: "English", es: "Spanish" };
 
 /**

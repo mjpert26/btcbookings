@@ -11,44 +11,95 @@ import {
   type JobRow,
 } from "@/server/jobs/types";
 
-const LOCK_SECONDS = 300;
+/**
+ * How long a claimed job stays locked. It is longer than the 60-second limit of the cron
+ * routes that run jobs, so a job is only claimed again after the invocation that ran it
+ * has ended.
+ */
+export const LOCK_SECONDS = 90;
+
+/**
+ * Time kept free for the last job of a cron invocation. A route passes
+ * deadlineMs = maxDuration * 1000 - JOB_HEADROOM_MS, so no job starts within the last
+ * 15 seconds before the platform stops the function.
+ */
+export const JOB_HEADROOM_MS = 15_000;
+
+/** Error recorded for an attempt whose worker stopped before the attempt finished. */
+export const WORKER_STOPPED_ERROR = "The worker stopped before the attempt finished";
 
 export type WorkerReport = { claimed: number; succeeded: number; retried: number; dead: number; unknownKind: number };
 
+type ClaimedJob = JobRow & { status: "running" | "dead"; stale: boolean };
+
 /**
- * Claims ready jobs with FOR UPDATE SKIP LOCKED so overlapping cron invocations never run
- * the same job twice, then executes them with the registered handlers.
+ * Claims the next ready job of the given kinds with FOR UPDATE SKIP LOCKED, so overlapping
+ * workers never run the same job twice. Ready means pending or failed with run_at in the
+ * past, or running with an expired lock (its worker stopped). The oldest run_at comes
+ * first, so the jobs of one booking run in the order they were enqueued.
+ *
+ * A job claimed again after its worker stopped during the final attempt is marked dead
+ * instead of being run again.
+ */
+async function claimNext(sql: Sql, kinds: string[]): Promise<ClaimedJob | null> {
+  const [job] = await sql<ClaimedJob[]>`
+    with next as (
+      select id, status = 'running' as stale from app.jobs
+      where kind = any(${kinds})
+        and ((status in ('pending', 'failed') and run_at <= now())
+             or (status = 'running' and locked_until < now()))
+      order by run_at
+      limit 1
+      for update skip locked
+    )
+    update app.jobs j set
+      status = (case when next.stale and j.attempts >= j.max_attempts then 'dead' else 'running' end)::app.job_status,
+      attempts = case when next.stale and j.attempts >= j.max_attempts then j.attempts else j.attempts + 1 end,
+      locked_until = case when next.stale and j.attempts >= j.max_attempts then null
+                          else now() + make_interval(secs => ${LOCK_SECONDS}) end,
+      last_error = case when next.stale and j.attempts >= j.max_attempts then ${WORKER_STOPPED_ERROR} else j.last_error end
+    from next
+    where j.id = next.id
+    returning j.id, j.kind, j.payload, j.attempts, j.max_attempts, j.idempotency_key, j.booking_id, j.team_id,
+              j.status, next.stale
+  `;
+  return job ?? null;
+}
+
+/**
+ * Runs ready jobs one at a time, in run_at order, with the registered handlers. The
+ * deadline is checked before each job: no job starts after deadlineMs, so a caller with a
+ * hard time limit sets deadlineMs to that limit minus JOB_HEADROOM_MS. Because jobs are
+ * claimed one at a time, none is left claimed but not started when the deadline passes.
  */
 export async function runJobs(
   handlers: Record<string, JobHandler>,
-  opts: { limit?: number; deadlineMs?: number; kinds?: string[]; sql?: Sql } = {},
+  opts: { deadlineMs?: number; kinds?: string[]; sql?: Sql } = {},
 ): Promise<WorkerReport> {
   const sql = opts.sql ?? service();
-  const deadline = Date.now() + (opts.deadlineMs ?? 50_000);
+  const deadline = Date.now() + (opts.deadlineMs ?? 45_000);
   const report: WorkerReport = { claimed: 0, succeeded: 0, retried: 0, dead: 0, unknownKind: 0 };
   const kinds = opts.kinds ?? Object.keys(handlers);
 
   while (Date.now() < deadline) {
-    const batch = await sql<JobRow[]>`
-      update app.jobs j set status = 'running', attempts = j.attempts + 1,
-             locked_until = now() + make_interval(secs => ${LOCK_SECONDS})
-      where j.id in (
-        select id from app.jobs
-        where kind = any(${kinds})
-          and ((status in ('pending', 'failed') and run_at <= now())
-               or (status = 'running' and locked_until < now()))
-        order by run_at
-        limit ${opts.limit ?? 10}
-        for update skip locked
-      )
-      returning j.id, j.kind, j.payload, j.attempts, j.max_attempts, j.idempotency_key, j.booking_id, j.team_id
-    `;
-    if (batch.length === 0) break;
-    report.claimed += batch.length;
-    for (const job of batch) {
-      const outcome = await executeJob(sql, handlers, job);
-      report[outcome]++;
+    const claimed = await claimNext(sql, kinds);
+    if (!claimed) break;
+    report.claimed++;
+    const { status, stale, ...job } = claimed;
+    if (stale) {
+      // The previous attempt was cut off before it could record its outcome.
+      await sql`
+        insert into app.job_attempts (job_id, attempt_no, error)
+        values (${job.id}, ${status === "dead" ? job.attempts : job.attempts - 1}, ${WORKER_STOPPED_ERROR})
+      `;
     }
+    if (status === "dead") {
+      await logJobFailure(sql, job, new Error(WORKER_STOPPED_ERROR), "dead");
+      report.dead++;
+      continue;
+    }
+    const outcome = await executeJob(sql, handlers, job);
+    report[outcome]++;
   }
   return report;
 }

@@ -4,7 +4,7 @@ import { service, type Sql } from "@/server/db/client";
 import { env } from "@/server/env";
 import { decryptSecret } from "@/server/crypto/aes";
 import { isLocale, pickLocalized, type Locale } from "@/i18n/locales";
-import { PermanentJobError, type JobContext, type JobHandler, type JobResult, type JobRow } from "@/server/jobs/types";
+import { DeferJobError, PermanentJobError, type JobContext, type JobHandler, type JobResult, type JobRow } from "@/server/jobs/types";
 import { bookingById, bookingHosts, chainRoot, eventInfo, type BookingRow } from "@/server/booking/view";
 import { eventPath } from "@/server/booking/load";
 import { buildIcs } from "@/server/booking/ics";
@@ -41,6 +41,30 @@ const INVITEE_KIND: Record<string, InviteeKind> = {
 
 function skip(reason: string): JobResult {
   return { result: { skipped: reason } };
+}
+
+/** Longest a Teams booking's confirmation waits for its meeting link, from booking creation. */
+export const TEAMS_LINK_WAIT_MS = 5 * 60_000;
+/** Delay between checks for the Teams meeting link. */
+const TEAMS_LINK_RECHECK_SECONDS = 20;
+
+/**
+ * True while the confirmation of a Teams booking should wait for its meeting link: the
+ * link is not stored yet, the booking's Outlook upsert job is still open (pending, running
+ * or waiting to retry), and the booking is less than TEAMS_LINK_WAIT_MS old. After that
+ * the email goes out without the link.
+ */
+async function awaitingTeamsLink(sql: Sql, p: Payload, b: BookingRow, now: number): Promise<boolean> {
+  if (p.template !== "booking_confirmed" && p.template !== "booking_rescheduled") return false;
+  if (b.location_type !== "teams" || b.online_meeting_url) return false;
+  if (now - b.created_at.getTime() >= TEAMS_LINK_WAIT_MS) return false;
+  const [row] = await sql<{ open: boolean }[]>`
+    select exists (
+      select 1 from app.jobs
+      where kind = 'graph_event_upsert' and booking_id = ${b.id} and status in ('pending', 'running', 'failed')
+    ) as open
+  `;
+  return row.open;
 }
 
 /**
@@ -213,6 +237,10 @@ export async function handleEmailSend(
   if (p.recipient === "invitee") {
     if (p.template === "host_booking_notice" || p.template === "host_conflict_flagged" || p.template === "host_booking_reminder") {
       throw new PermanentJobError("Host template addressed to the invitee");
+    }
+    if (await awaitingTeamsLink(sql, p, booking, now)) {
+      // Does not use up an attempt; the job runs again after the delay.
+      throw new DeferJobError("Waiting for the Teams meeting link", TEAMS_LINK_RECHECK_SECONDS);
     }
     const { rendered, ics } = await inviteeEmail(sql, p, booking);
     email = {

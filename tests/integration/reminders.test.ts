@@ -622,6 +622,8 @@ describe("agent email reminders and partner name in merchant email", () => {
   it("includes the partner name in the merchant confirmation for team pages", async () => {
     const { team, ev } = await teamSetup({ channels: false, partner: "Summit Funding Group" });
     const res = await book(team, ev);
+    // The Outlook upsert has run, so the Teams confirmation does not wait for the meeting link.
+    await sql`update app.jobs set status = 'succeeded' where kind = 'graph_event_upsert' and booking_id = ${res.bookingId}`;
     await handleEmailSend(await job(res.bookingId, "email_send", `${res.bookingId}:confirmed`), ctx);
     expect(emails[0].text).toMatch(/Partner\s+Summit Funding Group/);
     expect(emails[0].attachments?.[0].content).toContain("Summit Funding Group");

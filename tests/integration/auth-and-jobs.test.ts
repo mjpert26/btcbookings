@@ -325,7 +325,7 @@ describe("job worker", () => {
     for (let i = 0; i < 20; i++) await enqueue(sql, { kind: "count", payload: { i } });
     const seen: number[] = [];
     const handlers = { count: async (j: { payload: Record<string, unknown> }) => { seen.push(j.payload.i as number); await new Promise((r) => setTimeout(r, 5)); } };
-    await Promise.all([runJobs(handlers, { limit: 3, deadlineMs: 5000 }), runJobs(handlers, { limit: 3, deadlineMs: 5000 }), runJobs(handlers, { limit: 3, deadlineMs: 5000 })]);
+    await Promise.all([runJobs(handlers, { deadlineMs: 5000 }), runJobs(handlers, { deadlineMs: 5000 }), runJobs(handlers, { deadlineMs: 5000 })]);
     expect(seen.sort((a, b) => a - b)).toEqual([...Array(20).keys()]);
   });
 });

@@ -13,6 +13,7 @@ import { runJobs } from "@/server/jobs/worker";
 import { graphHandlers } from "@/server/graph/jobs";
 import type { EventPayload } from "@/server/graph/event-payload";
 import { brand } from "@/theme/brand";
+import { GET as icsGET } from "@/app/(public)/b/[token]/ics/route";
 
 let sql: Sql;
 let mock: GraphMock;
@@ -72,11 +73,11 @@ describe("Outlook event body language (I18N-03)", () => {
   });
 });
 
-describe("confirmation calendar file (UX-02)", () => {
-  it("has an ORGANIZER line with the host name and the sending address", async () => {
+describe("calendar file (UX-02)", () => {
+  async function confirmedBooking() {
     const host = await makeHost(sql, { name: "Dana Host" });
     const ev = await makeEvent(sql, { userId: host.id }, { name: "Funding consultation" });
-    await createBooking({
+    const res = await createBooking({
       owner: { kind: "user", slug: host.slug },
       eventSlug: ev.slug,
       language: "en",
@@ -85,13 +86,32 @@ describe("confirmation calendar file (UX-02)", () => {
       ...invitee({ name: "Pat Smith" }),
     });
     const [b] = await sql`select id from app.bookings`;
-    const [job] = await sql<{ id: string; payload: Record<string, unknown>; idempotency_key: string }[]>`
-      select id, payload, idempotency_key from app.jobs where booking_id = ${b.id} and idempotency_key = ${`${b.id}:confirmed`}
-    `;
     // The Outlook upsert has run, so the Teams confirmation does not wait for the meeting link.
     await sql`update app.jobs set status = 'succeeded' where kind = 'graph_event_upsert' and booking_id = ${b.id}`;
-    await handleEmailSend(job, { log: () => {} });
-    const ics = (sent[0].attachments?.[0].content ?? "").replace(/\r\n[ \t]/g, "");
+    return { bookingId: b.id as string, token: res.token };
+  }
+
+  it("is not attached to the confirmation or rescheduled email, because Outlook sends the invitation", async () => {
+    const { bookingId } = await confirmedBooking();
+    for (const key of [`${bookingId}:confirmed`, `${bookingId}:rescheduled`]) {
+      await handleEmailSend(
+        { id: key, idempotency_key: key, payload: { template: key.endsWith("confirmed") ? "booking_confirmed" : "booking_rescheduled", bookingId, recipient: "invitee" } },
+        { log: () => {} },
+      );
+    }
+    expect(sent).toHaveLength(2);
+    for (const e of sent) {
+      expect(e.attachments).toBeUndefined();
+      expect(e.html).not.toContain("/ics");
+      expect(e.text).not.toContain("/ics");
+    }
+  });
+
+  it("is still served at /b/{token}/ics, with an ORGANIZER line naming the host and the sending address", async () => {
+    const { token } = await confirmedBooking();
+    const res = await icsGET(new Request(`http://localhost:3000/b/${token}/ics`), { params: Promise.resolve({ token }) } as never);
+    expect(res.status).toBe(200);
+    const ics = (await res.text()).replace(/\r\n[ \t]/g, "");
     const organizer = ics.split("\r\n").filter((l) => l.startsWith("ORGANIZER"));
     // EMAIL_FROM is not set in the test environment, so the sender is the default address.
     expect(organizer).toEqual([`ORGANIZER;CN="Dana Host":MAILTO:${DEFAULT_EMAIL_FROM.replace(/^.*<|>$/g, "")}`]);

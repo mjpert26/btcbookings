@@ -12,7 +12,7 @@ import { sha256Hex } from "@/server/crypto/random";
 
 /**
  * Invitee manage flows end to end at the service level: the rescheduled email (subject, new
- * time, new manage link, calendar file), the Spanish variant's manage flow, and cancel and
+ * time, new manage link, no calendar file), the Spanish variant's manage flow, and cancel and
  * reschedule of a collective booking.
  */
 
@@ -92,7 +92,7 @@ async function jobsOf(bookingId: string) {
 }
 
 describe("rescheduled email", () => {
-  it("names the new time and carries the new manage link and an updated calendar file", async () => {
+  it("names the new time and carries the new manage link, with no calendar file", async () => {
     const host = await makeHost(sql, { name: "Dana Host" });
     const ev = await makeEvent(sql, { userId: host.id }, { name: "Funding consultation" });
     const oldStart = futureSlot(2, 15);
@@ -122,14 +122,8 @@ describe("rescheduled email", () => {
     expect(e.html.split(r2.token).length - 1).toBe(1);
     expect(await getBookingByToken(r1.token)).toMatchObject({ status: "rescheduled", canCancel: false, canReschedule: false });
 
-    // Same calendar UID as the original booking, next sequence, new time.
-    const ics = e.attachments?.[0];
-    expect(ics?.filename).toBe("invite.ics");
-    expect(ics?.content).toContain(`UID:${oldId}@btc-scheduler`);
-    expect(ics?.content).toContain("SEQUENCE:1");
-    expect(ics?.content).toContain(`DTSTART:${DateTime.fromISO(newStart, { zone: "utc" }).toFormat("yyyyLLdd'T'HHmmss'Z'")}`);
-    expect(ics?.content).toContain(`${APP}/b/${r2.token}`);
-    expect(ics?.content).not.toContain(r1.token);
+    // Outlook updates the invitee's calendar entry; the email carries no .ics (UX-02).
+    expect(e.attachments).toBeUndefined();
     // No internal identifiers in the body.
     expect(e.html).not.toContain(newId);
     expect(e.html).not.toContain(host.id);
@@ -143,8 +137,7 @@ describe("rescheduled email", () => {
     const thirdId = await bookingIdOf(r3.token);
     const e3 = await sendEmail(thirdId, `${thirdId}:rescheduled`);
     expect(e3.subject).toBe(`Updated: Funding consultation on ${local(thirdStart, "en").date}`);
-    expect(e3.attachments?.[0].content).toContain(`UID:${oldId}@btc-scheduler`);
-    expect(e3.attachments?.[0].content).toContain("SEQUENCE:2");
+    expect(e3.attachments).toBeUndefined();
     expect(e3.html).toContain(`${APP}/b/${r3.token}`);
     expect(e3.html).not.toContain(r2.token);
   });

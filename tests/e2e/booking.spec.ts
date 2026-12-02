@@ -47,7 +47,10 @@ test("books an individual event and shows the confirmation", async ({ page }) =>
   await expect(page.getByText("Intro call")).toBeVisible();
   await expect(page.getByText(/America\/Chicago|Central/).first()).toBeVisible();
   await expect(page.getByText(/calendar invitation from your host will include the Microsoft Teams link|Preparing your Microsoft Teams link/)).toBeVisible();
-  await expect(page.getByRole("link", { name: "Download calendar file (.ics)" })).toHaveAttribute("href", /\/b\/.+\/ics$/);
+  // Outlook sends the calendar invitation, so the page offers no calendar file or add-to-calendar links (UX-02).
+  await expect(page.getByText("A confirmation email and a calendar invitation from your host are on the way.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Add to calendar" })).toHaveCount(0);
+  await expect(page.locator('a[href$="/ics"], a[href*="calendar.google.com"], a[href*="outlook.live.com"]')).toHaveCount(0);
   const meta = await page.locator('meta[name="robots"]').getAttribute("content");
   expect(meta).toContain("noindex");
 

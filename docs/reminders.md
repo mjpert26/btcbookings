@@ -123,7 +123,7 @@ Agent Slack reminders use the existing bot token (`SLACK_BOT_TOKEN`) and the `ch
 
 For booking pages that belong to a team (a partner or ISO), the partner name appears in:
 
-- merchant confirmation, reschedule, cancellation and reminder emails (a "Partner" row; "Socio comercial" in Spanish) and the calendar file description,
+- merchant confirmation, reschedule, cancellation and reminder emails (a "Partner" row; "Socio comercial" in Spanish),
 - merchant and agent text messages,
 - agent reminder emails and Slack messages,
 - the Outlook event subject (`<page name> (<partner>): <merchant>`) and body.

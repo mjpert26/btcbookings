@@ -1,7 +1,6 @@
 import { notFound } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 import { turnstileSiteKey } from "@/server/settings/integrations";
-import { googleCalendarUrl, outlookCalendarUrl } from "@/server/booking/ics";
 import { formatWhen } from "@/server/email/format";
 import { loadBookingView } from "./booking-view";
 import { PublicShell } from "./PublicShell";
@@ -43,13 +42,6 @@ export async function BookingPage(props: { token: string; isNew: boolean; update
               : { title: t("confirm.viewTitle"), body: null, tone: "plain" };
 
   const where = tp(`location.${view.locationType}`);
-  const calendarInput = {
-    title: view.eventName,
-    start,
-    end,
-    location: view.locationType === "teams" ? view.onlineMeetingUrl ?? where : [where, view.locationDetail].filter(Boolean).join(": "),
-    description: hosts.flatMap((h) => (h.name ? [h.name] : [])).join(", "),
-  };
   const live = view.status === "confirmed" && !view.isPast;
 
   return (
@@ -135,15 +127,6 @@ export async function BookingPage(props: { token: string; isNew: boolean; update
             windowEnd={view.windowEnd}
             turnstileSiteKey={siteKey}
             statusHeadingId={STATUS_HEADING_ID}
-            links={
-              live
-                ? {
-                    ics: `/b/${props.token}/ics`,
-                    google: googleCalendarUrl(calendarInput),
-                    outlook: outlookCalendarUrl(calendarInput),
-                  }
-                : null
-            }
           />
         </div>
 

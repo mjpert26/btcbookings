@@ -186,6 +186,8 @@ COMMIT;
 
 Before the transaction, the server calls Graph `getSchedule` for the candidate hosts (2-second timeout, cache fallback) and writes any new busy blocks, so the in-transaction check reflects Outlook. The Outlook event is created by a job right after commit, and the confirmation page waits up to about 3 seconds for the job so it can show the Teams link. If Graph is down, the booking still holds and the job retries.
 
+The Outlook event lists the invitee as a required attendee, so Outlook sends the invitee the calendar invitation and its later updates and cancellation. Invitee emails therefore carry no `.ics` attachment, and the confirmation and manage pages show no add-to-calendar links (UX-02, decided 2026-12-02): a separate calendar file created a second entry that stayed on the invitee's calendar after a cancellation. `GET /b/{token}/ics` still serves the file for links that were already sent.
+
 ### 4.4 Variant resolution
 
 `resolveEventType(id)` loads the row and, if `parent_event_type_id` is set, merges it with the parent. Inherited keys come from the parent unless the key is listed in `overrides`. Inheritable groups: `sf_settings`, `durations`, `questions`, `branding`, `location`, `buffers`. Routing (`event_type_hosts`, `rr_strategy`, `schedule_id`, `scheduling_mode`) always belongs to the variant. The admin UI renders the same resolver output side by side, with an "inherited" or "overridden" badge on each field.

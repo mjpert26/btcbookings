@@ -65,30 +65,3 @@ export function buildIcs(input: IcsInput): string {
   if (error || !value) throw error ?? new Error("Could not build calendar file");
   return value;
 }
-
-/** Google Calendar "add event" link. */
-export function googleCalendarUrl(input: Pick<IcsInput, "title" | "start" | "end" | "description" | "location">): string {
-  const fmt = (d: Date) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
-  const p = new URLSearchParams({
-    action: "TEMPLATE",
-    text: input.title,
-    dates: `${fmt(input.start)}/${fmt(input.end)}`,
-  });
-  if (input.description) p.set("details", input.description);
-  if (input.location) p.set("location", input.location);
-  return `https://calendar.google.com/calendar/render?${p.toString()}`;
-}
-
-/** Outlook.com "add event" link. */
-export function outlookCalendarUrl(input: Pick<IcsInput, "title" | "start" | "end" | "description" | "location">): string {
-  const p = new URLSearchParams({
-    path: "/calendar/action/compose",
-    rru: "addevent",
-    subject: input.title,
-    startdt: input.start.toISOString(),
-    enddt: input.end.toISOString(),
-  });
-  if (input.description) p.set("body", input.description);
-  if (input.location) p.set("location", input.location);
-  return `https://outlook.live.com/calendar/0/deeplink/compose?${p.toString()}`;
-}

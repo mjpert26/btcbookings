@@ -10,7 +10,10 @@ import { integrationSettings } from "@/server/settings/integrations";
 
 export const dynamic = "force-dynamic";
 
-/** GET /b/[token]/ics: the invitee's calendar file for a confirmed booking. */
+/**
+ * GET /b/[token]/ics: the invitee's calendar file for a confirmed booking. Pages and emails
+ * no longer link here (Outlook sends the invitation); the route stays for links already sent.
+ */
 export async function GET(_req: Request, ctx: RouteContext<"/b/[token]/ics">) {
   const { token } = await ctx.params;
   const booking = await getBookingRowByToken(token);

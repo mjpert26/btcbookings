@@ -20,7 +20,6 @@ type Props = {
   durationMin: number;
   windowEnd: string | null;
   turnstileSiteKey: string | null;
-  links: { ics: string; google: string; outlook: string } | null;
   /** id of the page's status heading, focused after the invitee cancels. */
   statusHeadingId: string;
 };
@@ -38,7 +37,7 @@ async function manage(body: Record<string, unknown>): Promise<{ ok: boolean; sta
   return { ok: res.ok, status: res.status, data: (await res.json().catch(() => ({}))) as Record<string, unknown> };
 }
 
-/** Teams link polling, calendar links, and the cancel and reschedule actions on /b/[token]. */
+/** Teams link polling and the cancel and reschedule actions on /b/[token]. */
 export function ManageBooking(props: Props) {
   const t = useTranslations("booking");
   const locale = useLocale();
@@ -280,28 +279,6 @@ export function ManageBooking(props: Props) {
           ) : (
             <p className="text-muted">{t("confirm.teamsPending")}</p>
           )}
-        </div>
-      ) : null}
-      {props.links && props.status === "confirmed" ? (
-        <div>
-          <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-muted">{t("confirm.addToCalendar")}</h2>
-          <ul className="flex flex-wrap gap-2 text-sm">
-            <li>
-              <a href={props.links.ics} className={secondaryBtn} download>
-                {t("confirm.downloadIcs")}
-              </a>
-            </li>
-            <li>
-              <a href={props.links.google} className={secondaryBtn} target="_blank" rel="noopener noreferrer">
-                {t("confirm.googleCalendar")}
-              </a>
-            </li>
-            <li>
-              <a href={props.links.outlook} className={secondaryBtn} target="_blank" rel="noopener noreferrer">
-                {t("confirm.outlookCalendar")}
-              </a>
-            </li>
-          </ul>
         </div>
       ) : null}
       {props.canCancel || props.canReschedule ? (

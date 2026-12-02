@@ -71,7 +71,7 @@
     },
     "confirm": {
       "bookedTitle": "You are scheduled",
-      "bookedBody": "A confirmation email with a calendar invitation is on the way.",
+      "bookedBody": "A confirmation email and a calendar invitation from your host are on the way.",
       "viewTitle": "Your meeting",
       "cancelledTitle": "This meeting was cancelled",
       "cancelledBody": "If you would still like to meet, you can book a new time.",
@@ -86,10 +86,6 @@
       "teamsPending": "The calendar invitation from your host will include the Microsoft Teams link.",
       "teamsLoading": "Preparing your Microsoft Teams link…",
       "joinTeams": "Join Microsoft Teams meeting",
-      "addToCalendar": "Add to calendar",
-      "downloadIcs": "Download calendar file (.ics)",
-      "googleCalendar": "Google Calendar",
-      "outlookCalendar": "Outlook.com",
       "bookAgain": "Book another time",
       "reschedule": "Reschedule",
       "cancel": "Cancel meeting",
@@ -125,13 +121,13 @@
       "subject": "Confirmed: {event} on {date}",
       "preview": "Your meeting is scheduled for {date} at {time} {zone}.",
       "heading": "Your meeting is confirmed",
-      "body": "Thank you for scheduling time with us. The details are below, and a calendar file is attached."
+      "body": "Thank you for scheduling time with us. The details are below. Your host sends the calendar invitation in a separate email."
     },
     "rescheduled": {
       "subject": "Updated: {event} on {date}",
       "preview": "Your meeting details have changed: {date} at {time} {zone}.",
       "heading": "Your meeting has been updated",
-      "body": "Your meeting details have changed. The current details are below, and an updated calendar file is attached."
+      "body": "Your meeting details have changed. The current details are below, and your host sends an updated calendar invitation in a separate email."
     },
     "cancelled": {
       "subject": "Cancelled: {event} on {date}",

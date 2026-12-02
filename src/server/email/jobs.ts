@@ -5,16 +5,14 @@ import { env } from "@/server/env";
 import { decryptSecret } from "@/server/crypto/aes";
 import { isLocale, pickLocalized, type Locale } from "@/i18n/locales";
 import { DeferJobError, PermanentJobError, type JobContext, type JobHandler, type JobResult, type JobRow } from "@/server/jobs/types";
-import { bookingById, bookingHosts, chainRoot, eventInfo, type BookingRow } from "@/server/booking/view";
+import { bookingById, bookingHosts, eventInfo, type BookingRow } from "@/server/booking/view";
 import { eventPath } from "@/server/booking/load";
-import { buildIcs } from "@/server/booking/ics";
 import { redactEmail, sendEmail, type OutgoingEmail } from "@/server/email/send";
-import { integrationSettings } from "@/server/settings/integrations";
 import { renderHostConflict, renderHostNotice, renderHostReminder, renderInviteeEmail, type RenderedEmail } from "@/server/email/render";
 import { partnerNameForEventType } from "@/server/email/partner";
 import { loadAgentReminderData, reminderDisabledReason, reminderSkipReason } from "@/server/email/reminders";
 import { loadReminderSettings } from "@/server/booking/side-effects";
-import { locationText, type InviteeEmailData, type InviteeKind } from "@/server/email/templates/invitee";
+import type { InviteeEmailData, InviteeKind } from "@/server/email/templates/invitee";
 
 const payloadSchema = z.object({
   template: z.enum([
@@ -145,27 +143,14 @@ export async function buildInviteeData(sql: Sql, b: BookingRow): Promise<Invitee
   };
 }
 
-async function inviteeEmail(sql: Sql, p: Payload, b: BookingRow): Promise<{ rendered: RenderedEmail; ics?: string }> {
-  const kind = INVITEE_KIND[p.template];
-  const data = await buildInviteeData(sql, b);
-  const rendered = await renderInviteeEmail(kind, data);
-  if (kind !== "confirmed" && kind !== "rescheduled") return { rendered };
-  const [{ rootId, depth }, emailFrom] = await Promise.all([chainRoot(sql, b.id), integrationSettings().then((s) => s.EMAIL_FROM)]);
-  const loc = locationText(data);
-  const ics = buildIcs({
-    uid: `${rootId}@btc-scheduler`,
-    sequence: depth,
-    start: b.start_at,
-    end: b.end_at,
-    title: data.eventName,
-    description: [data.hostNames.join(", "), data.partnerName, data.manageUrl].filter(Boolean).join("\n"),
-    location: loc.url ?? loc.text,
-    url: data.manageUrl ?? undefined,
-    organizerName: data.hostNames[0],
-    // The same sender address the email itself goes out from.
-    organizerEmail: emailFrom,
-  });
-  return { rendered, ics };
+/**
+ * Invitee emails carry no calendar file. Every booking's host has an Outlook calendar, and
+ * the Outlook event lists the invitee as an attendee, so Outlook sends the invitee the
+ * calendar invitation and its updates and cancellation. A separate .ics added a second
+ * entry that stayed on the invitee's calendar after a cancellation.
+ */
+async function inviteeEmail(sql: Sql, p: Payload, b: BookingRow): Promise<RenderedEmail> {
+  return renderInviteeEmail(INVITEE_KIND[p.template], await buildInviteeData(sql, b));
 }
 
 async function hostEmail(sql: Sql, p: Payload, b: BookingRow, userId: string, now: number): Promise<{ rendered: RenderedEmail; to: string } | null> {
@@ -254,14 +239,8 @@ export async function handleEmailSend(
       // Does not use up an attempt; the job runs again after the delay.
       throw new DeferJobError("Waiting for the Teams meeting link", TEAMS_LINK_RECHECK_SECONDS);
     }
-    const { rendered, ics } = await inviteeEmail(sql, p, booking);
-    email = {
-      to: booking.invitee_email,
-      ...rendered,
-      attachments: ics ? [{ filename: "invite.ics", content: ics, contentType: "text/calendar; charset=utf-8" }] : undefined,
-      idempotencyKey,
-      tag: p.template,
-    };
+    const rendered = await inviteeEmail(sql, p, booking);
+    email = { to: booking.invitee_email, ...rendered, idempotencyKey, tag: p.template };
   } else {
     const host = await hostEmail(sql, p, booking, p.recipient.userId, now);
     if (!host) return skip("not_a_host");

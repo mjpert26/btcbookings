@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildIcs, googleCalendarUrl, outlookCalendarUrl } from "@/server/booking/ics";
+import { buildIcs } from "@/server/booking/ics";
 import { renderHostConflict, renderHostNotice, renderInviteeEmail } from "@/server/email/render";
 import type { InviteeEmailData } from "@/server/email/templates/invitee";
 import { translator } from "@/server/email/i18n";
@@ -38,11 +38,6 @@ describe("ICS", () => {
     expect(ics).toContain("DTSTART:20261006T140000Z");
     expect(ics).toContain("DTEND:20261006T143000Z");
     expect(ics).toContain("STATUS:CONFIRMED");
-  });
-
-  it("builds web calendar links", () => {
-    expect(googleCalendarUrl({ title: "Intro", start, end })).toContain("dates=20261006T140000Z%2F20261006T143000Z");
-    expect(outlookCalendarUrl({ title: "Intro", start, end })).toContain("startdt=2026-10-06T14%3A00%3A00.000Z");
   });
 });
 

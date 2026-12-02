@@ -635,6 +635,5 @@ describe("agent email reminders and partner name in merchant email", () => {
     await sql`update app.jobs set status = 'succeeded' where kind = 'graph_event_upsert' and booking_id = ${res.bookingId}`;
     await handleEmailSend(await job(res.bookingId, "email_send", `${res.bookingId}:confirmed`), ctx);
     expect(emails[0].text).toMatch(/Partner\s+Summit Funding Group/);
-    expect(emails[0].attachments?.[0].content).toContain("Summit Funding Group");
   });
 });

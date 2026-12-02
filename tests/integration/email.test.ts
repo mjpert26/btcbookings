@@ -42,7 +42,7 @@ async function upsertDone(bookingId: string) {
 }
 
 describe("email_send handler", () => {
-  it("renders the English confirmation with an ICS attachment and the manage link", async () => {
+  it("renders the English confirmation with the manage link and no calendar file", async () => {
     const host = await makeHost(sql, { name: "Dana Host" });
     const ev = await makeEvent(sql, { userId: host.id }, { name: "Funding consultation" });
     const who = invitee({ name: "Pat Smith" });
@@ -60,9 +60,9 @@ describe("email_send handler", () => {
     expect(e.html).toContain(`http://localhost:3000/b/${res.token}`);
     expect(e.html).toContain("http://localhost:3000/brand/btc-logo.png");
     expect(e.text).toContain("Hello Pat Smith,");
-    expect(e.attachments?.[0].filename).toBe("invite.ics");
-    expect(e.attachments?.[0].content).toContain("BEGIN:VEVENT");
-    expect(e.attachments?.[0].content).toContain(`UID:${b.id}@btc-scheduler`);
+    // Outlook sends the calendar invitation; the email carries no .ics (UX-02).
+    expect(e.attachments).toBeUndefined();
+    expect(e.text).toContain("Your host sends the calendar invitation in a separate email.");
     expect(e.idempotencyKey).toBe(`email_send:${b.id}:confirmed`);
     // No internal identifiers leak into the email body.
     expect(e.html).not.toContain(host.id);

@@ -2,7 +2,7 @@ import "server-only";
 import { z } from "zod";
 import { withUser, type Tx } from "@/server/db/client";
 import { writeAudit, writeAuditDiff } from "@/server/audit";
-import { env } from "@/server/env";
+import { sfLeadMaxAttempts } from "@/server/salesforce/retry";
 import {
   getEffectiveSfSettings,
   ID_PREFIX,
@@ -315,6 +315,446 @@ export async function saveSfSettings(actor: Actor, eventTypeId: string, raw: SfS
 }
 
 // ---------------------------------------------------------------------------
+// Bulk settings
+// ---------------------------------------------------------------------------
+
+/** Most entries in an explicit page list, and most pages one apply may confirm. */
+export const SF_BULK_MAX_PAGES = 2000;
+
+/**
+ * Pages a bulk apply targets. Only pages that use their own settings row are changed: every
+ * page that is not a language variant, and variants that override the parent's settings.
+ * Variants that inherit keep inheriting, so they follow whatever their parent gets.
+ *   without_settings  pages that have no settings yet
+ *   personal          personal pages, optionally of one owner
+ *   team              team pages, optionally of one team
+ *   list              an explicit list of event type ids or booking page links
+ */
+export const sfBulkTargetSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("without_settings") }).strict(),
+  z.object({ kind: z.literal("personal"), ownerUserId: z.string().uuid().optional() }).strict(),
+  z.object({ kind: z.literal("team"), teamId: z.string().uuid().optional() }).strict(),
+  z.object({ kind: z.literal("list"), pages: z.array(z.string().trim().min(1).max(500)).min(1).max(SF_BULK_MAX_PAGES) }).strict(),
+]);
+export type SfBulkTarget = z.infer<typeof sfBulkTargetSchema>;
+
+export type SfPageRef =
+  | { kind: "id"; id: string }
+  | { kind: "path"; ownerKind: "user" | "team"; ownerSlug: string; eventSlug: string; language: string };
+
+const UUID_IN_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const SLUG_RE = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$/;
+const LANGUAGE_RE = /^[a-z]{2}$/;
+
+/**
+ * Reads one entry of an explicit page list: an event type id (also inside an admin URL such
+ * as /admin/event-types/<id>/salesforce), or a booking page link such as
+ * https://book.bigthinkcapital.com/t/rgrowth/intro-call, /jane-doe/consult or
+ * /jane-doe/consult/es. Returns null when the entry is neither.
+ */
+export function parsePageRef(entry: string): SfPageRef | null {
+  const text = entry.trim();
+  if (!text) return null;
+  const id = text.match(UUID_IN_TEXT);
+  if (id) return { kind: "id", id: id[0].toLowerCase() };
+  let path: string;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    try {
+      path = new URL(text).pathname;
+    } catch {
+      return null;
+    }
+  } else {
+    path = text.replace(/[?#].*$/, "");
+  }
+  const segments = path.split("/").filter(Boolean).map((s) => s.toLowerCase());
+  // A link pasted without its scheme starts with the host name.
+  if (segments[0]?.includes(".")) segments.shift();
+  const team = segments[0] === "t";
+  const rest = team ? segments.slice(1) : segments;
+  if (rest.length < 2 || rest.length > 3) return null;
+  const [ownerSlug, eventSlug, language = "en"] = rest;
+  if (!SLUG_RE.test(ownerSlug) || !SLUG_RE.test(eventSlug) || !LANGUAGE_RE.test(language)) return null;
+  return { kind: "path", ownerKind: team ? "team" : "user", ownerSlug, eventSlug, language };
+}
+
+export type SfBulkPage = {
+  eventTypeId: string;
+  name: string;
+  language: string;
+  path: string;
+  /** "Team: <name>" or the owner's name. */
+  owner: string;
+  isActive: boolean;
+  isVariant: boolean;
+  /** The page already has its own settings row; it is kept unless replaceExisting is set. */
+  hasSettings: boolean;
+  createSfLead: boolean | null;
+  leadMode: SfLeadMode | null;
+  /** Booking-question mappings in the page's own row. A replace keeps them (see mergeQuestionMappings). */
+  questionMappings: number;
+};
+
+export type SfBulkPreview = {
+  /** Pages the settings would be applied to, in display order. */
+  pages: SfBulkPage[];
+  /** Language variants in the target that inherit their parent's settings. Never changed. */
+  inheriting: { eventTypeId: string; name: string; language: string; path: string }[];
+  /** Entries of an explicit list that match no page. */
+  unmatched: string[];
+};
+
+type BulkPageRow = {
+  id: string;
+  name: string;
+  language: string;
+  slug: string;
+  is_active: boolean;
+  parent_event_type_id: string | null;
+  overrides: string[];
+  team_name: string | null;
+  team_slug: string | null;
+  owner_name: string | null;
+  owner_slug: string | null;
+  path: string;
+  inherits: boolean;
+  has_settings: boolean;
+  create_sf_lead: boolean | null;
+  lead_mode: SfLeadMode | null;
+  question_mappings: number;
+};
+
+/** SQL condition on et (event_types), t (teams), u (owner) and s (own settings row). */
+function targetFilter(tx: Tx, target: SfBulkTarget, refs: SfPageRef[]) {
+  switch (target.kind) {
+    case "without_settings":
+      return tx`s.event_type_id is null`;
+    case "personal":
+      return target.ownerUserId ? tx`et.owner_user_id = ${target.ownerUserId}` : tx`et.owner_user_id is not null`;
+    case "team":
+      return target.teamId ? tx`et.team_id = ${target.teamId}` : tx`et.team_id is not null`;
+    case "list": {
+      const ids = [...new Set(refs.flatMap((r) => (r.kind === "id" ? [r.id] : [])))];
+      const paths = refs.flatMap((r) => (r.kind === "path" ? [r] : []));
+      const byId = ids.length ? tx`et.id = any(${ids}::uuid[])` : tx`false`;
+      const byPath = paths.length
+        ? tx`exists (
+            select 1
+            from unnest(${paths.map((p) => p.ownerKind)}::text[], ${paths.map((p) => p.ownerSlug)}::text[],
+                        ${paths.map((p) => p.eventSlug)}::text[], ${paths.map((p) => p.language)}::text[])
+                 as r(owner_kind, owner_slug, event_slug, lang)
+            where et.slug = r.event_slug and et.language = r.lang
+              and ((r.owner_kind = 'team' and t.slug = r.owner_slug) or (r.owner_kind = 'user' and u.slug = r.owner_slug))
+          )`
+        : tx`false`;
+      return tx`(${byId} or ${byPath})`;
+    }
+  }
+}
+
+async function resolveBulkTarget(tx: Tx, target: SfBulkTarget): Promise<{ rows: BulkPageRow[]; unmatched: string[] }> {
+  const refs = target.kind === "list" ? target.pages.map((entry) => ({ entry, ref: parsePageRef(entry) })) : [];
+  const filter = targetFilter(
+    tx,
+    target,
+    refs.flatMap((r) => (r.ref ? [r.ref] : [])),
+  );
+  const rows = await tx<BulkPageRow[]>`
+    select et.id, et.name, et.language, et.slug, et.is_active, et.parent_event_type_id, et.overrides,
+           t.name as team_name, t.slug as team_slug, u.name as owner_name, u.slug as owner_slug,
+           (case when et.team_id is not null then '/t/' || t.slug else '/' || u.slug end) || '/' || et.slug
+             || (case when et.language = 'en' then '' else '/' || et.language end) as path,
+           (et.parent_event_type_id is not null and not (${SF_SETTINGS_OVERRIDE_KEY} = any (et.overrides))) as inherits,
+           (s.event_type_id is not null) as has_settings,
+           s.create_sf_lead, s.lead_mode::text as lead_mode,
+           (select count(*)::int from jsonb_object_keys(coalesce(s.field_mapping, '{}'::jsonb)) k where k like 'q:%') as question_mappings
+    from app.event_types et
+    left join app.teams t on t.id = et.team_id
+    left join app.users u on u.id = et.owner_user_id
+    left join app.event_type_sf_settings s on s.event_type_id = et.id
+    where ${filter}
+    order by coalesce(t.name, u.name), et.name, et.language, et.id
+  `;
+  const unmatched = refs
+    .filter(({ ref }) => {
+      if (!ref) return true;
+      if (ref.kind === "id") return !rows.some((r) => r.id === ref.id);
+      return !rows.some(
+        (r) =>
+          r.slug === ref.eventSlug &&
+          r.language === ref.language &&
+          (ref.ownerKind === "team" ? r.team_slug === ref.ownerSlug : r.owner_slug === ref.ownerSlug),
+      );
+    })
+    .map(({ entry }) => entry);
+  return { rows, unmatched };
+}
+
+function toBulkPage(r: BulkPageRow): SfBulkPage {
+  return {
+    eventTypeId: r.id,
+    name: r.name,
+    language: r.language,
+    path: r.path,
+    owner: r.team_name ? `Team: ${r.team_name}` : (r.owner_name ?? ""),
+    isActive: r.is_active,
+    isVariant: r.parent_event_type_id !== null,
+    hasSettings: r.has_settings,
+    createSfLead: r.create_sf_lead,
+    leadMode: r.lead_mode,
+    questionMappings: r.question_mappings,
+  };
+}
+
+/** The pages a bulk apply with this target would change. Read-only. */
+export async function previewSfSettingsBulk(actor: Actor, rawTarget: SfBulkTarget): Promise<SfBulkPreview> {
+  const target = sfBulkTargetSchema.parse(rawTarget);
+  return withUser(actor.id, async (tx) => {
+    await assertAdmin(tx);
+    const { rows, unmatched } = await resolveBulkTarget(tx, target);
+    return {
+      pages: rows.filter((r) => !r.inherits).map(toBulkPage),
+      inheriting: rows.filter((r) => r.inherits).map((r) => ({ eventTypeId: r.id, name: r.name, language: r.language, path: r.path })),
+      unmatched,
+    };
+  });
+}
+
+export type SfBulkApplyInput = {
+  target: SfBulkTarget;
+  /** The settings to apply. Same fields and validation as saveSfSettings; overrideParent is ignored. */
+  template: SfSettingsInput;
+  /** Overwrite pages that already have settings. Without it they are kept as they are. */
+  replaceExisting: boolean;
+  /** The pages the admin confirmed in the preview. Only these are changed. */
+  eventTypeIds: string[];
+};
+
+export type SfBulkApplyResult = {
+  created: string[];
+  replaced: string[];
+  /** Pages that already had settings and were kept (replaceExisting was false). */
+  keptExisting: string[];
+  /** Confirmed pages that no longer match the target (or now inherit). Not changed. */
+  notInTarget: string[];
+};
+
+const bulkApplySchema = z
+  .object({
+    target: sfBulkTargetSchema,
+    template: z.unknown(),
+    replaceExisting: z.boolean(),
+    eventTypeIds: z.array(z.string().uuid()).min(1).max(SF_BULK_MAX_PAGES),
+  })
+  .strict();
+
+/** Validates a bulk template like a page save. Question mappings are page-specific and refused. */
+function normalizeBulkTemplate(raw: SfSettingsInput) {
+  // Inheritance is never changed by a bulk apply.
+  const input = normalizeInput({ ...raw, overrideParent: undefined });
+  const question = Object.keys(input.fieldMapping).find((source) => source.startsWith("q:"));
+  if (question) {
+    throw new SfSettingsValidationError(
+      `fieldMapping: ${question} is a booking question. Questions differ per page, so map them in each page's own settings.`,
+    );
+  }
+  return input;
+}
+
+/**
+ * Field mapping for a page whose settings a bulk apply replaces. The template cannot carry
+ * booking-question mappings, so the page's own question mappings are kept. A question mapping
+ * wins over a template mapping to the same Lead field, because the question is specific to the
+ * page. A question mapping to a field the template sets as a static value is dropped, because
+ * the static value would overwrite it.
+ */
+export function mergeQuestionMappings(
+  template: Record<string, string>,
+  staticFields: string[],
+  existing: Record<string, string> | null | undefined,
+): Record<string, string> {
+  const staticSet = new Set(staticFields.map((f) => f.toLowerCase()));
+  const questions = Object.entries(existing ?? {}).filter(
+    ([source, field]) => source.startsWith("q:") && typeof field === "string" && !staticSet.has(field.toLowerCase()),
+  );
+  const questionFields = new Set(questions.map(([, field]) => field.toLowerCase()));
+  const merged: Record<string, string> = {};
+  for (const [source, field] of Object.entries(template)) if (!questionFields.has(field.toLowerCase())) merged[source] = field;
+  for (const [source, field] of questions) merged[source] = field;
+  return merged;
+}
+
+/** A settings view for a page that uses its own row (not an inheriting variant). */
+function ownSettingsView(et: Pick<BulkPageRow, "id" | "parent_event_type_id" | "overrides">, row: SfSettingsRow | null): SfSettingsView {
+  const dto = toDto(row);
+  return {
+    eventTypeId: et.id,
+    parentEventTypeId: et.parent_event_type_id,
+    isVariant: et.parent_event_type_id !== null,
+    overridesParent: et.overrides.includes(SF_SETTINGS_OVERRIDE_KEY),
+    own: dto,
+    parent: null,
+    effective: dto,
+    provenance: row ? "own" : "none",
+  };
+}
+
+/**
+ * Applies one settings template to many pages in one transaction. The target is resolved
+ * again and intersected with the pages the admin confirmed, so a page that stopped matching
+ * after the preview is left alone. Pages with settings are kept unless replaceExisting is
+ * set; a replace keeps the page's booking-question mappings (mergeQuestionMappings). Each
+ * changed page is audited like a single save (sf_settings.update with the changed fields,
+ * sf_settings.toggle when lead creation turns on or off), and the run as a whole as
+ * sf_settings.bulk_apply with the page ids.
+ */
+export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): Promise<SfBulkApplyResult> {
+  const parsed = bulkApplySchema.parse(raw);
+  const input = normalizeBulkTemplate(raw.template);
+  const { target, replaceExisting } = parsed;
+  return withUser(actor.id, async (tx) => {
+    await assertAdmin(tx);
+    const { rows } = await resolveBulkTarget(tx, target);
+    const confirmed = new Set(parsed.eventTypeIds);
+    const pages = rows.filter((r) => !r.inherits && confirmed.has(r.id));
+    const pageIds = pages.map((p) => p.id);
+    const inTarget = new Set(pageIds);
+    const notInTarget = [...confirmed].filter((id) => !inTarget.has(id));
+
+    // Lock the existing rows so the audit snapshots match what is overwritten.
+    const existing = pageIds.length
+      ? await tx<SfSettingsRow[]>`
+          select ${tx(SF_SETTINGS_COLUMNS as unknown as string[])} from app.event_type_sf_settings
+          where event_type_id = any(${pageIds}::uuid[])
+          for update
+        `
+      : [];
+    const before = new Map(existing.map((r) => [r.event_type_id, r]));
+    const createIds = pageIds.filter((id) => !before.has(id));
+    const replaceIds = replaceExisting ? pageIds.filter((id) => before.has(id)) : [];
+    const keptExisting: string[] = replaceExisting ? [] : pageIds.filter((id) => before.has(id));
+
+    const leadMode = input.leadMode ?? null;
+    const created = createIds.length
+      ? await tx<{ event_type_id: string }[]>`
+          insert into app.event_type_sf_settings
+            (event_type_id, create_sf_lead, lead_mode, field_mapping, static_values, campaign_id, owner_mode, owner_fixed_id,
+             create_task, create_note, set_meeting_booked_fields, updated_by)
+          select x.id, ${input.createSfLead}::boolean,
+                 coalesce(${leadMode}::app.sf_lead_mode, ${DEFAULT_SF_LEAD_MODE}::app.sf_lead_mode),
+                 ${tx.json(input.fieldMapping)}, ${tx.json(input.staticValues as never)}, ${input.campaignId}::text,
+                 ${input.ownerMode}::app.sf_owner_mode, ${input.ownerFixedId}::text,
+                 ${input.createTask}::boolean, ${input.createNote}::boolean, ${input.setMeetingBookedFields}::boolean, ${actor.id}::uuid
+          from unnest(${createIds}::uuid[]) as x(id)
+          on conflict (event_type_id) do nothing
+          returning event_type_id
+        `
+      : [];
+    // A row created by someone else since the lock counts as existing settings: it is kept.
+    const createdIds = created.map((r) => r.event_type_id);
+    const createdSet = new Set(createdIds);
+    for (const id of createIds) if (!createdSet.has(id)) keptExisting.push(id);
+
+    const replaced = replaceIds.length
+      ? await tx<{ event_type_id: string }[]>`
+          update app.event_type_sf_settings s set
+            create_sf_lead = ${input.createSfLead}::boolean,
+            lead_mode = coalesce(${leadMode}::app.sf_lead_mode, s.lead_mode),
+            field_mapping = x.field_mapping,
+            static_values = ${tx.json(input.staticValues as never)},
+            campaign_id = ${input.campaignId}::text,
+            owner_mode = ${input.ownerMode}::app.sf_owner_mode,
+            owner_fixed_id = ${input.ownerFixedId}::text,
+            create_task = ${input.createTask}::boolean,
+            create_note = ${input.createNote}::boolean,
+            set_meeting_booked_fields = ${input.setMeetingBookedFields}::boolean,
+            updated_by = ${actor.id}::uuid
+          from jsonb_to_recordset(${tx.json(
+            replaceIds.map((id) => ({
+              id,
+              field_mapping: mergeQuestionMappings(input.fieldMapping, Object.keys(input.staticValues), before.get(id)?.field_mapping),
+            })),
+          )}) as x(id uuid, field_mapping jsonb)
+          where s.event_type_id = x.id
+          returning s.event_type_id
+        `
+      : [];
+    const replacedIds = replaced.map((r) => r.event_type_id);
+
+    const changedIds = [...createdIds, ...replacedIds];
+    const after = changedIds.length
+      ? await tx<SfSettingsRow[]>`
+          select ${tx(SF_SETTINGS_COLUMNS as unknown as string[])} from app.event_type_sf_settings
+          where event_type_id = any(${changedIds}::uuid[])
+        `
+      : [];
+    const afterById = new Map(after.map((r) => [r.event_type_id, r]));
+    const pageById = new Map(pages.map((p) => [p.id, p]));
+
+    // Same entries as saveSfSettings, one page at a time. The inserts are pipelined.
+    await Promise.all(
+      changedIds.map(async (id) => {
+        const page = pageById.get(id)!;
+        const b = ownSettingsView(page, before.get(id) ?? null);
+        const a = ownSettingsView(page, afterById.get(id) ?? null);
+        await writeAuditDiff(tx, {
+          actorUserId: actor.id,
+          action: "sf_settings.update",
+          entityType: "event_type_sf_settings",
+          entityId: id,
+          before: auditSnapshot(b),
+          after: auditSnapshot(a),
+        });
+        const wasOn = b.effective?.createSfLead ?? false;
+        const isOn = a.effective?.createSfLead ?? false;
+        if (wasOn !== isOn) {
+          await writeAudit(tx, {
+            actorUserId: actor.id,
+            action: "sf_settings.toggle",
+            entityType: "event_type_sf_settings",
+            entityId: id,
+            before: { createSfLead: wasOn },
+            after: { createSfLead: isOn },
+          });
+        }
+      }),
+    );
+
+    if (changedIds.length) {
+      const { [ISO_FIELD]: iso, ...staticValues } = input.staticValues;
+      await writeAudit(tx, {
+        actorUserId: actor.id,
+        action: "sf_settings.bulk_apply",
+        entityType: "event_type_sf_settings",
+        entityId: null,
+        after: {
+          target: target.kind === "list" ? { kind: "list", entries: target.pages.length } : target,
+          replaceExisting,
+          template: {
+            createSfLead: input.createSfLead,
+            leadMode: input.leadMode ?? null,
+            isoAccountId: typeof iso === "string" ? iso : null,
+            fieldMapping: input.fieldMapping,
+            staticValues,
+            campaignId: input.campaignId,
+            ownerMode: input.ownerMode,
+            ownerFixedId: input.ownerFixedId,
+            createTask: input.createTask,
+            createNote: input.createNote,
+            setMeetingBookedFields: input.setMeetingBookedFields,
+          },
+          created: createdIds,
+          replaced: replacedIds,
+          keptExisting,
+          notInTarget,
+        },
+      });
+    }
+    return { created: createdIds, replaced: replacedIds, keptExisting, notInTarget };
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Outbox
 // ---------------------------------------------------------------------------
 
@@ -424,9 +864,38 @@ export async function listSfLeadJobs(actor: Actor, filters: SfLeadJobFilters = {
   });
 }
 
+type RetriedJobRow = {
+  id: string;
+  booking_id: string | null;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  prev_status: string;
+  prev_max_attempts: number;
+  prev_last_error: string | null;
+};
+
+/** Re-queues one job through app.retry_sf_lead_job(), which also checks the admin role. */
+async function retryJobRow(tx: Tx, jobId: string): Promise<RetriedJobRow> {
+  const [row] = await tx<RetriedJobRow[]>`select * from app.retry_sf_lead_job(${jobId}, ${sfLeadMaxAttempts()})`;
+  return row;
+}
+
+function auditJobRetry(tx: Tx, actor: Actor, row: RetriedJobRow): Promise<void> {
+  return writeAudit(tx, {
+    actorUserId: actor.id,
+    action: "sf_lead_job.retry",
+    entityType: "job",
+    entityId: row.id,
+    before: { status: row.prev_status, maxAttempts: row.prev_max_attempts, lastError: row.prev_last_error },
+    after: { status: row.status, attempts: row.attempts, maxAttempts: row.max_attempts, bookingId: row.booking_id },
+  });
+}
+
 /**
  * Re-queues a dead or failed lead job to run now. The attempt counter and history are kept;
- * the ceiling becomes attempts + SF_LEAD_MAX_ATTEMPTS so the job gets a full new budget.
+ * the ceiling becomes attempts + the retry budget (sfLeadMaxAttempts) so the job gets a full
+ * new budget and starts the retry schedule again.
  */
 export async function retrySfLeadJob(
   actor: Actor,
@@ -437,30 +906,88 @@ export async function retrySfLeadJob(
     await assertAdmin(tx);
     let row;
     try {
-      [row] = await tx<{
-        id: string;
-        booking_id: string | null;
-        status: string;
-        attempts: number;
-        max_attempts: number;
-        prev_status: string;
-        prev_max_attempts: number;
-        prev_last_error: string | null;
-      }[]>`select * from app.retry_sf_lead_job(${jobId}, ${env().SF_LEAD_MAX_ATTEMPTS})`;
+      row = await retryJobRow(tx, jobId);
     } catch (err) {
       const code = (err as { code?: string }).code;
       if (code === "42501") throw new ForbiddenError();
       if (code === "P0002") throw new NotFoundError("Job not found");
       throw err;
     }
-    await writeAudit(tx, {
-      actorUserId: actor.id,
-      action: "sf_lead_job.retry",
-      entityType: "job",
-      entityId: jobId,
-      before: { status: row.prev_status, maxAttempts: row.prev_max_attempts, lastError: row.prev_last_error },
-      after: { status: row.status, attempts: row.attempts, maxAttempts: row.max_attempts, bookingId: row.booking_id },
-    });
+    await auditJobRetry(tx, actor, row);
     return { id: row.id, status: row.status, attempts: row.attempts, maxAttempts: row.max_attempts };
+  });
+}
+
+/** Most jobs one bulk re-queue handles; run it again for the rest. */
+export const SF_REQUEUE_LIMIT = 500;
+
+/**
+ * Seconds between the run times of jobs re-queued together. The worker claims outbox jobs in
+ * run_at order, so a few hundred lead jobs due at once would hold up the confirmation emails
+ * and calendar writes of new bookings until they had all been sent.
+ */
+export const SF_REQUEUE_SPACING_SECONDS = 10;
+
+export type SfRequeueResult = {
+  requeued: { id: string; bookingId: string | null }[];
+  /** Jobs left alone: rescheduled (retry the new booking's job instead), or no longer failed or dead. */
+  skipped: { id: string; reason: "rescheduled" | "not_retryable" }[];
+  /** More failed or dead jobs remain beyond SF_REQUEUE_LIMIT. */
+  more: boolean;
+};
+
+/**
+ * Re-queues every failed or dead lead job, or those of one booking, with the same rules as
+ * retrySfLeadJob: each job gets a full new retry budget. The first job runs now and the others
+ * follow SF_REQUEUE_SPACING_SECONDS apart, oldest first. A job whose booking was rescheduled
+ * to a booking with its own lead job is skipped, as the single retry refuses it. Runs in one
+ * transaction; each job is audited as sf_lead_job.retry, and the run as a whole as
+ * sf_lead_job.retry_bulk.
+ */
+export async function requeueSfLeadJobs(actor: Actor, opts: { bookingId?: string } = {}): Promise<SfRequeueResult> {
+  const { bookingId } = z.object({ bookingId: z.string().uuid().optional() }).strict().parse(opts);
+  return withUser(actor.id, async (tx) => {
+    await assertAdmin(tx);
+    const jobs = await tx<{ id: string }[]>`
+      select id from app.sf_lead_jobs
+      where status in ('failed', 'dead')
+        ${bookingId ? tx`and booking_id = ${bookingId}` : tx``}
+      order by created_at, id
+      limit ${SF_REQUEUE_LIMIT + 1}
+    `;
+    const more = jobs.length > SF_REQUEUE_LIMIT;
+    const rows: RetriedJobRow[] = [];
+    const skipped: SfRequeueResult["skipped"] = [];
+    for (const job of jobs.slice(0, SF_REQUEUE_LIMIT)) {
+      try {
+        // One savepoint per job, so a refused job does not abort the others.
+        rows.push(await tx.savepoint((sp) => retryJobRow(sp, job.id)));
+      } catch (err) {
+        const code = (err as { code?: string }).code;
+        if (code === "BTC01") skipped.push({ id: job.id, reason: "rescheduled" });
+        // The job finished or changed state since it was listed.
+        else if (code === "55000" || code === "P0002") skipped.push({ id: job.id, reason: "not_retryable" });
+        else if (code === "42501") throw new ForbiddenError();
+        else throw err;
+      }
+    }
+    if (rows.length > 1) {
+      await tx`
+        update app.jobs j set run_at = now() + make_interval(secs => (x.n - 1) * ${SF_REQUEUE_SPACING_SECONDS})
+        from unnest(${rows.map((r) => r.id)}::uuid[]) with ordinality as x(id, n)
+        where j.id = x.id
+      `;
+    }
+    await Promise.all(rows.map((row) => auditJobRetry(tx, actor, row)));
+    if (rows.length || skipped.length) {
+      await writeAudit(tx, {
+        actorUserId: actor.id,
+        action: "sf_lead_job.retry_bulk",
+        entityType: "job",
+        entityId: null,
+        after: { bookingId: bookingId ?? null, requeuedJobIds: rows.map((r) => r.id), skipped, more },
+      });
+    }
+    return { requeued: rows.map((r) => ({ id: r.id, bookingId: r.booking_id })), skipped, more };
   });
 }

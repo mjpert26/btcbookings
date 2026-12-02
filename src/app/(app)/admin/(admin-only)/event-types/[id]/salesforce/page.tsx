@@ -16,6 +16,7 @@ import { loadBundle } from "../../../../../event-types/_data";
 import { toggleOverrideAction } from "../../../../../event-types/_actions";
 import { GroupToggle } from "../../../../../event-types/[id]/variants/GroupToggle";
 import { saveSfSettingsAction } from "../../../../_actions/salesforce";
+import { N8nLeadNotice } from "../../../salesforce/N8nLeadNotice";
 import { SfSettingsForm, type SfFormValues } from "./SfSettingsForm";
 
 export const metadata: Metadata = { title: "Salesforce settings" };
@@ -90,6 +91,8 @@ export default async function SalesforceSettingsPage({ params }: { params: Promi
           </Link>
         }
       />
+
+      <N8nLeadNotice className="mb-6" />
 
       {parent ? (
         <Card className="mb-6" aria-labelledby="inherit-h">

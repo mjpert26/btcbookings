@@ -14,6 +14,8 @@ import {
   type JobRow,
 } from "@/server/jobs/types";
 import { resolvePageSettings } from "@/server/teams/page-settings";
+import { n8nLeadUrl } from "@/server/salesforce/readiness";
+import { sfLeadMaxAttempts, sfLeadRetryDelaySeconds } from "@/server/salesforce/retry";
 import {
   buildLeadPayload,
   getEffectiveSfSettings,
@@ -101,9 +103,13 @@ type BookingRow = {
   team_page_settings: unknown;
 };
 
-class RetryableLeadError extends Error {
-  constructor(message: string) {
-    super(message);
+/**
+ * A failure that is retried on the lead retry schedule (src/server/salesforce/retry.ts),
+ * which spans more than a day, instead of the generic job backoff.
+ */
+class RetryableLeadError extends RetryAfterError {
+  constructor(message: string, job: Pick<JobRow, "attempts" | "max_attempts">) {
+    super(message, sfLeadRetryDelaySeconds(job.attempts, job.max_attempts));
     this.name = "RetryableLeadError";
   }
 }
@@ -413,12 +419,11 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
     }
 
     // The n8n URL is environment-only; the signing secret can also be set in Admin > Settings.
-    const e = env();
-    const url = `${e.N8N_BASE_URL.replace(/\/+$/, "")}${e.N8N_LEAD_WEBHOOK_PATH}`;
+    const url = n8nLeadUrl(env());
     ctx.log({ request: redactedSummary(url, payload) });
 
     const signingSecret = (await integrationSettings()).N8N_SIGNING_SECRET;
-    if (!signingSecret) return fail(new RetryableLeadError("N8N_SIGNING_SECRET is not configured"));
+    if (!signingSecret) return fail(new RetryableLeadError("N8N_SIGNING_SECRET is not configured", job));
 
     const rawBody = JSON.stringify(payload);
     const headers: Record<string, string> = {
@@ -436,11 +441,23 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
       text = await res.text();
     } catch (err) {
       const reason = (err as Error).name === "AbortError" ? "timed out" : (err as Error).message;
-      return fail(new RetryableLeadError(`n8n request failed: ${reason}`));
+      return fail(new RetryableLeadError(`n8n request failed: ${reason}`, job));
     } finally {
       clearTimeout(timer);
     }
     ctx.log({ responseCode: res.status });
+
+    // 401: n8n could not verify the signature (the secrets differ, or the clocks are skewed).
+    // Its contract body says retryable:false, but this is configuration that gets fixed, so
+    // the job keeps retrying on the lead schedule instead of failing on the first attempt.
+    if (res.status === 401) {
+      return fail(
+        new RetryableLeadError(
+          "n8n rejected the request signature (HTTP 401). Check that N8N_SIGNING_SECRET matches BTC_SCHEDULER_N8N_SIGNING_SECRET in n8n.",
+          job,
+        ),
+      );
+    }
 
     let body: LeadWebhookResponse | null = null;
     try {
@@ -460,8 +477,8 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
         await setLeadStatus(sql, bookingId, "failed");
         throw new PermanentJobError(`n8n rejected the request (HTTP ${res.status})`);
       }
-      // 5xx, 429, 401 (secret or clock mismatch), 404 (workflow inactive): retry until fixed.
-      return fail(new RetryableLeadError(`n8n returned HTTP ${res.status} without a valid response body`));
+      // 5xx, 429 without Retry-After, 404 (workflow inactive): retry until fixed.
+      return fail(new RetryableLeadError(`n8n returned HTTP ${res.status} without a valid response body`, job));
     }
 
     const result: Record<string, unknown> = {
@@ -511,7 +528,7 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
           await setLeadStatus(sql, bookingId, "failed");
           throw new PermanentJobError(message, result);
         }
-        return fail(new RetryableLeadError(message));
+        return fail(new RetryableLeadError(message, job));
       }
     }
   };
@@ -534,7 +551,7 @@ export async function enqueueSfLeadIfEnabled(tx: Db, bookingId: string, eventTyp
     kind: SF_LEAD_JOB_KIND,
     payload: { bookingId },
     idempotencyKey: bookingId,
-    maxAttempts: env().SF_LEAD_MAX_ATTEMPTS,
+    maxAttempts: sfLeadMaxAttempts(),
     bookingId,
   });
   if (jobId) await tx`update app.bookings set sf_lead_status = 'pending' where id = ${bookingId} and sf_lead_id is null`;
@@ -587,7 +604,7 @@ export async function enqueueSfLeadOnReschedule(
     kind: SF_LEAD_JOB_KIND,
     payload: isReschedule ? { bookingId: newBookingId, isReschedule: true } : { bookingId: newBookingId },
     idempotencyKey: newBookingId,
-    maxAttempts: env().SF_LEAD_MAX_ATTEMPTS,
+    maxAttempts: sfLeadMaxAttempts(),
     bookingId: newBookingId,
   });
   if (jobId) await tx`update app.bookings set sf_lead_status = 'pending' where id = ${newBookingId}`;

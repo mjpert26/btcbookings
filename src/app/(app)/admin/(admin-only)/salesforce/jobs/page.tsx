@@ -3,7 +3,7 @@ import Link from "next/link";
 import { z } from "zod";
 import { requireAdmin } from "@/server/auth/session";
 import { withUser } from "@/server/db/client";
-import { listSfLeadJobs, type SfLeadJobView } from "@/server/salesforce/admin";
+import { listSfLeadJobs, SF_REQUEUE_SPACING_SECONDS, type SfLeadJobView } from "@/server/salesforce/admin";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card } from "@/components/ui/Card";
 import { Badge, StatusBadge } from "@/components/ui/Badge";
@@ -12,8 +12,10 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Select } from "@/components/ui/Field";
 import { Button, ButtonLink } from "@/components/ui/Button";
 import { ActionButton } from "@/components/app/ActionButton";
+import { ConfirmAction } from "@/components/app/ConfirmAction";
 import { formatDateTime } from "@/lib/format";
-import { retrySfJobAction } from "../../../_actions/salesforce";
+import { requeueSfJobsAction, retrySfJobAction } from "../../../_actions/salesforce";
+import { N8nLeadNotice } from "../N8nLeadNotice";
 
 export const metadata: Metadata = { title: "Salesforce lead jobs" };
 
@@ -22,6 +24,7 @@ const STATUSES = ["pending", "running", "succeeded", "failed", "dead"] as const;
 const filters = z.object({
   status: z.enum([...STATUSES, "problem"]).optional().catch(undefined),
   eventType: z.string().uuid().optional().catch(undefined),
+  booking: z.string().uuid().optional().catch(undefined),
 });
 
 const PAGE_LIMIT = 200;
@@ -33,8 +36,15 @@ export default async function SfJobsPage({ searchParams }: { searchParams: Promi
   const jobs = await listSfLeadJobs(user, {
     status: f.status === "problem" ? ["failed", "dead"] : f.status ? [f.status] : undefined,
     eventTypeId: f.eventType,
+    bookingId: f.booking,
     limit: PAGE_LIMIT,
   });
+
+  // Failed or dead jobs the retry button would re-queue: all of them, or the filtered booking's.
+  const [problems] = await withUser(user.id, (tx) => tx<{ n: number }[]>`
+    select count(*)::int as n from app.sf_lead_jobs
+    where status in ('failed', 'dead') ${f.booking ? tx`and booking_id = ${f.booking}` : tx``}
+  `);
 
   // Display names for the listed jobs (the outbox view carries ids only).
   const bookingIds = [...new Set(jobs.map((j) => j.bookingId).filter((v): v is string => Boolean(v)))];
@@ -54,9 +64,29 @@ export default async function SfJobsPage({ searchParams }: { searchParams: Promi
 
   return (
     <>
-      <PageHeader title="Salesforce lead jobs" description="Every booking sent to Salesforce queues one job, and so does each reschedule unless the lead handling is Always create. Jobs retry with backoff; dead jobs need a manual retry." />
+      <PageHeader
+        title="Salesforce lead jobs"
+        description="Every booking sent to Salesforce queues one job, and so does each reschedule unless the lead handling is Always create. Jobs retry with backoff for more than a day; dead jobs need a manual retry."
+        actions={
+          problems.n > 0 ? (
+            <ConfirmAction
+              action={requeueSfJobsAction}
+              hidden={f.booking ? { bookingId: f.booking } : undefined}
+              trigger={f.booking ? "Retry this booking's failed jobs" : `Retry all ${problems.n} failed jobs`}
+              triggerVariant="primary"
+              triggerSize="sm"
+              title={f.booking ? "Retry this booking's failed jobs?" : `Retry ${problems.n} failed or dead jobs?`}
+              description={`Each job gets a full set of attempts. The jobs run again one every ${SF_REQUEUE_SPACING_SECONDS} seconds, oldest first, so other outbox work is not held up. Jobs of bookings that were rescheduled are skipped; the new booking's job handles the lead. Fix the cause first (for example the n8n signing secret), or the jobs fail again.`}
+              confirmLabel="Retry now"
+              variant="primary"
+            />
+          ) : null
+        }
+      />
+      <N8nLeadNotice className="mb-4" />
       <form method="get" className="mb-4 flex flex-col gap-3 rounded-brand border border-border bg-surface p-4 sm:flex-row sm:items-end" aria-label="Filter jobs">
         {f.eventType ? <input type="hidden" name="eventType" value={f.eventType} /> : null}
+        {f.booking ? <input type="hidden" name="booking" value={f.booking} /> : null}
         <Select
           label="Status"
           name="status"
@@ -73,7 +103,7 @@ export default async function SfJobsPage({ searchParams }: { searchParams: Promi
           wrapperClassName="sm:w-64"
         />
         <Button type="submit">Apply</Button>
-        {f.status || f.eventType ? (
+        {f.status || f.eventType || f.booking ? (
           <ButtonLink href="/admin/salesforce/jobs" variant="secondary">
             Clear filters
           </ButtonLink>
@@ -124,6 +154,11 @@ function JobRow({ job: j, zone, invitee, eventType }: { job: SfLeadJobView; zone
           "—"
         )}
         {eventType ? <div className="text-xs text-muted">{eventType}</div> : null}
+        {j.bookingId ? (
+          <Link href={`/admin/salesforce/jobs?booking=${j.bookingId}`} className="text-xs text-muted hover:text-primary hover:underline">
+            Jobs of this booking
+          </Link>
+        ) : null}
       </TD>
       <TD>
         <StatusBadge status={j.status} />

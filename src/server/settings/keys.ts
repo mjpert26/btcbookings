@@ -6,7 +6,8 @@ import { integrationValueRules } from "@/server/env";
  * The integration keys that Admin > Settings manages, how they are grouped on the page, and
  * how a submitted value is validated. The list must match the check constraints of
  * app.integration_settings (migrations 20261112120000_integration_settings.sql,
- * 20261113120000_twilio_settings.sql and 20261116120000_home_routing.sql).
+ * 20261113120000_twilio_settings.sql, 20261116120000_home_routing.sql and
+ * 20261202150000_slack_booking_notices.sql).
  *
  * URLs the app sends signed requests to (N8N_BASE_URL, N8N_LEAD_WEBHOOK_PATH,
  * N8N_LOOKUP_WEBHOOK_PATH) and bootstrap
@@ -35,6 +36,8 @@ export const PLAIN_KEYS = [
   "TWILIO_ACCOUNT_SID",
   "TWILIO_FROM_NUMBER",
   "SLACK_ADMIN_NOTIFY_CHANNEL",
+  "SLACK_BOOKINGS_CHANNEL",
+  "SLACK_HOST_DMS",
   "TURNSTILE_SITE_KEY",
 ] as const;
 
@@ -80,6 +83,8 @@ export type KeyInfo = {
   /** Shown when the value fails the key's own rule (see integrationValueRules in env.ts). */
   invalid?: string;
   placeholder?: string;
+  /** Fixed choices. The panel shows a select instead of a text field. */
+  options?: readonly { value: string; label: string }[];
 };
 
 export const KEY_INFO: Record<ManagedKey, KeyInfo> = {
@@ -124,6 +129,21 @@ export const KEY_INFO: Record<ManagedKey, KeyInfo> = {
     hint: "Channel id for sync notices when a linked channel has no notice channel of its own.",
     placeholder: "C0123456789",
   },
+  SLACK_BOOKINGS_CHANNEL: {
+    label: "Bookings channel",
+    hint: "Channel id for a post on every booking made, rescheduled, cancelled or reassigned in the app. For a private channel, invite the bot first. Unset: no posts.",
+    invalid: "Use the channel id, for example C0123456789, not the channel name. It is shown at the bottom of the channel details in Slack.",
+    placeholder: "C0123456789",
+  },
+  SLACK_HOST_DMS: {
+    label: "Host direct messages",
+    hint: "On: hosts get a Slack message when a booking is made, rescheduled, cancelled or reassigned to them, and 5 minutes before it starts. Slack accounts are found by email. Off or unset: no messages.",
+    invalid: "Choose On or Off.",
+    options: [
+      { value: "on", label: "On" },
+      { value: "off", label: "Off" },
+    ],
+  },
   TURNSTILE_SITE_KEY: { label: "Site key", hint: "Public key the booking forms use to show the Turnstile check. Set it together with the secret key." },
   TURNSTILE_SECRET_KEY: { label: "Secret key", hint: "Verifies Turnstile tokens on the server. Set it together with the site key." },
   N8N_SIGNING_SECRET: {
@@ -163,7 +183,12 @@ export const SETTING_GROUPS: readonly SettingGroup[] = [
     description: "Used for text reminders only while no Twilio Account SID is set. SendBlue holds back links until the person has replied.",
     keys: ["SENDBLUE_API_KEY", "SENDBLUE_API_SECRET", "SENDBLUE_FROM_NUMBER", "SENDBLUE_WEBHOOK_SECRET"],
   },
-  { id: "slack", title: "Slack", description: "Channel and user group sync, admin notices and agent reminder messages.", keys: ["SLACK_BOT_TOKEN", "SLACK_ADMIN_NOTIFY_CHANNEL"] },
+  {
+    id: "slack",
+    title: "Slack",
+    description: "Channel and user group sync, admin notices, booking notifications and agent reminder messages.",
+    keys: ["SLACK_BOT_TOKEN", "SLACK_ADMIN_NOTIFY_CHANNEL", "SLACK_BOOKINGS_CHANNEL", "SLACK_HOST_DMS"],
+  },
   {
     id: "turnstile",
     title: "Bot protection (Turnstile)",

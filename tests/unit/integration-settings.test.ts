@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { decryptSecret, encryptSecret } from "@/server/crypto/aes";
@@ -20,16 +20,26 @@ import {
   TURNSTILE_TEST_KEY_MESSAGE,
 } from "@/server/settings/keys";
 
-/** The latest migration that defines the key check constraints of app.integration_settings. */
-const MIGRATION = readFileSync(join(__dirname, "../../supabase/migrations/20261116120000_home_routing.sql"), "utf8");
+const MIGRATIONS_DIR = join(__dirname, "../../supabase/migrations");
 
-/** The quoted key names inside the first `check (... in (...))` list that follows `marker`. */
+/** The latest migration (by file name, the order they are applied in) that contains `marker`. */
+function latestMigrationWith(marker: string): string {
+  const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith(".sql")).sort().reverse();
+  for (const f of files) {
+    const text = readFileSync(join(MIGRATIONS_DIR, f), "utf8");
+    if (text.includes(marker)) return text;
+  }
+  throw new Error(`No migration contains ${marker}`);
+}
+
+/** The quoted key names inside the first `check (... in (...))` list that follows `marker` in the latest migration that has it. */
 function quotedListAfter(marker: string): string[] {
-  const start = MIGRATION.indexOf(marker);
+  const migration = latestMigrationWith(marker);
+  const start = migration.indexOf(marker);
   expect(start).toBeGreaterThan(-1);
-  const open = MIGRATION.indexOf("in (", start);
-  const close = MIGRATION.indexOf(")", open);
-  return [...MIGRATION.slice(open, close).matchAll(/'([A-Z0-9_]+)'/g)].map((m) => m[1]);
+  const open = migration.indexOf("in (", start);
+  const close = migration.indexOf(")", open);
+  return [...migration.slice(open, close).matchAll(/'([A-Z0-9_]+)'/g)].map((m) => m[1]);
 }
 
 describe("integration settings catalog", () => {
@@ -50,7 +60,16 @@ describe("integration settings catalog", () => {
       ].sort(),
     );
     expect([...PLAIN_KEYS].sort()).toEqual(
-      ["EMAIL_FROM", "SENDBLUE_FROM_NUMBER", "TWILIO_ACCOUNT_SID", "TWILIO_FROM_NUMBER", "SLACK_ADMIN_NOTIFY_CHANNEL", "TURNSTILE_SITE_KEY"].sort(),
+      [
+        "EMAIL_FROM",
+        "SENDBLUE_FROM_NUMBER",
+        "TWILIO_ACCOUNT_SID",
+        "TWILIO_FROM_NUMBER",
+        "SLACK_ADMIN_NOTIFY_CHANNEL",
+        "SLACK_BOOKINGS_CHANNEL",
+        "SLACK_HOST_DMS",
+        "TURNSTILE_SITE_KEY",
+      ].sort(),
     );
     for (const k of SECRET_KEYS) expect(isSecretKey(k)).toBe(true);
     for (const k of PLAIN_KEYS) expect(isSecretKey(k)).toBe(false);
@@ -117,6 +136,19 @@ describe("parseSettingValue", () => {
   it("requires at least 32 characters for the n8n lookup token", () => {
     expect(parseSettingValue("N8N_LOOKUP_TOKEN", ` ${"t".repeat(32)} `)).toEqual({ ok: true, value: "t".repeat(32) });
     expect(parseSettingValue("N8N_LOOKUP_TOKEN", "t".repeat(31))).toEqual({ ok: false, error: "Use at least 32 characters." });
+  });
+
+  it("accepts a Slack channel id for booking posts and on/off for host messages", () => {
+    expect(parseSettingValue("SLACK_BOOKINGS_CHANNEL", " C09220MLLK0 ")).toEqual({ ok: true, value: "C09220MLLK0" });
+    expect(parseSettingValue("SLACK_BOOKINGS_CHANNEL", "G0123456789")).toMatchObject({ ok: true });
+    expect(parseSettingValue("SLACK_BOOKINGS_CHANNEL", "#calendly-meetings")).toMatchObject({ ok: false, error: expect.stringContaining("channel id") });
+    expect(parseSettingValue("SLACK_BOOKINGS_CHANNEL", "U0123456789")).toMatchObject({ ok: false });
+    expect(parseSettingValue("SLACK_HOST_DMS", "on")).toEqual({ ok: true, value: "on" });
+    expect(parseSettingValue("SLACK_HOST_DMS", "off")).toEqual({ ok: true, value: "off" });
+    expect(parseSettingValue("SLACK_HOST_DMS", "yes")).toEqual({ ok: false, error: "Choose On or Off." });
+    expect(KEY_INFO.SLACK_HOST_DMS.options?.map((o) => o.value)).toEqual(["on", "off"]);
+    expect(isSecretKey("SLACK_BOOKINGS_CHANNEL")).toBe(false);
+    expect(isSecretKey("SLACK_HOST_DMS")).toBe(false);
   });
 
   it("checks the shape of the Twilio settings", () => {

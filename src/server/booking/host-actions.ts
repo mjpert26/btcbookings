@@ -4,6 +4,7 @@ import { enqueue } from "@/server/jobs/queue";
 import { writeBookingAudit } from "@/server/booking/audit";
 import type { JobPayloads } from "@/server/jobs/kinds";
 import { cancelPendingReminders } from "@/server/booking/side-effects";
+import { enqueueBookingSlackNotices } from "@/server/slack/booking-notices";
 
 export type HostCancelResult =
   | { ok: true; alreadyCancelled: boolean }
@@ -83,6 +84,7 @@ export async function cancelBookingAsHost(actorUserId: string, bookingId: string
       idempotencyKey: `booking_cancelled:${bookingId}:invitee`,
       bookingId,
     });
+    await enqueueBookingSlackNotices(tx, { bookingId, event: "cancelled" });
   });
 
   return { ok: true, alreadyCancelled: step1.kind === "already" };

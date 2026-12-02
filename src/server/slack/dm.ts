@@ -11,7 +11,8 @@ export function slackEscape(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-function link(url: string, text: string): string {
+/** A Slack link with escaped text, or the escaped bare URL when the URL would break the link syntax. */
+export function slackLink(url: string, text: string): string {
   // A URL containing "|" or ">" would break the link syntax; fall back to the bare URL.
   return /[|<>\s]/.test(url) ? slackEscape(url) : `<${url}|${slackEscape(text)}>`;
 }
@@ -24,9 +25,9 @@ export function agentReminderSlackText(d: AgentReminderData): string {
     `*When:* ${when.date}, ${when.range} (${when.zoneName})`,
     `*Merchant:* ${slackEscape(d.inviteeName)} (${slackEscape(d.inviteeEmail)})`,
     ...(d.inviteePhone ? [`*Phone:* ${slackEscape(d.inviteePhone)}`] : []),
-    `*Meeting:* ${d.meeting.url ? link(d.meeting.url, d.meeting.text) : slackEscape(d.meeting.text)}`,
+    `*Meeting:* ${d.meeting.url ? slackLink(d.meeting.url, d.meeting.text) : slackEscape(d.meeting.text)}`,
     ...d.answers.map((a) => `*${slackEscape(a.label)}:* ${slackEscape(a.value)}`),
-    link(d.bookingUrl, "Open booking"),
+    slackLink(d.bookingUrl, "Open booking"),
   ];
   return lines.join("\n").slice(0, 3900);
 }

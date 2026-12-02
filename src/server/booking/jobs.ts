@@ -23,6 +23,7 @@ import {
   loadReminderSettings,
 } from "@/server/booking/side-effects";
 import { enqueue } from "@/server/jobs/queue";
+import { enqueueBookingSlackNotices } from "@/server/slack/booking-notices";
 import { bookingById, bookingHosts } from "@/server/booking/view";
 import { hostNames, writeBookingAudit } from "@/server/booking/audit";
 
@@ -187,6 +188,7 @@ export async function reassignBooking(
         now,
         keySuffix: reassignId,
       });
+      await enqueueBookingSlackNotices(tx, { bookingId: booking.id, event: "reassigned", hostUserIds: [to.userId], startMs, now, keySuffix: reassignId });
       const afterHosts = await hostNames(tx, [to.userId, ...hosts.filter((h) => h.user_id !== from.user_id).map((h) => h.user_id)]);
       await writeBookingAudit(tx, {
         action: "booking.reassign",

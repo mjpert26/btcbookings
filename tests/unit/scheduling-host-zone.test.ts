@@ -128,3 +128,59 @@ describe("all-day Outlook events block the host's local calendar day", () => {
     expect(resolveAllDay(utc, "Not/AZone")).toEqual(utc);
   });
 });
+
+describe("team event types without a schedule use the hosts' own schedules", () => {
+  function team(
+    mode: "round_robin" | "collective",
+    hosts: ReturnType<typeof host>[],
+    patch: Partial<ReturnType<typeof settings>> = {},
+    now = NOW,
+  ) {
+    return generateSlots({ mode, settings: settings({ schedule: null, ...patch }), hosts, now });
+  }
+
+  it("steps the grid from the host's working hours, not from UTC midnight", () => {
+    const ny = host("ny", { timezone: NY, schedule: weekdays(NY) });
+    const slots = team("round_robin", [ny], { durationMin: 45, slotIntervalMin: 45 });
+    // 09:30-18:30 in 45-minute steps; the UTC grid used to start at 10:00.
+    expect(onDate(slots, "2026-12-08", NY)).toEqual(times("09:30", "17:45", 45));
+  });
+
+  it("keeps slots that cross UTC midnight", () => {
+    const la = host("la", { timezone: LA, schedule: workday(LA, "09:00", "17:00") });
+    const slots = team("round_robin", [la], { durationMin: 60, slotIntervalMin: 30 });
+    // 15:30-16:30 PST crosses 00:00 UTC and used to be dropped.
+    expect(onDate(slots, "2026-12-08", LA)).toEqual(times("09:00", "16:00", 30));
+  });
+
+  it("ends the booking window at the end of the host's local day", () => {
+    const la = host("la", { timezone: LA, schedule: workday(LA, "09:00", "17:00") });
+    const slots = team("round_robin", [la], { bookingWindowDays: 1 }, t("2026-12-02T10:00", LA));
+    // The last day used to end at 16:00 PST (midnight UTC).
+    expect(onDate(slots, "2026-12-03", LA)).toEqual(times("09:00", "16:30", 30));
+    expect(onDate(slots, "2026-12-04", LA)).toEqual([]);
+  });
+
+  it("evaluates each host's booking window in that host's zone", () => {
+    const allDay = [{ start: "00:00", end: "24:00" }];
+    const ny = host("ny", {
+      timezone: NY,
+      schedule: schedule(NY, { mon: allDay, tue: allDay, wed: allDay, thu: allDay, fri: allDay }),
+    });
+    const la = host("la", { timezone: LA, schedule: workday(LA, "09:00", "17:00") });
+    const slots = team("round_robin", [ny, la], { bookingWindowDays: 1 }, t("2026-12-02T10:00", NY));
+    const at = (iso: string) => slots.find((s) => s.start === t(iso, NY));
+    expect(at("2026-12-03T19:00")?.freeHostIds).toEqual(["ny", "la"]);
+    expect(at("2026-12-03T23:30")?.freeHostIds).toEqual(["ny"]);
+    // After the New York host's last day, and outside the Los Angeles host's hours.
+    expect(at("2026-12-04T00:00")).toBeUndefined();
+  });
+
+  it("collective events offer only the overlap of the required hosts' schedules", () => {
+    const ny = host("ny", { timezone: NY, schedule: weekdays(NY) });
+    const la = host("la", { timezone: LA, schedule: workday(LA, "09:00", "17:00") });
+    const slots = team("collective", [ny, la]);
+    // 12:00 ET (09:00 PT) to 18:30 ET.
+    expect(onDate(slots, "2026-12-08", NY)).toEqual(times("12:00", "18:00", 30));
+  });
+});

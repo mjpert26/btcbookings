@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DateTime } from "luxon";
 import { connectTestDb, truncateAll } from "../helpers/db";
-import { makeEvent, makeHost } from "../helpers/booking-flow-fixtures";
+import { makeEvent, makeHost, makeTeam } from "../helpers/booking-flow-fixtures";
 import type { Sql } from "@/server/db/client";
 import { getAvailableSlots } from "@/server/booking/slots";
 import type { PublicSlot } from "@/server/booking/types";
 
 const LA = "America/Los_Angeles";
+const NY = "America/New_York";
 /** Wednesday 2026-12-02, 12:00 in Los Angeles. */
 const NOW = Date.parse("2026-12-02T20:00:00Z");
 
@@ -49,5 +50,28 @@ describe("all-day Outlook events in the busy cache", () => {
     expect(fullDay).toHaveLength(16);
     expect(on(slots, "2026-12-07", LA)).toEqual(fullDay);
     expect(fullDay.slice(-2)).toEqual(["16:00", "16:30"]);
+  });
+});
+
+describe("team event types without a schedule", () => {
+  it("use each host's working hours for the slot grid", async () => {
+    const ny = await makeHost(sql, { timezone: NY, weekly: weekdays("09:30", "18:30") });
+    const team = await makeTeam(sql, [ny.id]);
+    const ev = await makeEvent(sql, { teamId: team.id }, { durations: [45] });
+    const slots = await getAvailableSlots({ kind: "team", slug: team.slug }, ev.slug, "en", { ...range, duration: 45 });
+    expect(on(slots, "2026-12-08", NY)).toEqual([
+      "09:30", "10:15", "11:00", "11:45", "12:30", "13:15", "14:00", "14:45", "15:30", "16:15", "17:00", "17:45",
+    ]);
+  });
+
+  it("keep slots that cross midnight UTC", async () => {
+    const la = await makeHost(sql, { timezone: LA, weekly: weekdays("09:00", "17:00") });
+    const team = await makeTeam(sql, [la.id]);
+    const ev = await makeEvent(sql, { teamId: team.id }, { durations: [60] });
+    await sql`update app.event_types set slot_interval_min = 30 where id = ${ev.id}`;
+    const slots = await getAvailableSlots({ kind: "team", slug: team.slug }, ev.slug, "en", { ...range, duration: 60 });
+    // 15:30-16:30 PST is 23:30-00:30 UTC.
+    expect(on(slots, "2026-12-08", LA)).toContain("15:30");
+    expect(on(slots, "2026-12-08", LA)).toHaveLength(15);
   });
 });

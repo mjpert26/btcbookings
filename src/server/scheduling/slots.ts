@@ -21,6 +21,9 @@
  * - Host schedule: when host.schedule is non-null, the host is available only where BOTH
  *   the event type schedule and the host's own schedule are open (intersection). The slot
  *   itself must fit inside the host's schedule; buffers may extend outside working hours.
+ * - No event type schedule (settings.schedule null, team event types without one): the
+ *   candidate start times come from each considered host's own schedule, and each host's
+ *   booking window is evaluated in that schedule's zone.
  * - Slots starting before now + minNotice, or after the end of the local day (schedule
  *   zone) that is bookingWindowDays after now, are dropped.
  * - Daily caps (host.dailyCap) and the event cap (settings.maxPerDay) are counted per host
@@ -211,10 +214,12 @@ type PreparedHost = {
   host: HostAvailabilityInput;
   blocking: Range[];
   ownSchedule: Range[] | null;
+  /** Latest slot start inside this host's booking window. */
+  latestStart: number;
   dayKeys: Map<number, string>;
 };
 
-function prepareHost(host: HostAvailabilityInput, from: number, to: number): PreparedHost {
+function prepareHost(host: HostAvailabilityInput, from: number, to: number, latestStart: number): PreparedHost {
   const unavailable = new Set(host.unavailableShowAs);
   const busy = host.busy
     .filter((b) => unavailable.has(b.showAs))
@@ -223,6 +228,7 @@ function prepareHost(host: HostAvailabilityInput, from: number, to: number): Pre
     host,
     blocking: mergeRanges([...busy, ...(host.timeOff ?? []), ...host.booked]),
     ownSchedule: host.schedule ? mergeRanges(expandSchedule(host.schedule, from, to)) : null,
+    latestStart,
     dayKeys: new Map(),
   };
 }
@@ -245,6 +251,7 @@ function isHostFree(
 ): boolean {
   const { host } = p;
   if (!host.eligible) return false;
+  if (slot.start > p.latestStart) return false;
   if (p.ownSchedule && !containedIn(p.ownSchedule, slot.start, slot.end)) return false;
   if (intersectsAny(p.blocking, blocked.start, blocked.end)) return false;
   if (host.dailyCap !== null || maxPerDay !== null) {
@@ -259,18 +266,9 @@ function isHostFree(
 
 export function generateSlots(input: GenerateSlotsInput): Slot[] {
   const { settings, now, mode } = input;
-  const zone = settings.schedule.timezone;
   const durationMs = settings.durationMin * MINUTE;
   const stepMs = settings.slotIntervalMin * MINUTE;
   if (durationMs <= 0 || stepMs <= 0) throw new Error("duration and slot interval must be positive");
-
-  const earliest = Math.max(now + settings.minNoticeMin * MINUTE, input.from ?? -Infinity);
-  const windowEnd = DateTime.fromMillis(now, { zone })
-    .plus({ days: settings.bookingWindowDays })
-    .endOf("day")
-    .toMillis();
-  const latestStart = Math.min(windowEnd, (input.to ?? Infinity) - 1);
-  if (latestStart < earliest) return [];
 
   // Hosts whose availability determines the slot, per mode.
   let considered: HostAvailabilityInput[];
@@ -280,14 +278,36 @@ export function generateSlots(input: GenerateSlotsInput): Slot[] {
   if (considered.length === 0) return [];
   if (mode === "collective" && considered.some((h) => !h.eligible)) return [];
 
+  // The booking window ends at the end of a local day: in the event type schedule's zone,
+  // or, without one, in each host's own schedule zone.
+  const earliest = Math.max(now + settings.minNoticeMin * MINUTE, input.from ?? -Infinity);
+  const rangeEnd = (input.to ?? Infinity) - 1;
+  const latestIn = (zone: string) =>
+    Math.min(
+      DateTime.fromMillis(now, { zone }).plus({ days: settings.bookingWindowDays }).endOf("day").toMillis(),
+      rangeEnd,
+    );
+  const eventSchedule = settings.schedule;
+  const hostLatest = considered.map((h) =>
+    latestIn(eventSchedule?.timezone ?? h.schedule?.timezone ?? h.timezone),
+  );
+  const latestStart = Math.max(...hostLatest);
+  if (latestStart < earliest) return [];
+
   const rangeFrom = earliest;
   const rangeTo = latestStart + durationMs;
-  const prepared = considered.map((h) => prepareHost(h, rangeFrom, rangeTo));
+  const prepared = considered.map((h, i) => prepareHost(h, rangeFrom, rangeTo, hostLatest[i]));
   const bufferBefore = settings.bufferBeforeMin * MINUTE;
   const bufferAfter = settings.bufferAfterMin * MINUTE;
 
+  // Candidate starts step from each interval of the event type schedule or, without one,
+  // of each considered host's own schedule.
+  const grid = eventSchedule
+    ? expandSchedule(eventSchedule, rangeFrom, rangeTo)
+    : considered.flatMap((h) => (h.schedule ? expandSchedule(h.schedule, rangeFrom, rangeTo) : []));
+
   const byStart = new Map<number, Slot>();
-  for (const interval of expandSchedule(settings.schedule, rangeFrom, rangeTo)) {
+  for (const interval of grid) {
     for (let start = interval.start; start + durationMs <= interval.end; start += stepMs) {
       if (start < earliest) continue;
       if (start > latestStart) break;

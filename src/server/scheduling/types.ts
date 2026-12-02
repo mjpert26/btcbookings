@@ -70,8 +70,12 @@ export type SlotSettings = {
   minNoticeMin: number;
   bookingWindowDays: number;
   maxPerDay: number | null; // event-type level cap, counted per host per local day
-  /** Event type schedule (the default when hosts have none). */
-  schedule: Schedule;
+  /**
+   * Event type schedule (the default when hosts have none). Null when the event type has no
+   * schedule of its own (team event types): candidate start times then come from each
+   * considered host's own schedule, and the booking window is evaluated in that zone.
+   */
+  schedule: Schedule | null;
 };
 
 export type SchedulingMode = "individual" | "round_robin" | "collective";

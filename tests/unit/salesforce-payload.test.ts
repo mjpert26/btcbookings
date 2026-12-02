@@ -11,6 +11,7 @@ import {
   type LeadBuildInput,
   type NoteQuestion,
 } from "@/server/salesforce/settings";
+import { redactedSummary } from "@/server/salesforce/jobs";
 
 const ISO = "001Hp00002abcdeIAA";
 const USER = "005Hp00000AbCdEIAA";
@@ -42,6 +43,8 @@ function input(over: Partial<LeadBuildInput> = {}, settings: Partial<LeadBuildIn
       create_note: false,
       set_meeting_booked_fields: false,
       lead_mode: "create",
+      log_skipped_converted: false,
+      partner_duplicate_check: false,
       ...settings,
     },
   };
@@ -165,7 +168,13 @@ describe("buildLeadPayload", () => {
       input({}, { campaign_id: "701Hp000001AbCdIAK", create_task: true, create_note: true, set_meeting_booked_fields: true }),
     );
     expect(p.campaignId).toBe("701Hp000001AbCdIAK");
-    expect(p.options).toEqual({ createTask: true, createNote: true, setMeetingBookedFields: true });
+    expect(p.options).toEqual({
+      createTask: true,
+      createNote: true,
+      setMeetingBookedFields: true,
+      logSkippedConverted: false,
+      partnerDuplicateCheck: false,
+    });
     expect(buildLeadPayload(input())).not.toHaveProperty("campaignId");
     expect(() => buildLeadPayload(input({}, { campaign_id: "001Hp000001AbCd" }))).toThrow(/701/);
   });
@@ -287,5 +296,42 @@ describe("buildLeadPayload: lead modes and Meeting Booked fields", () => {
     expect(() => buildLeadPayload(input({ host: null }, { ...fixed, lead_mode: "match_or_create" }))).toThrow(/assigned host/);
     expect(() => buildLeadPayload(input({ host: null }, { ...fixed, lead_mode: "update_only" }))).toThrow(/assigned host/);
     expect(buildLeadPayload(input({ host: null }, { ...fixed, lead_mode: "create" })).meeting.hostEmail).toBeNull();
+  });
+});
+
+describe("buildLeadPayload: partner extras options", () => {
+  it("sends both options as false by default", () => {
+    const p = buildLeadPayload(input({}, { lead_mode: "match_or_create" }));
+    expect(p.options.logSkippedConverted).toBe(false);
+    expect(p.options.partnerDuplicateCheck).toBe(false);
+    expect(Object.keys(p.options).sort()).toEqual(["createNote", "createTask", "logSkippedConverted", "partnerDuplicateCheck", "setMeetingBookedFields"]);
+  });
+
+  it("turns logSkippedConverted on only with the flag on and a mode other than create", () => {
+    for (const mode of ["match_or_create", "update_only"] as const) {
+      expect(buildLeadPayload(input({}, { lead_mode: mode, log_skipped_converted: true })).options.logSkippedConverted, mode).toBe(true);
+      expect(buildLeadPayload(input({ isReschedule: true }, { lead_mode: mode, log_skipped_converted: true })).options.logSkippedConverted).toBe(true);
+      expect(buildLeadPayload(input({}, { lead_mode: mode, log_skipped_converted: false })).options.logSkippedConverted).toBe(false);
+    }
+    expect(buildLeadPayload(input({}, { lead_mode: "create", log_skipped_converted: true })).options.logSkippedConverted).toBe(false);
+  });
+
+  it("turns partnerDuplicateCheck on only with the flag on and for a first booking", () => {
+    for (const mode of ["match_or_create", "update_only", "create"] as const) {
+      expect(buildLeadPayload(input({}, { lead_mode: mode, partner_duplicate_check: true })).options.partnerDuplicateCheck, mode).toBe(true);
+      expect(buildLeadPayload(input({ isReschedule: true }, { lead_mode: mode, partner_duplicate_check: true })).options.partnerDuplicateCheck).toBe(false);
+    }
+    expect(buildLeadPayload(input({}, { lead_mode: "match_or_create", partner_duplicate_check: false })).options.partnerDuplicateCheck).toBe(false);
+  });
+
+  it("logs both options in the redacted request summary", () => {
+    const p = buildLeadPayload(input({}, { lead_mode: "match_or_create", log_skipped_converted: true, partner_duplicate_check: true }));
+    expect(redactedSummary("https://n8n.example/webhook/x", p).options).toEqual({
+      createTask: false,
+      createNote: false,
+      setMeetingBookedFields: false,
+      logSkippedConverted: true,
+      partnerDuplicateCheck: true,
+    });
   });
 });

@@ -18,7 +18,7 @@ import {
   type SfSettingsInput,
 } from "@/server/salesforce/admin";
 import type { ActionState } from "@/lib/form-state";
-import { bool, fail, invalid, isUuid, json, ok, pgCode, str, zodFieldErrors } from "@/server/ui/form";
+import { bool, fail, isUuid, json, ok, pgCode, str, zodFieldErrors } from "@/server/ui/form";
 import { adminError, audited } from "@/server/ui/admin";
 import { SF_ACCOUNT_ID_RE, SF_CAMPAIGN_ID_RE, SF_FIELD_RE, SF_OWNER_ID_RE } from "@/lib/ids";
 import { ISO_FIELD, SF_BUILTIN_SOURCES, SF_LEAD_MODES, type SfLeadMode } from "@/lib/salesforce";
@@ -48,9 +48,21 @@ const settingsSchema = z
     createTask: z.boolean(),
     createNote: z.boolean(),
     setMeetingBookedFields: z.boolean(),
+    logSkippedConverted: z.boolean(),
+    partnerNotifyLeadCreated: z.boolean(),
+    partnerDuplicateCheck: z.boolean(),
+    partnerEmailTo: z.array(z.email("Enter valid email addresses, one per line.")).max(5, "Enter at most 5 recipients."),
+    partnerEmailBcc: z.array(z.email("Enter valid email addresses.")).max(3, "Enter at most 3 BCC addresses."),
+    partnerEmailReplyTo: z.union([z.literal(""), z.email("Enter a valid email address.")]),
   })
   .superRefine((v, ctx) => {
     if (v.ownerMode === "fixed" && !v.ownerFixedId) ctx.addIssue({ code: "custom", path: ["ownerFixedId"], message: "Enter the owner's User or Queue ID." });
+    if ((v.partnerNotifyLeadCreated || v.partnerDuplicateCheck) && v.partnerEmailTo.length === 0) {
+      ctx.addIssue({ code: "custom", path: ["partnerEmailTo"], message: "Add at least one partner recipient." });
+    }
+    if (v.logSkippedConverted && !v.isoAccountId) {
+      ctx.addIssue({ code: "custom", path: ["logSkippedConverted"], message: "Set the Lead source (ISO) first. The log row records it." });
+    }
     const sources = new Set<string>();
     const fields = new Set<string>();
     v.fieldMapping.forEach((m, i) => {
@@ -81,6 +93,32 @@ async function questionSources(userId: string, eventTypeId: string, parentId: st
   });
 }
 
+/** Splits a list of addresses on whitespace, commas and semicolons; lowercased, without duplicates. */
+function emailList(text: string): string[] {
+  return [
+    ...new Set(
+      text
+        .split(/[\s,;]+/)
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+/**
+ * Field errors of a failed settings parse. An invalid address in a recipient list is reported
+ * on the list field itself (partnerEmailTo, partnerEmailBcc), where the form shows it.
+ */
+function settingsFieldErrors(error: z.ZodError): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, message] of Object.entries(zodFieldErrors(error))) {
+    const list = /^(partnerEmailTo|partnerEmailBcc)\.\d+$/.exec(key);
+    const k = list ? list[1] : key;
+    if (!(k in out)) out[k] = message;
+  }
+  return out;
+}
+
 /** Parses the settings fields of SfSettingsForm. The page form and the bulk form share them. */
 function parseSettingsForm(fd: FormData) {
   return settingsSchema.safeParse({
@@ -95,6 +133,12 @@ function parseSettingsForm(fd: FormData) {
     createTask: bool(fd, "createTask"),
     createNote: bool(fd, "createNote"),
     setMeetingBookedFields: bool(fd, "setMeetingBookedFields"),
+    logSkippedConverted: bool(fd, "logSkippedConverted"),
+    partnerNotifyLeadCreated: bool(fd, "partnerNotifyLeadCreated"),
+    partnerDuplicateCheck: bool(fd, "partnerDuplicateCheck"),
+    partnerEmailTo: emailList(str(fd, "partnerEmailTo")),
+    partnerEmailBcc: emailList(str(fd, "partnerEmailBcc")),
+    partnerEmailReplyTo: str(fd, "partnerEmailReplyTo"),
   });
 }
 
@@ -111,6 +155,12 @@ function toSettingsInput(v: z.infer<typeof settingsSchema>): SfSettingsInput {
     createTask: v.createTask,
     createNote: v.createNote,
     setMeetingBookedFields: v.setMeetingBookedFields,
+    logSkippedConverted: v.logSkippedConverted,
+    partnerNotifyLeadCreated: v.partnerNotifyLeadCreated,
+    partnerDuplicateCheck: v.partnerDuplicateCheck,
+    partnerEmailTo: v.partnerEmailTo,
+    partnerEmailBcc: v.partnerEmailBcc,
+    partnerEmailReplyTo: v.partnerEmailReplyTo || null,
   };
 }
 
@@ -118,7 +168,7 @@ export async function saveSfSettingsAction(eventTypeId: string, _prev: ActionSta
   const user = await requireAdmin();
   if (!isUuid(eventTypeId)) return fail("Event type not found.");
   const parsed = parseSettingsForm(fd);
-  if (!parsed.success) return invalid(parsed.error);
+  if (!parsed.success) return fail("Please fix the highlighted fields.", settingsFieldErrors(parsed.error));
   const v = parsed.data;
 
   try {
@@ -244,7 +294,7 @@ export async function bulkSfSettingsAction(_prev: ActionState, fd: FormData): Pr
   const t = parseBulkTarget(fd);
   if (!parsed.success || "fieldErrors" in t) {
     return fail("Please fix the highlighted fields.", {
-      ...(parsed.success ? {} : zodFieldErrors(parsed.error)),
+      ...(parsed.success ? {} : settingsFieldErrors(parsed.error)),
       ...("fieldErrors" in t ? t.fieldErrors : {}),
     });
   }

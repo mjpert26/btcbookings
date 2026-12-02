@@ -34,6 +34,12 @@ function toValues(dto: SfSettingsDto | null): SfFormValues {
     createTask: dto?.createTask ?? false,
     createNote: dto?.createNote ?? false,
     setMeetingBookedFields: dto?.setMeetingBookedFields ?? false,
+    logSkippedConverted: dto?.logSkippedConverted ?? false,
+    partnerNotifyLeadCreated: dto?.partnerNotifyLeadCreated ?? false,
+    partnerDuplicateCheck: dto?.partnerDuplicateCheck ?? false,
+    partnerEmailTo: (dto?.partnerEmailTo ?? []).join("\n"),
+    partnerEmailBcc: (dto?.partnerEmailBcc ?? []).join(", "),
+    partnerEmailReplyTo: dto?.partnerEmailReplyTo ?? "",
   };
 }
 

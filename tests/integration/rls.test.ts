@@ -53,6 +53,25 @@ describe("row level security", () => {
     expect(await withUser(admin.id, (tx) => tx`select * from app.event_type_sf_settings`)).toHaveLength(1);
   });
 
+  it("keeps the partner extras columns of Salesforce settings admin-only", async () => {
+    const user = await makeUser(sql);
+    const admin = await makeUser(sql, { role: "admin" });
+    const [et] = await sql`insert into app.event_types (owner_user_id, slug, name) values (${user.id}, 'intro', 'Intro') returning id`;
+    await sql`
+      insert into app.event_type_sf_settings (event_type_id, create_sf_lead, partner_notify_lead_created, partner_email_to, partner_email_reply_to)
+      values (${et.id}, true, true, ${["partner@example.com"]}::text[], 'reply@example.com')`;
+    const cols = (tx: Parameters<Parameters<typeof withUser>[1]>[0]) => tx`
+      select log_skipped_converted, partner_notify_lead_created, partner_duplicate_check,
+             partner_email_to, partner_email_bcc, partner_email_reply_to
+      from app.event_type_sf_settings`;
+    expect(await withUser(user.id, cols)).toHaveLength(0);
+    const changed = await withUser(user.id, (tx) => tx`update app.event_type_sf_settings set partner_email_to = '{}', partner_notify_lead_created = false returning event_type_id`);
+    expect(changed).toHaveLength(0);
+    expect(await withUser(admin.id, cols)).toEqual([
+      expect.objectContaining({ partner_notify_lead_created: true, partner_email_to: ["partner@example.com"], partner_email_reply_to: "reply@example.com" }),
+    ]);
+  });
+
   it("prevents non-admins from promoting themselves", async () => {
     const u = await makeUser(sql);
     await expect(withUser(u.id, (tx) => tx`update app.users set role = 'admin' where id = ${u.id}`)).rejects.toThrow(

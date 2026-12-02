@@ -71,6 +71,12 @@ export default async function BulkSfSettingsPage() {
           createTask: false,
           createNote: false,
           setMeetingBookedFields: false,
+          logSkippedConverted: false,
+          partnerNotifyLeadCreated: false,
+          partnerDuplicateCheck: false,
+          partnerEmailTo: "",
+          partnerEmailBcc: "",
+          partnerEmailReplyTo: "",
         }}
         sources={SF_BUILTIN_SOURCES.map((s) => ({ value: s.value as string, label: s.label as string }))}
         owners={owners.map((o) => ({ value: o.id, label: `${o.name} (${o.pages})` }))}

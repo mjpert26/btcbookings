@@ -27,6 +27,9 @@ type Row = {
   iso: string | null;
   owner_mode: string | null;
   lead_mode: string | null;
+  log_skipped_converted: boolean | null;
+  partner_email: boolean | null;
+  partner_duplicate_check: boolean | null;
   has_own_settings: boolean;
 };
 
@@ -39,8 +42,9 @@ const OWNER_MODE_LABEL: Record<string, string> = {
 };
 
 /**
- * Every booking page with its Salesforce lead settings (on/off, lead handling, ISO, owner mode).
- * Variants without their own settings show the parent's values as inherited.
+ * Every booking page with its Salesforce lead settings (on/off, lead handling, ISO, owner mode)
+ * and the partner extras that are on. Variants without their own settings show the parent's
+ * values as inherited.
  */
 export default async function LeadRoutingPage() {
   const user = await requireAdmin();
@@ -52,6 +56,9 @@ export default async function LeadRoutingPage() {
            coalesce(own.static_values, par.static_values) ->> ${ISO_FIELD} as iso,
            coalesce(own.owner_mode, par.owner_mode)::text as owner_mode,
            coalesce(own.lead_mode, par.lead_mode)::text as lead_mode,
+           coalesce(own.log_skipped_converted, par.log_skipped_converted) as log_skipped_converted,
+           coalesce(own.partner_notify_lead_created, par.partner_notify_lead_created) as partner_email,
+           coalesce(own.partner_duplicate_check, par.partner_duplicate_check) as partner_duplicate_check,
            (own.event_type_id is not null) as has_own_settings
     from app.event_types et
     left join app.users u on u.id = et.owner_user_id
@@ -129,7 +136,16 @@ export default async function LeadRoutingPage() {
                     </TD>
                     <TD>{r.team_name ? `Team: ${r.team_name}` : (r.owner_name ?? "")}</TD>
                     <TD>{r.create_sf_lead ? <Badge tone="success">On</Badge> : <Badge>Off</Badge>}</TD>
-                    <TD>{r.lead_mode ? (LEAD_MODE_LABEL[r.lead_mode] ?? r.lead_mode) : <span className="text-muted">Default</span>}</TD>
+                    <TD>
+                      {r.lead_mode ? (LEAD_MODE_LABEL[r.lead_mode] ?? r.lead_mode) : <span className="text-muted">Default</span>}
+                      {r.log_skipped_converted || r.partner_email || r.partner_duplicate_check ? (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {r.log_skipped_converted && r.lead_mode !== "create" ? <Badge tone="neutral">Skip log</Badge> : null}
+                          {r.partner_email ? <Badge tone="neutral">Partner email</Badge> : null}
+                          {r.partner_duplicate_check ? <Badge tone="neutral">Duplicate check</Badge> : null}
+                        </div>
+                      ) : null}
+                    </TD>
                     <TD className="font-mono text-xs">{r.iso ?? <span className="font-sans text-muted">Not set</span>}</TD>
                     <TD>{r.owner_mode ? (OWNER_MODE_LABEL[r.owner_mode] ?? r.owner_mode) : <span className="text-muted">Default</span>}</TD>
                     <TD className="text-right">

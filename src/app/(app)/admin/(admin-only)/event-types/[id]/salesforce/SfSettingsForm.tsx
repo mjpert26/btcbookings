@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { ActionForm, useFieldError } from "@/components/ui/Form";
-import { controlClass, Fieldset, Input } from "@/components/ui/Field";
+import { controlClass, Fieldset, Input, Textarea } from "@/components/ui/Field";
 import { Switch } from "@/components/ui/Switch";
 import { SubmitButton } from "@/components/ui/SubmitButton";
 import type { FormAction } from "@/lib/form-state";
@@ -21,6 +21,14 @@ export type SfFormValues = {
   createTask: boolean;
   createNote: boolean;
   setMeetingBookedFields: boolean;
+  logSkippedConverted: boolean;
+  partnerNotifyLeadCreated: boolean;
+  partnerDuplicateCheck: boolean;
+  /** One address per line. */
+  partnerEmailTo: string;
+  /** Comma-separated. */
+  partnerEmailBcc: string;
+  partnerEmailReplyTo: string;
 };
 
 type Source = { value: string; label: string };
@@ -266,6 +274,65 @@ export function SfSettingsFields({ values, sources, readOnly = false }: { values
             description='A note on the Lead with the time, host and source "BTC Scheduler - event type".'
             defaultChecked={values.createNote}
             disabled={readOnly}
+          />
+        </div>
+      </Fieldset>
+
+      <Fieldset legend="Partner extras" description="Optional extras for partner (ISO) pages. All are off by default.">
+        <div className="space-y-4">
+          <div>
+            <Switch
+              name="logSkippedConverted"
+              label="Log skipped converted Leads in Salesforce"
+              description="When the invitee only has a converted Lead, the booking is skipped. With this on, n8n also adds a Lead Log Detail row (Outcome Skipped Converted) with this page's Lead source (ISO)."
+              defaultChecked={values.logSkippedConverted}
+              disabled={readOnly || creates}
+            />
+            {creates ? <p className="mt-1 pl-14 text-xs text-muted">Not used with Always create a new Lead.</p> : null}
+          </div>
+          <Switch
+            name="partnerNotifyLeadCreated"
+            label="Email the partner when a new Lead is created"
+            description="Sends the Meeting Booked email (lead, business, host, date and time in Eastern Time). Not sent when an existing Lead was updated, when the booking was skipped, or for reschedules."
+            defaultChecked={values.partnerNotifyLeadCreated}
+            disabled={readOnly}
+          />
+          <Switch
+            name="partnerDuplicateCheck"
+            label="Check for duplicates and email the partner"
+            description="Before Salesforce is updated, n8n looks for an open Lead with the invitee's email or phone, then an Opportunity whose contact has that email or phone. The partner gets Lead Not Accepted (Lead note within 3 days; the Lead keeps its owner and ISO), Lead Accepted (older Lead), Opportunity Not Accepted (Opportunity note within 7 days) or Opportunity Accepted (older Opportunity). No email when nothing matches or on reschedules."
+            defaultChecked={values.partnerDuplicateCheck}
+            disabled={readOnly}
+          />
+          <Textarea
+            label="Partner recipients"
+            name="partnerEmailTo"
+            errorKey="partnerEmailTo"
+            defaultValue={values.partnerEmailTo}
+            rows={3}
+            spellCheck={false}
+            placeholder="partner@example.com"
+            hint="Up to 5 addresses, one per line. Required when a partner email is on."
+            wrapperClassName="max-w-lg"
+          />
+          <Input
+            label="BCC (optional)"
+            name="partnerEmailBcc"
+            errorKey="partnerEmailBcc"
+            defaultValue={values.partnerEmailBcc}
+            spellCheck={false}
+            hint="Up to 3 addresses, separated by commas."
+            wrapperClassName="max-w-lg"
+          />
+          <Input
+            label="Reply-To (optional)"
+            name="partnerEmailReplyTo"
+            errorKey="partnerEmailReplyTo"
+            type="email"
+            defaultValue={values.partnerEmailReplyTo}
+            spellCheck={false}
+            hint="Replies go here. Leave empty to use the scheduling sender."
+            wrapperClassName="max-w-lg"
           />
         </div>
       </Fieldset>

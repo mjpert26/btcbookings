@@ -8,6 +8,8 @@ import {
   ID_PREFIX,
   isSalesforceId,
   ISO_FIELD,
+  PARTNER_EMAIL_MAX_BCC,
+  PARTNER_EMAIL_MAX_TO,
   SF_LEAD_MODES,
   SF_SETTINGS_COLUMNS,
   SF_SETTINGS_OVERRIDE_KEY,
@@ -70,6 +72,13 @@ export type SfSettingsDto = {
   createTask: boolean;
   createNote: boolean;
   setMeetingBookedFields: boolean;
+  /** Partner extras (docs/partner-extras.md). */
+  logSkippedConverted: boolean;
+  partnerNotifyLeadCreated: boolean;
+  partnerDuplicateCheck: boolean;
+  partnerEmailTo: string[];
+  partnerEmailBcc: string[];
+  partnerEmailReplyTo: string | null;
   updatedBy: string | null;
   updatedAt: string | null;
 };
@@ -102,6 +111,12 @@ function toDto(row: SfSettingsRow | null | undefined): SfSettingsDto | null {
     createTask: row.create_task,
     createNote: row.create_note,
     setMeetingBookedFields: row.set_meeting_booked_fields,
+    logSkippedConverted: row.log_skipped_converted,
+    partnerNotifyLeadCreated: row.partner_notify_lead_created,
+    partnerDuplicateCheck: row.partner_duplicate_check,
+    partnerEmailTo: row.partner_email_to ?? [],
+    partnerEmailBcc: row.partner_email_bcc ?? [],
+    partnerEmailReplyTo: row.partner_email_reply_to,
     updatedBy: row.updated_by,
     updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
   };
@@ -154,6 +169,9 @@ const optionalId = z
   .nullish()
   .transform((v) => (v ? v : null));
 
+/** One partner email address, trimmed and lowercased. */
+const partnerEmail = z.string().trim().toLowerCase().max(254).pipe(z.email());
+
 export const sfSettingsInputSchema = z
   .object({
     createSfLead: z.boolean(),
@@ -174,6 +192,13 @@ export const sfSettingsInputSchema = z
     createTask: z.boolean().default(false),
     createNote: z.boolean().default(false),
     setMeetingBookedFields: z.boolean().default(false),
+    /** Partner extras (docs/partner-extras.md). All off by default. */
+    logSkippedConverted: z.boolean().default(false),
+    partnerNotifyLeadCreated: z.boolean().default(false),
+    partnerDuplicateCheck: z.boolean().default(false),
+    partnerEmailTo: z.array(partnerEmail).max(PARTNER_EMAIL_MAX_TO).default([]),
+    partnerEmailBcc: z.array(partnerEmail).max(PARTNER_EMAIL_MAX_BCC).default([]),
+    partnerEmailReplyTo: partnerEmail.nullish().transform((v) => v ?? null),
     /** Variants only: true uses the variant's own row, false inherits the parent's. */
     overrideParent: z.boolean().optional(),
   })
@@ -207,7 +232,18 @@ function normalizeInput(raw: SfSettingsInput) {
     if (err instanceof SfSettingsError) throw new SfSettingsValidationError(err.message);
     throw err;
   }
-  return { ...input, staticValues, ownerFixedId };
+  // Partner recipients: no address twice, and none in both To and BCC.
+  const partnerEmailTo = [...new Set(input.partnerEmailTo)];
+  const partnerEmailBcc = [...new Set(input.partnerEmailBcc)].filter((e) => !partnerEmailTo.includes(e));
+  if ((input.partnerNotifyLeadCreated || input.partnerDuplicateCheck) && partnerEmailTo.length === 0) {
+    throw new SfSettingsValidationError("partnerEmailTo: add at least one recipient");
+  }
+  // The Skipped Converted log row records the page's ISO. The option may be stored in
+  // create mode; the payload builder turns it off there.
+  if (input.logSkippedConverted && !input.isoAccountId) {
+    throw new SfSettingsValidationError("logSkippedConverted: set the Lead source (ISO) first");
+  }
+  return { ...input, staticValues, ownerFixedId, partnerEmailTo, partnerEmailBcc };
 }
 
 /**
@@ -232,6 +268,12 @@ function auditSnapshot(v: SfSettingsView): Record<string, unknown> {
     createTask: own?.createTask ?? null,
     createNote: own?.createNote ?? null,
     setMeetingBookedFields: own?.setMeetingBookedFields ?? null,
+    logSkippedConverted: own?.logSkippedConverted ?? null,
+    partnerNotifyLeadCreated: own?.partnerNotifyLeadCreated ?? null,
+    partnerDuplicateCheck: own?.partnerDuplicateCheck ?? null,
+    partnerEmailTo: own?.partnerEmailTo ?? null,
+    partnerEmailBcc: own?.partnerEmailBcc ?? null,
+    partnerEmailReplyTo: own?.partnerEmailReplyTo ?? null,
   };
 }
 
@@ -267,11 +309,15 @@ export async function saveSfSettings(actor: Actor, eventTypeId: string, raw: SfS
       await tx`
         insert into app.event_type_sf_settings as s
           (event_type_id, create_sf_lead, lead_mode, field_mapping, static_values, campaign_id, owner_mode, owner_fixed_id,
-           create_task, create_note, set_meeting_booked_fields, updated_by)
+           create_task, create_note, set_meeting_booked_fields,
+           log_skipped_converted, partner_notify_lead_created, partner_duplicate_check,
+           partner_email_to, partner_email_bcc, partner_email_reply_to, updated_by)
         values (${eventTypeId}, ${input.createSfLead}, coalesce(${leadMode}::app.sf_lead_mode, ${DEFAULT_SF_LEAD_MODE}::app.sf_lead_mode),
                 ${tx.json(input.fieldMapping)}, ${tx.json(input.staticValues as never)},
                 ${input.campaignId}, ${input.ownerMode}, ${input.ownerFixedId},
-                ${input.createTask}, ${input.createNote}, ${input.setMeetingBookedFields}, ${actor.id})
+                ${input.createTask}, ${input.createNote}, ${input.setMeetingBookedFields},
+                ${input.logSkippedConverted}, ${input.partnerNotifyLeadCreated}, ${input.partnerDuplicateCheck},
+                ${input.partnerEmailTo}::text[], ${input.partnerEmailBcc}::text[], ${input.partnerEmailReplyTo}::text, ${actor.id})
         on conflict (event_type_id) do update set
           create_sf_lead = excluded.create_sf_lead,
           lead_mode = coalesce(${leadMode}::app.sf_lead_mode, s.lead_mode),
@@ -283,6 +329,12 @@ export async function saveSfSettings(actor: Actor, eventTypeId: string, raw: SfS
           create_task = excluded.create_task,
           create_note = excluded.create_note,
           set_meeting_booked_fields = excluded.set_meeting_booked_fields,
+          log_skipped_converted = excluded.log_skipped_converted,
+          partner_notify_lead_created = excluded.partner_notify_lead_created,
+          partner_duplicate_check = excluded.partner_duplicate_check,
+          partner_email_to = excluded.partner_email_to,
+          partner_email_bcc = excluded.partner_email_bcc,
+          partner_email_reply_to = excluded.partner_email_reply_to,
           updated_by = excluded.updated_by
       `;
     }
@@ -639,12 +691,16 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
       ? await tx<{ event_type_id: string }[]>`
           insert into app.event_type_sf_settings
             (event_type_id, create_sf_lead, lead_mode, field_mapping, static_values, campaign_id, owner_mode, owner_fixed_id,
-             create_task, create_note, set_meeting_booked_fields, updated_by)
+             create_task, create_note, set_meeting_booked_fields,
+             log_skipped_converted, partner_notify_lead_created, partner_duplicate_check,
+             partner_email_to, partner_email_bcc, partner_email_reply_to, updated_by)
           select x.id, ${input.createSfLead}::boolean,
                  coalesce(${leadMode}::app.sf_lead_mode, ${DEFAULT_SF_LEAD_MODE}::app.sf_lead_mode),
                  ${tx.json(input.fieldMapping)}, ${tx.json(input.staticValues as never)}, ${input.campaignId}::text,
                  ${input.ownerMode}::app.sf_owner_mode, ${input.ownerFixedId}::text,
-                 ${input.createTask}::boolean, ${input.createNote}::boolean, ${input.setMeetingBookedFields}::boolean, ${actor.id}::uuid
+                 ${input.createTask}::boolean, ${input.createNote}::boolean, ${input.setMeetingBookedFields}::boolean,
+                 ${input.logSkippedConverted}::boolean, ${input.partnerNotifyLeadCreated}::boolean, ${input.partnerDuplicateCheck}::boolean,
+                 ${input.partnerEmailTo}::text[], ${input.partnerEmailBcc}::text[], ${input.partnerEmailReplyTo}::text, ${actor.id}::uuid
           from unnest(${createIds}::uuid[]) as x(id)
           on conflict (event_type_id) do nothing
           returning event_type_id
@@ -668,6 +724,12 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
             create_task = ${input.createTask}::boolean,
             create_note = ${input.createNote}::boolean,
             set_meeting_booked_fields = ${input.setMeetingBookedFields}::boolean,
+            log_skipped_converted = ${input.logSkippedConverted}::boolean,
+            partner_notify_lead_created = ${input.partnerNotifyLeadCreated}::boolean,
+            partner_duplicate_check = ${input.partnerDuplicateCheck}::boolean,
+            partner_email_to = ${input.partnerEmailTo}::text[],
+            partner_email_bcc = ${input.partnerEmailBcc}::text[],
+            partner_email_reply_to = ${input.partnerEmailReplyTo}::text,
             updated_by = ${actor.id}::uuid
           from jsonb_to_recordset(${tx.json(
             replaceIds.map((id) => ({
@@ -742,6 +804,12 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
             createTask: input.createTask,
             createNote: input.createNote,
             setMeetingBookedFields: input.setMeetingBookedFields,
+            logSkippedConverted: input.logSkippedConverted,
+            partnerNotifyLeadCreated: input.partnerNotifyLeadCreated,
+            partnerDuplicateCheck: input.partnerDuplicateCheck,
+            partnerEmailTo: input.partnerEmailTo,
+            partnerEmailBcc: input.partnerEmailBcc,
+            partnerEmailReplyTo: input.partnerEmailReplyTo,
           },
           created: createdIds,
           replaced: replacedIds,

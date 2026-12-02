@@ -27,6 +27,18 @@ export type SfSettingsRow = {
   create_note: boolean;
   set_meeting_booked_fields: boolean;
   lead_mode: SfLeadMode;
+  /** n8n writes a Lead_Log_Detail__c row (Skipped Converted) on a converted-Lead skip. */
+  log_skipped_converted: boolean;
+  /** Email the partner "Meeting Booked" when the booking created a new Lead. */
+  partner_notify_lead_created: boolean;
+  /** n8n runs the partner duplicate check; the partner gets one of four duplicate notices. */
+  partner_duplicate_check: boolean;
+  /** Partner email recipients, lowercase (1 to PARTNER_EMAIL_MAX_TO when an email option is on). */
+  partner_email_to: string[];
+  /** Partner email BCC, lowercase (at most PARTNER_EMAIL_MAX_BCC). */
+  partner_email_bcc: string[];
+  /** Reply-To of partner emails; null uses EMAIL_FROM. */
+  partner_email_reply_to: string | null;
   updated_by: string | null;
   updated_at: Date;
 };
@@ -43,6 +55,9 @@ export type EffectiveSfSettings = {
 export const SF_SETTINGS_OVERRIDE_KEY = "sf_settings";
 export const ISO_FIELD = "csbs__ISO__c";
 export const SF_TIMEZONE = "America/New_York";
+/** Most partner email recipients (To) and BCC addresses per page. */
+export const PARTNER_EMAIL_MAX_TO = 5,
+  PARTNER_EMAIL_MAX_BCC = 3;
 
 export const SF_SETTINGS_COLUMNS = [
   "event_type_id",
@@ -56,6 +71,12 @@ export const SF_SETTINGS_COLUMNS = [
   "create_note",
   "set_meeting_booked_fields",
   "lead_mode",
+  "log_skipped_converted",
+  "partner_notify_lead_created",
+  "partner_duplicate_check",
+  "partner_email_to",
+  "partner_email_bcc",
+  "partner_email_reply_to",
   "updated_by",
   "updated_at",
 ] as const;
@@ -220,7 +241,15 @@ export type LeadPayload = {
     hostName: string | null;
     isReschedule: boolean;
   };
-  options: { createTask: boolean; createNote: boolean; setMeetingBookedFields: boolean };
+  options: {
+    createTask: boolean;
+    createNote: boolean;
+    setMeetingBookedFields: boolean;
+    /** n8n writes Lead_Log_Detail__c (Skipped Converted) on a converted-Lead skip. */
+    logSkippedConverted: boolean;
+    /** n8n runs the partner duplicate check before any write and returns partnerCheck. */
+    partnerDuplicateCheck: boolean;
+  };
   /** The invitee's answer to a notes-style question, for the Meeting Booked note. */
   noteText: string | null;
   /** "Source" line of the Meeting Booked note. */
@@ -273,6 +302,8 @@ export type LeadBuildInput = {
     | "create_note"
     | "set_meeting_booked_fields"
     | "lead_mode"
+    | "log_skipped_converted"
+    | "partner_duplicate_check"
   >;
 };
 
@@ -463,6 +494,10 @@ export function buildLeadPayload(input: LeadBuildInput): LeadPayload {
       createTask: settings.create_task,
       createNote: settings.create_note,
       setMeetingBookedFields: settings.set_meeting_booked_fields,
+      // "Always create" never skips a converted Lead, so the log option does not apply there.
+      logSkippedConverted: settings.log_skipped_converted === true && settings.lead_mode !== "create",
+      // Partners were notified at the first booking; reschedules get no duplicate notice.
+      partnerDuplicateCheck: settings.partner_duplicate_check === true && !isReschedule,
     },
     noteText: selectNoteText(input.answers, input.questions),
     sourceLabel: buildSourceLabel({ partnerName, eventTypeName: input.eventTypeName }),

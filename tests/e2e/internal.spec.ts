@@ -302,7 +302,8 @@ test.describe("admin", () => {
     await page.getByText("8 attempts").first().click();
     await expect(page.getByText("HTTP 502").first()).toBeVisible();
     await page.screenshot({ path: path.join(SHOTS, "admin-sf-jobs-history.png"), fullPage: true });
-    const retry = page.getByRole("button", { name: "Retry" });
+    // The row's own Retry button, not the bulk "Retry all ... failed jobs" button above the table.
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
     if (await retry.count()) {
       await retry.first().click();
       await expect(page.getByText("Job queued for retry.")).toBeVisible();

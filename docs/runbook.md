@@ -15,13 +15,82 @@ select attempt_no, response_code, error, created_at from app.job_attempts where 
 select source, route, error_name, message, occurrences, last_seen_at from app.error_log where resolved_at is null order by last_seen_at desc limit 50;
 ```
 
+Contents: [Launch cutover](#launch-cutover), [Applying migrations](#applying-migrations-that-lock-busy-tables), [Monitoring](#monitoring), [Offboarding](#offboarding), [Rollback](#rollback), [Restore](#restore), then incident procedures.
+
+---
+
+## Launch cutover
+
+Bookings move from Calendly to BTC Scheduler one rep at a time, then one team at a time. Calendly and its n8n flows keep running throughout, so any step can be stopped or reversed (see [Rollback](#rollback)).
+
+Do not use **Take everything live** on Admin > Import during the launch. It now skips pages that no connected host could take, but the process is a staged go-live per rep, then per team, with checks between steps.
+
+### Before launch (T-5 to T-3)
+
+| # | Step | Done when |
+|---|---|---|
+| 1 | Record the current production deployment (id and commit) and the previous good one (Vercel > Deployments). These are the rollback targets. | Both written in the launch ticket |
+| 2 | Supabase > Database > Backups: confirm daily backups exist and decide on point-in-time recovery (PITR). Without PITR, up to 24 hours of data can be lost. | Latest backup time noted |
+| 3 | IT confirms that "Assignment required" on the BTC Scheduler enterprise app is off or covers every rep, that its application id equals `ENTRA_CLIENT_ID`, and that `scheduling@bigthinkcapital.com` receives mail. | Written confirmation |
+| 4 | Two or three non-admin reps sign in at `/login`, which also connects Outlook. | Their connections are healthy on the Admin overview |
+| 5 | Pair the n8n secrets (`N8N_SIGNING_SECRET` = `BTC_SCHEDULER_N8N_SIGNING_SECRET`, `SF_SYNC_SIGNING_SECRET` = `BTC_SCHEDULER_SIGNING_SECRET`), set them and `BTC_SCHEDULER_BASE_URL` in the n8n environment, and recreate the n8n containers at a quiet time (`docker compose up -d`; a restart does not reload the environment). | Admin > Settings shows `N8N_SIGNING_SECRET` set, and the Salesforce admin pages no longer show "Bookings cannot be sent to Salesforce yet" |
+| 6 | Test BTC Scheduler - SF Lead Create with its test URL (`docs/n8n-workflows.md`, "Import and test"), delete the test records, then activate it. Keep every Calendly n8n flow active. | The test returns `created` |
+| 7 | Give every page that will go live its Salesforce settings: **Admin > Lead routing > Apply settings in bulk**, then question mappings per page (`docs/n8n-workflows.md`, "Bulk settings"). A page without settings never sends its bookings to Salesforce. | No page planned for go-live is counted "without Salesforce settings" |
+| 8 | Apply the launch migrations (next section), then deploy a commit with a green CI run. | Production runs the new commit; **Project > Settings > Cron Jobs** in Vercel lists the eight crons in `vercel.json`, including `/api/cron/graph-delta-jobs` and `/api/cron/alerts` |
+| 9 | In Admin > Settings, set `SLACK_ADMIN_NOTIFY_CHANNEL` (admin alerts) and `SLACK_BOOKINGS_CHANNEL` and `SLACK_HOST_DMS` (booking notifications), and invite the bot to those channels (`docs/slack-setup.md`). Resolve stale entries in Admin > Errors. | A test alert or booking post arrives |
+| 10 | Give hostless team pages hosts or leave them off; configure home page routing if the root URL will be shared (`docs/home-page.md`); enter company holidays as time off (Admin > Time off); keep SMS reminders off until the provider is ready. | Each item closed |
+
+### Day before (T-1)
+
+| # | Step | Done when |
+|---|---|---|
+| 11 | Run the production smoke tests on the final deployment (booking, Spanish page, reschedule, cancel, reminder, Turnstile), from a phone off the office network. | All pass, Admin > Errors has no new entries, test data is cleaned up |
+| 12 | Fresh Calendly import with invitees (`docs/calendly-import.md`): pull, snapshot, dry run, review the warnings, apply. | The imported upcoming count is close to Calendly's active count |
+| 13 | Send the rep announcement: sign in at `https://book.bigthinkcapital.com/login` (this also connects Outlook); the Agent quick start; the support channel and hours; do not cancel Calendly meetings; do not change your links until your page is live; leave SMS off; add holiday time off. | Message sent |
+| 14 | Note the latest backup time and the rollback target. | Recorded |
+
+### Launch day (T0)
+
+| # | Step | Done when |
+|---|---|---|
+| 15 | Reps sign in, in waves by team, and check their weekly hours and time off. If Microsoft sign-in hits rate limits on the office network, use a phone off Wi-Fi. | Admin > Import shows the rep as connected |
+| 16 | Every hour, run the [monitoring](#monitoring) checks. | No unexplained errors; held sign-ins resolved |
+| 17 | **Go live per rep:** **Go live** on the rep's row in Admin > Import once the rep is connected. A row whose pages have no connected host asks first; answer **Not yet**. | The rep's URL returns 200 and shows times |
+| 18 | After the rep is live, update that rep's Salesforce `User.Calendly__CalendlyLink__c` (the Lead formula follows). The rep updates their Outlook signature and Salesforce templates ([link rules](#calendly-link-rules)). | The Lead formula shows the new link |
+| 19 | **Go live per team** only once the team's Salesforce settings and booking notifications are in place and most hosts are connected (a collective page needs every required host). Send partners the new link from the link map (`docs/calendly-import.md`) and keep their Calendly page on until they confirm. | The team URL shows times; the partner confirmed |
+| 20 | Book once on the first live team page to check round-robin assignment. | The booking goes to an eligible host |
+| 21 | Run the [end-of-day check](#end-of-day-check). | All clean, or a ticket raised |
+
+### After launch (T+1 to T+30)
+
+- Re-import from Calendly daily while Calendly links are live (`docs/calendly-import.md`, section 5).
+- Turn off each Calendly event type once its links are swapped and no new Calendly bookings arrive for it.
+- Change the n8n onboarding workflows to stop inviting new hires to Calendly and to write their BTC Scheduler link after their first sign-in.
+- Do not retire Calendly until its last meeting, and the last imported booking, has passed: imported bookings get no reminders from BTC Scheduler, so Calendly keeps sending them. Then deactivate the n8n Calendly intake, notification and lead flows, revoke the Calendly tokens, move `Lead.Calendly_Link__c` and the HELOC templates to a field outside the Calendly package, remove the package and cancel Calendly.
+- Keep `btcbookings.vercel.app` attached to the project and the old Entra redirect URI registered until the rollback window closes (see [Changing the main address](#changing-the-main-address)).
+
+### Calendly link rules
+
+- Personal profile: `https://book.bigthinkcapital.com/{slug}`, the Calendly slug without `-bigthinkcapital`. Personal page: `/{slug}/{event-slug}`. Team page: `/t/{team-slug}/{event-slug}`. Spanish variant: add `/es`. An event slug can carry a `-N` suffix after a collision, so take links from the link map (`docs/calendly-import.md`) rather than editing Calendly links by hand.
+- Paths are case-insensitive: a page path with capitals redirects (308) to its lowercase form.
+- A Calendly-style path, `/{name}-bigthinkcapital[/...]` or `/{name}bigthinkcapital[/...]`, redirects (308) to `/{name}[/...]` with the query string, unless a user has the suffixed slug. A Calendly link with only its domain changed therefore usually works, but event slugs can differ after a collision: check the target, and use the clean link in new templates.
+- Swap a link only after its page is live. A paused page returns 404, and so does a rep or team with nothing listed.
+- Before swapping, check that the target returns 200 and shows times.
+
 ---
 
 ## Applying migrations that lock busy tables
 
 Migrations run before the code deploys, while bookings are live. Plain `create index` holds a lock on `app.jobs` that blocks every booking transaction (each one inserts jobs) and the job worker for the whole build, and `alter table ... add column` on `app.calendar_connections` waits for, and then blocks, every reader of that table, including slot computation for public pages. For the launch migrations:
 
-1. Before applying `20261202100000_jobs_worker_indexes.sql` and `20261202110000_ops_alerts.sql`, build their `app.jobs` indexes by hand without blocking writes. Run each statement on its own (not in a transaction). The migrations use `create index if not exists`, so they then skip them.
+1. Record `20261023080100_audit_history_reschedule_lookup.sql` as applied. Its effect is in production (`20261202100100` completes it), but it was never recorded, so `pnpm db:migrate` in step 5 would apply it again:
+
+   ```sql
+   insert into public.app_migrations (name) values ('20261023080100_audit_history_reschedule_lookup.sql') on conflict (name) do nothing;
+   ```
+
+   If the Supabase CLI migration history is also used, run `supabase migration repair --status applied 20261023080100` as well.
+2. Before applying `20261202100000_jobs_worker_indexes.sql` and `20261202110000_ops_alerts.sql`, build their `app.jobs` indexes by hand without blocking writes. Run each statement on its own (not in a transaction). The migrations use `create index if not exists`, so they then skip them.
 
    ```sql
    create index concurrently if not exists jobs_running_lock_idx on app.jobs (locked_until) where status = 'running';
@@ -31,8 +100,8 @@ Migrations run before the code deploys, while bookings are live. Plain `create i
    ```
 
    If a concurrent build fails, it leaves an invalid index: drop it (`drop index concurrently app.<name>;`) and run the statement again.
-2. Apply `20261202100000_jobs_worker_indexes.sql` and `20261202100100_audit_history_reschedule_lookup_reapply.sql` in the SQL editor, each followed by `insert into public.app_migrations (name) values ('<file name>');`. (`pnpm db:migrate` would go straight on to `20261202110000` without a lock timeout.)
-3. Apply `20261202110000_ops_alerts.sql` at low traffic in the SQL editor, wrapped so that it gives up instead of queueing behind a long lock:
+3. Apply `20261202100000_jobs_worker_indexes.sql` and `20261202100100_audit_history_reschedule_lookup_reapply.sql` in the SQL editor, each followed by `insert into public.app_migrations (name) values ('<file name>');`. (`pnpm db:migrate` would go straight on to `20261202110000` without a lock timeout.)
+4. Apply `20261202110000_ops_alerts.sql` at low traffic in the SQL editor, wrapped so that it gives up instead of queueing behind a long lock:
 
    ```sql
    begin;
@@ -43,7 +112,154 @@ Migrations run before the code deploys, while bookings are live. Plain `create i
    ```
 
    If it fails with a lock timeout, nothing was applied: wait a minute and run it again.
-4. Apply the remaining migrations with `pnpm db:migrate`, which skips the recorded files.
+5. Apply the remaining migrations with `pnpm db:migrate`, which skips the recorded files.
+
+The launch migrations (`20261202100000` to `20261202170000`) are additive, and every one must be applied before the code that uses it deploys. Without `20261202130000_user_offboarding.sql`, deactivating a user fails, and a token refresh that finds the Entra account gone rolls back, so the Outlook connection is not marked broken. Without `20261202150000_slack_booking_notices.sql`, the Slack booking settings cannot be saved in Admin > Settings.
+
+---
+
+## Monitoring
+
+In launch week one named person runs these checks every hour on launch day, then daily.
+
+### Admin Slack alerts
+
+The alerts cron (`/api/cron/alerts`, every 10 minutes) posts one message to the admin channel (`SLACK_ADMIN_NOTIFY_CHANNEL`) with what is new since its last run:
+
+- new Admin > Errors entries, one line per new fingerprint. This includes the first failed attempt of a job that will retry, so an outage can add a few lines;
+- jobs that went dead, except reminders cancelled with their booking and failed alert posts. A mailbox whose calendar syncs keep dying is reported once per failure streak;
+- Outlook connections that turned broken (the rep also gets an email with a reconnect link);
+- healthy Outlook connections whose calendar sync has not succeeded for more than an hour;
+- queue sync alerts (`docs/queue-slack-sync.md`).
+
+Each condition is posted once (`app.alert_state`). Setup: set `SLACK_ADMIN_NOTIFY_CHANNEL` and `SLACK_BOT_TOKEN` in Admin > Settings and invite the bot to the channel (`/invite @BTC Scheduler`). Without the invitation the post fails with `not_in_channel`, and the failure shows only in Admin > Errors. While the channel or the token is unset nothing is recorded, so the first run after both are set posts every condition of the last 24 hours. Host emails (reconnect, and "Outlook could not update your calendar") go out either way.
+
+### Admin overview
+
+`/admin`:
+
+- **Dead jobs, last 7 days.** Counts per job kind (reminders cancelled with their booking are not counted) and a list of dead Outlook event and email jobs with **Retry**. Retry runs the job now with a full new set of attempts and is audited (`job.retry`). Fix the cause first, for example by asking the host to reconnect Outlook. Salesforce lead jobs are retried on Admin > Salesforce jobs.
+- **Broken Outlook connections.** Ask the rep to use **Reconnect Outlook** on their dashboard or the link in their email.
+- Open sync alerts and Slack channels with problems.
+
+Also check Admin > Users ("Sign-ins waiting for confirmation"), the Outlook coverage on Admin > Import, and failed or dead jobs on Admin > Salesforce jobs (lead jobs retry for about 26.6 hours before they are marked failed, so look at the attempt count, not only at dead jobs).
+
+### Admin > Errors
+
+Entries added for the launch:
+
+| Entry | Meaning | Action |
+|---|---|---|
+| `TurnstileConfigurationError` | Turnstile verification failed for a reason that blocks every visitor of that form. The context has the action and the codes. | See [Turnstile failures](#turnstile-failures). |
+| `DailyCapReached` | A daily cap refused requests: `book:global` (2000 completed public bookings), `book:page:<slug>` (300 per page) or `lookup:global` (1000 home page lookups; visitors then go to the new-business page). One entry per cap per UTC day. | Look for abuse in the bookings list. The caps reset at 00:00 UTC. |
+| `SmsNotConfiguredError` (route `sms_send`) | A reminder text was held back because the active SMS provider is missing settings. The context names the provider and the missing keys. The jobs finish as `sms_not_configured`. | Complete the provider in Admin > Settings, or turn SMS off on the pages concerned. |
+| `SlackUserNotFound` | A host's email matches no Slack account, so Slack messages to that host are skipped. The message names the host's page slug. | Make the Slack account's email match the BTC Scheduler email. |
+| `EntraAccountGone` | Entra reported the account disabled or deleted. Sessions, API keys and OAuth tokens were revoked and the Outlook connection is broken. | Confirm the person has left, then follow [Offboarding](#offboarding). |
+
+### Turnstile failures
+
+Every refusal is logged in Vercel as `[turnstile] verification failed` with the action and codes. Codes caused by the visitor (`missing_token`, `missing-input-response`, `invalid-input-response`, `timeout-or-duplicate`, `action_mismatch`) stop there. The others are also recorded as `TurnstileConfigurationError`:
+
+| Code | Cause | Fix |
+|---|---|---|
+| `hostname_mismatch`, `no_hostnames` | The token was issued on a hostname that is not in `TURNSTILE_HOSTNAMES` (Vercel; defaults to the hostname of `APP_BASE_URL`), or no usable hostname is configured. The context lists the accepted hostnames. | Correct `TURNSTILE_HOSTNAMES` and the widget's hostname list in Cloudflare (Turnstile > widget > Hostname management). |
+| `invalid-input-secret`, `missing-input-secret` | Cloudflare rejected the secret key. | Set the widget's secret key in Admin > Settings and run **Check secret key**. |
+| `settings_unavailable` | The saved secret cannot be read (marked **Unreadable** in Admin > Settings) and Vercel has none. | Set the secret again. |
+| `site_key_missing` | The secret is set but the site key is not, so the forms show no widget and send no token. | Set `TURNSTILE_SITE_KEY`, or remove the secret. |
+| `turnstile_unreachable` | Cloudflare's siteverify timed out or answered with an error status. | Check Cloudflare's status. Forms fail until it answers. |
+| any other code | An unexpected answer from Cloudflare. | Look the code up in Cloudflare's Turnstile documentation. |
+
+A site key from a different widget than the secret looks like a visitor failure (`invalid-input-response` on every request) and is not recorded. If every booking, cancel or lookup fails with `verification_failed` and Admin > Errors shows nothing, check that both keys belong to the same widget and that the widget's hostname list includes `book.bigthinkcapital.com`.
+
+### End-of-day check
+
+```sql
+-- Today's jobs by kind and status
+select kind, status, count(*) from app.jobs where created_at >= date_trunc('day', now()) group by 1, 2 order by 1, 2;
+
+-- Emails that finished without being sent (no Resend key)
+select id, payload ->> 'template' as template, created_at from app.jobs
+where kind = 'email_send' and status = 'succeeded' and result ->> 'sent' = 'false' and created_at >= date_trunc('day', now());
+
+-- Salesforce lead jobs that are not done
+select status, count(*), max(attempts) from app.sf_lead_jobs where status <> 'succeeded' group by 1;
+```
+
+All clean means: no dead jobs except cancelled reminders, every new Admin > Errors fingerprint understood or ticketed, every `sf_lead_create` job succeeded or explained, and every email job sent.
+
+---
+
+## Offboarding
+
+When someone leaves, an admin deactivates them at **Admin > Users > Deactivate**. In one audited transaction (`user.deactivate`, with the counts of what ended) it:
+
+- signs them out everywhere and deletes their unused OAuth authorization codes;
+- revokes their unexpired API keys and OAuth access and refresh tokens, so connected apps (such as Claude and the BTC MCP Gateway) stop working;
+- blocks sign-in: an inactive user cannot sign in, and the REST API, MCP and OAuth token exchange refuse them;
+- takes them out of round-robin, stops their personal pages from taking bookings, and skips reminders, booking notice emails and Slack messages addressed to them (`host_inactive`).
+
+Deactivation does not move or cancel their bookings, and it does not disconnect their Outlook, so their busy time stays current until the bookings are reassigned. The dialog shows how many upcoming bookings they host, and the Users table marks an inactive user who still hosts bookings with **Reassign**.
+
+1. Reassign their upcoming bookings. On team pages, pause them on the team while its removal policy is `reassign` (Teams > team), which queues reassignments. On personal pages, cancel the bookings and tell the invitees, or ask the invitees to book with another rep.
+2. Remove them as a host of team pages, and point their Salesforce booking link to a current rep.
+3. Deactivate them. An admin cannot deactivate themselves, and the last active admin cannot be deactivated.
+
+The REST API (`PATCH /api/v1/users/{id}` with `{"isActive": false}`) and the MCP `update_user` tool do the same, in the same transaction, audited as `user.update` with the counts.
+
+**Reactivate** on the same page makes the user active again. Revoked keys and tokens stay revoked: the person signs in again and creates new API keys. A key or session that a request in flight created during the deactivation is revoked at reactivation.
+
+**Entra account disabled or deleted.** When a background token refresh gets `AADSTS50057`, `AADSTS50034` or `AADSTS50053` from Entra, the app revokes the person's sessions, API keys and OAuth tokens, marks the Outlook connection broken and records an `EntraAccountGone` entry in Admin > Errors that names their page slug (also posted as an admin alert). The user stays active, so a mistaken or temporary Entra state does not take their pages offline. `AADSTS50053` is also returned for a locked account, so confirm with IT, then deactivate as above.
+
+**Launch week.** The launch-readiness report (section 3.1) lists the users who are inactive in Salesforce and one email mismatch between Salesforce and the app. Reassign their bookings, deactivate them, and correct the email.
+
+Requires migration `20261202130000_user_offboarding.sql`.
+
+---
+
+## Rollback
+
+**Decision:** the launch owner. **Triggers:** public bookings failing (`verification_failed` or 5xx on `/api/public/book`); confirmation emails not delivered; Outlook events not created for more than 30 minutes; Salesforce lead jobs failing for more than an hour; data corruption.
+
+Use the smallest level that removes the problem.
+
+| Level | When | Action | Notes |
+|---|---|---|---|
+| 1. Page or rep | One rep or team has a problem | **Pause** on the rep's or team's row in Admin > Import (audited, `import.calendly.pause`). Point that rep's Salesforce link back to Calendly. | Calendly links keep working. Invitees who booked on a paused page can cancel but not reschedule, so the rep handles reschedules by hand. |
+| 2. Application | A regression in the deployed code | Vercel **Instant Rollback** to the recorded previous production deployment. Once the fix is deployed, **Promote** it (Deployments > the deployment > Promote, or `vercel promote <deployment>`). | After an Instant Rollback, new production deployments build but receive no traffic until one is promoted. See the rules below. |
+| 3. Data | Data loss or corruption | [Restore](#restore). | Emails, Outlook events and Salesforce writes already made cannot be undone. |
+| 4. Full fallback | The launch must be reversed | **Pause everything** in Admin > Import, point every Salesforce user link back to Calendly, and tell the reps. | The n8n Calendly flows stay active throughout the launch, so Calendly keeps working. Bookings already made in BTC Scheduler stay valid, are not in Calendly, and must be honored. |
+
+Rules for an application rollback:
+
+- **Never roll back to a deployment built before 2026-11-12.** Those deployments have `APP_BASE_URL=https://btcbookings.vercel.app`, so every booking posted from `book.bigthinkcapital.com` fails with 403, and they ignore the keys in Admin > Settings. A deployment built before 2026-11-20 also ignores time off.
+- **Keep launch-week migrations additive** (new tables, columns, functions and indexes; nothing dropped or renamed that older code reads), so an older deployment still runs on the current schema. The schema has been additive since 2026-10-23.
+- A deployment built before the launch fixes (commit `9dfebca` or older) has no admin alerts, offboarding, lead retry schedule or Slack booking notifications. Before rolling back that far, unset `SLACK_BOOKINGS_CHANNEL` and `SLACK_HOST_DMS` in Admin > Settings: the older code does not know the Slack booking notices or the host "Outlook could not update your calendar" email, and those jobs fail when they run. Jobs of kinds it has no handler for (`slack_channel_post`, `slack_admin_alert`, `outlook_reconnect_email`) stay pending until a newer deployment is promoted.
+- Cron jobs follow the deployment's `vercel.json`. After a rollback and after a promote, check **Project > Settings > Cron Jobs**.
+
+---
+
+## Restore
+
+Use this for data loss or corruption that cannot be fixed in place. **Decision:** the launch owner.
+
+1. **Stop background work** so nothing is sent from a state that has not been checked: Vercel > **Project > Settings > Cron Jobs**, disable cron jobs. Note the time the problem started.
+2. **Export what will be lost**, if the database is still readable: the rows of `app.bookings`, `app.audit_log` and `app.jobs` created after the intended restore point (Supabase SQL editor, download as CSV).
+3. **Restore.** Supabase > Database > Backups: with PITR, restore to a time just before the problem; otherwise restore the latest daily backup (up to 24 hours old). A restore replaces the whole database, and the app is unavailable while it runs.
+4. **Redo admin changes made after the restore point**, using the export: user deactivations (revocations made after the restore point are lost), role changes, and keys rotated in Admin > Settings.
+5. **Re-import from Calendly** with a fresh pull (`docs/calendly-import.md`). This brings imported bookings and Calendly changes up to date.
+6. **Reconcile bookings made after the restore point.** They are missing from `app.bookings`, but their Outlook events, emails and Salesforce updates exist. Find them in the export, in the hosts' Outlook calendars (the app's events have the invitee as attendee) and in the Resend logs. For each, remove the old event from the host's calendar (otherwise its busy time blocks the slot), then book it again for the invitee through the public page or the REST API, which sends a new confirmation and invitation; or contact the invitee.
+7. **Check the outbox before turning the crons back on.** Jobs that were pending at the restore point run again. n8n answers a repeated lead request from its 30-day record, but an email or Slack message that already went out can be sent twice. List them and mark those already sent as done:
+
+   ```sql
+   select kind, status, count(*), min(run_at) from app.jobs
+   where status in ('pending', 'running', 'failed') group by 1, 2 order by 1, 2;
+
+   update app.jobs set status = 'succeeded', locked_until = null,
+     result = jsonb_build_object('skipped', 'sent_before_restore')
+   where id = any('{<job id>,<job id>}'::uuid[]);
+   ```
+
+8. **Re-enable cron jobs**, then check the Admin overview (ask reps with broken connections to reconnect; **Retry** dead jobs), use **Retry all failed jobs** on Admin > Salesforce jobs, and compare upcoming bookings with the hosts' calendars. The 15-minute `/api/cron/graph-delta` run re-queues the Outlook event of any confirmed future booking that has none, once its primary host's connection is healthy.
 
 ---
 
@@ -95,10 +311,10 @@ where c.status <> 'healthy' order by c.broken_at desc;
 
 1. Ask the user to click **Reconnect Outlook** (it signs them in again with a consent prompt). The connection returns to `healthy` and round-robin includes them again right away.
 2. If many users broke at the same moment, check the Entra client secret expiry (**App registrations > BTC Scheduler > Certificates & secrets**) and the tenant-wide consent grant. Create a new secret, update `ENTRA_CLIENT_SECRET` in Vercel, redeploy, and ask users to reconnect.
-3. Bookings made while the user was broken are still in the database. Their `graph_event_upsert` jobs are `dead`. After reconnecting, requeue them:
+3. Bookings made while the user was broken are still in the database. Their `graph_event_upsert` jobs are `dead`. After the user reconnects, the 15-minute `/api/cron/graph-delta` run re-queues the Outlook event of each confirmed future booking whose primary host has none (once per 6-hour window), and an admin can **Retry** the dead jobs on the Admin overview or the booking page. To requeue them all at once instead:
 
 ```sql
-update app.jobs set status = 'pending', run_at = now(), max_attempts = attempts + 8
+update app.jobs set status = 'pending', run_at = now(), max_attempts = attempts + 14
 where kind = 'graph_event_upsert' and status = 'dead'
   and payload->>'bookingId' in (
     select b.id::text from app.bookings b join app.booking_hosts h on h.booking_id = b.id
@@ -159,7 +375,7 @@ Other per-channel states:
 
 ## Salesforce lead jobs failing
 
-**Symptoms.** Admin > Salesforce jobs shows `failed` or `dead` jobs. Bookings show "Lead: failed".
+**Symptoms.** Admin > Salesforce jobs shows `failed` or `dead` jobs, or pending jobs with several attempts. Bookings show "Lead: failed". The Salesforce admin pages show "Bookings cannot be sent to Salesforce yet" when the n8n signing secret is missing or unreadable, or the lead webhook URL is unusable.
 
 **Confirm.**
 
@@ -171,15 +387,15 @@ where j.status in ('failed', 'dead') order by j.created_at desc;
 
 **By error.**
 
-- `401` from n8n: the signature failed. The app's `N8N_SIGNING_SECRET` (**Admin > Settings**, else Vercel) must equal `BTC_SCHEDULER_N8N_SIGNING_SECRET` (n8n), and the clocks must be within 5 minutes.
+- `401` from n8n: the signature failed. The app's `N8N_SIGNING_SECRET` (**Admin > Settings**, else Vercel) must equal `BTC_SCHEDULER_N8N_SIGNING_SECRET` (n8n), and the clocks must be within 5 minutes. A 401 is retried on the lead schedule even though n8n marks it not retryable, so leads are not lost while the secrets are fixed.
 - `404` from n8n: the workflow **BTC Scheduler - SF Lead Create** is inactive or the webhook path changed (`N8N_LEAD_WEBHOOK_PATH`).
 - `duplicate`: Salesforce duplicate rules or `DuplicateCheckHandler` matched an existing Lead. This is not retried. The booking stores the matched Lead ID when Salesforce returns one. Review the existing Lead. No retry is needed unless the rule was wrong.
 - `REQUIRED_FIELD_MISSING` / `FIELD_CUSTOM_VALIDATION_EXCEPTION` / `INVALID_FIELD`: the event type's field mapping does not satisfy Lead validation. Fix it under **Admin > Event types > Salesforce**, then select **Retry**.
 - Token errors inside n8n: check the **SF Token Broker** workflow (`7wen5ULQg7DBlCvC`) and the Redis cache key `sf:access_token`.
 
-**Retry.** Use **Retry** in the admin UI (audited). Retries are idempotent: the booking ID is the idempotency key, and n8n skips bookings it already created a Lead for. The job of a booking that was rescheduled cannot be retried when the new booking has its own lead job ("This booking was rescheduled"); retry the new booking's job, which also takes over a first booking that never got its Lead.
+**Retry.** Use **Retry** on a job, or **Retry all N failed jobs** at the top of Admin > Salesforce jobs once the cause is fixed (both audited: `sf_lead_job.retry` per job, `sf_lead_job.retry_bulk` per run). **Jobs of this booking** under a job filters the page to one booking (`?booking=<id>`), and the button then retries only that booking's jobs. A bulk retry handles at most 500 jobs per run (run it again for the rest) and spaces them 10 seconds apart, oldest first, so confirmation emails and calendar writes of new bookings are not held up: 500 jobs take about 83 minutes to drain. Each retried job gets a full new set of attempts and starts the retry schedule again. Retries are idempotent: the booking ID is the idempotency key, and n8n answers a repeated request from its 30-day record. The job of a booking that was rescheduled cannot be retried when the new booking has its own lead job ("This booking was rescheduled"; a bulk retry skips it); retry the new booking's job, which also takes over a first booking that never got its Lead.
 
-A booking never fails because Salesforce is down. The lead job waits in the outbox and retries with exponential backoff up to `SF_LEAD_MAX_ATTEMPTS`.
+A booking never fails because Salesforce is down. The lead job waits in the outbox and retries after 1 minute, 5 minutes, 30 minutes, 2, 4, 8 and 12 hours (up to 10% jitter), so the last of 8 attempts runs about 26.6 hours after the first. `SF_LEAD_MAX_ATTEMPTS` adds further 12-hour retries above 8; values below 8 are raised to 8. Details: `docs/n8n-workflows.md`.
 
 ---
 

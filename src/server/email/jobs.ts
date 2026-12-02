@@ -5,7 +5,7 @@ import { env } from "@/server/env";
 import { decryptSecret } from "@/server/crypto/aes";
 import { isLocale, pickLocalized, type Locale } from "@/i18n/locales";
 import { DeferJobError, PermanentJobError, type JobContext, type JobHandler, type JobResult, type JobRow } from "@/server/jobs/types";
-import { bookingById, bookingHosts, eventInfo, type BookingRow } from "@/server/booking/view";
+import { bookingById, bookingHosts, eventInfo, isActiveUser, type BookingRow } from "@/server/booking/view";
 import { eventPath } from "@/server/booking/load";
 import { redactEmail, sendEmail, type OutgoingEmail } from "@/server/email/send";
 import {
@@ -280,6 +280,7 @@ export async function handleEmailSend(
       const [failed] = await sql<{ status: string }[]>`select status from app.jobs where id = ${p.outlook.jobId}`;
       if (failed?.status === "succeeded") return skip("outlook_job_recovered");
     }
+    if (!(await isActiveUser(sql, p.recipient.userId))) return skip("host_inactive");
     const host = await hostEmail(sql, p, booking, p.recipient.userId, now);
     if (!host) return skip("not_a_host");
     email = { to: host.to, ...host.rendered, idempotencyKey, tag: p.template };

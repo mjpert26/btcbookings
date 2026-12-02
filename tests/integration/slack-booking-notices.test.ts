@@ -532,6 +532,21 @@ describe("sending", () => {
     expect(fake.callsTo("chat.postMessage")).toHaveLength(0);
   });
 
+  it("sends no booking notice to a host who has been deactivated", async () => {
+    await turnOn({ channel: false });
+    const { hosts, team, ev } = await setup();
+    const fake = createFakeSlack();
+    fake.users.set(hosts[0].email.toLowerCase(), "UHOST001");
+    const res = await book(team, ev);
+    await sql`update app.users set is_active = false where id = ${hosts[0].id}`;
+    await cancelByInvitee(res.token, "Found another lender");
+    const [j] = await sql<{ id: string; payload: Record<string, unknown> }[]>`
+      select id, payload from app.jobs where kind = 'slack_dm_send' and idempotency_key = ${`${res.bookingId}:slack_notice:cancelled:${hosts[0].id}`}
+    `;
+    expect(await handleSlackDm(j, ctx, { client: slackFor(fake), sql })).toEqual({ result: { skipped: "host_inactive" } });
+    expect(fake.callsTo("chat.postMessage")).toHaveLength(0);
+  });
+
   it("tells a host who cancelled, in their own time zone, without the meeting link", async () => {
     await turnOn({ channel: false });
     const { hosts, team, ev } = await setup();

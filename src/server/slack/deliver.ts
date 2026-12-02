@@ -55,7 +55,7 @@ export class SlackUserNotFoundError extends Error {
 
 /**
  * Sends `text` as a direct message to app user `userId`. The Slack user is resolved by email
- * (cached in app.slack_identities).
+ * (cached in app.slack_identities). A deactivated user is skipped (host_inactive).
  */
 export async function deliverSlackDm(
   sql: Sql,
@@ -63,8 +63,11 @@ export async function deliverSlackDm(
   input: { userId: string; text: string; bookingId: string; jobId: string },
   ctx: Pick<JobContext, "log">,
 ): Promise<JobResult> {
-  const [user] = await sql<{ email: string; slug: string }[]>`select email, slug from app.users where id = ${input.userId}`;
+  const [user] = await sql<{ email: string; slug: string; is_active: boolean }[]>`
+    select email, slug, is_active from app.users where id = ${input.userId}
+  `;
   if (!user) return skipped("user_not_found");
+  if (!user.is_active) return skipped("host_inactive");
 
   let slackUserId: string | null;
   try {

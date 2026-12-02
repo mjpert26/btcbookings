@@ -602,6 +602,34 @@ describe("slack_dm_send", () => {
   });
 });
 
+describe("deactivated hosts", () => {
+  it("get no reminder email, text or Slack message, and no booking notice email, for bookings they still host", async () => {
+    const { host, team, ev } = await teamSetup();
+    await sql`update app.user_settings set notify_host_by_email = true where user_id = ${host.id}`;
+    const start = futureSlot(3);
+    const res = await book(team, ev, { start });
+    await sql`update app.users set is_active = false where id = ${host.id}`;
+    const now = Date.parse(start) - 15 * 60_000;
+    const skipped = { result: { skipped: "host_inactive" } };
+
+    expect(await handleEmailSend(await job(res.bookingId, "email_send", `${res.bookingId}:host_reminder:${host.id}:15`), ctx, { now })).toEqual(skipped);
+    expect(await handleSmsSend(await job(res.bookingId, "sms_send", `${res.bookingId}:sms:${host.id}:15`), ctx, { now })).toEqual(skipped);
+    const slack = fakeSlack();
+    const dm = await job(res.bookingId, "slack_dm_send", `${res.bookingId}:slack_dm:${host.id}:15`);
+    expect(await handleSlackDm(dm, ctx, { client: slack.client, now })).toEqual(skipped);
+    const notice = { id: randomUUID(), idempotency_key: null, payload: { template: "host_booking_notice", bookingId: res.bookingId, recipient: { userId: host.id } } };
+    expect(await handleEmailSend(notice, ctx)).toEqual(skipped);
+    expect(emails).toHaveLength(0);
+    expect(texts).toHaveLength(0);
+    expect(slack.calls).toHaveLength(0);
+
+    // The merchant still gets their reminders.
+    expect(await handleSmsSend(await job(res.bookingId, "sms_send", `${res.bookingId}:sms:invitee:60`), ctx, { now: Date.parse(start) - 60 * 60_000 })).toMatchObject({
+      result: { sent: true },
+    });
+  });
+});
+
 describe("agent email reminders and partner name in merchant email", () => {
   it("emails the host a reminder with the partner and the merchant's answers", async () => {
     const { host, team, ev } = await teamSetup();

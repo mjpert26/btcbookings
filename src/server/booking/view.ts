@@ -57,6 +57,16 @@ export type BookingHostRow = {
 };
 
 /** Hosts of a booking, primary first. `activeOnly` limits to current assignments. */
+/**
+ * False for a user who was deactivated (or does not exist). Host-directed messages (reminder
+ * emails, texts and Slack messages, booking notices) are skipped for them: a departed rep
+ * still listed on bookings must not keep receiving merchant details.
+ */
+export async function isActiveUser(db: Db, userId: string): Promise<boolean> {
+  const [row] = await db<{ is_active: boolean }[]>`select is_active from app.users where id = ${userId}`;
+  return row?.is_active ?? false;
+}
+
 export async function bookingHosts(db: Db, bookingId: string, activeOnly: boolean): Promise<BookingHostRow[]> {
   return db<BookingHostRow[]>`
     select bh.user_id, u.name, u.email, u.photo_url, u.timezone, bh.role, bh.active, bh.graph_event_id, bh.team_member_id

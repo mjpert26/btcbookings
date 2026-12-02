@@ -3,7 +3,7 @@ import { z } from "zod";
 import { service, type Sql } from "@/server/db/client";
 import { isLocale, type Locale } from "@/i18n/locales";
 import { PermanentJobError, type JobContext, type JobHandler, type JobResult, type JobRow } from "@/server/jobs/types";
-import { bookingById } from "@/server/booking/view";
+import { bookingById, isActiveUser } from "@/server/booking/view";
 import { buildInviteeData } from "@/server/email/jobs";
 import { loadAgentReminderData, reminderDisabledReason, reminderSkipReason } from "@/server/email/reminders";
 import { loadReminderSettings } from "@/server/booking/side-effects";
@@ -85,6 +85,7 @@ export async function handleSmsSend(
     return send(sql, ctx, phone, body, booking.language);
   }
 
+  if (!(await isActiveUser(sql, p.recipient.userId))) return skip("host_inactive");
   const data = await loadAgentReminderData(sql, booking, p.recipient.userId, p.offsetMin, now);
   if (!data) return skip("not_a_host");
   const [settings] = await sql<{ sms_phone: string | null }[]>`

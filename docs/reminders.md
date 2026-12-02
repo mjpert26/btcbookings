@@ -61,6 +61,7 @@ Agent reminder keys do not include an assignment counter. When a host is removed
 - Reassigning a round-robin booking to another host moves the agent reminders to the new host. Removing a host from a collective booking cancels that host's reminders.
 - An Outlook change that cancels the booking (conflict policy `auto_cancel`) also cancels its pending reminders.
 - Every handler reloads the booking before sending and skips cancelled bookings, meetings that already started, starts that moved later (`start_moved`), hosts that are no longer assigned, and channels or times that were turned off.
+- Messages to a host who has been deactivated (Admin > Users) are skipped (`host_inactive`): reminder emails, texts and Slack messages, booking notice emails and Slack booking notices. Deactivation does not move their bookings; until an admin reassigns them, the merchant still gets their reminders.
 - A reminder that runs late is dropped as `stale` once it is more than half its offset, or 10 minutes if that is longer, past its send time: 12 hours for a 1 day reminder, 30 minutes for a 1 hour reminder. A backlog or a long retry therefore does not deliver several reminders at once or a "1 day" reminder minutes before the meeting.
 - Agent email and Slack reminders state the time actually left ("starts in 35 minutes") when they run more than 10 minutes late.
 - Imported (Calendly) bookings never produce reminder jobs: every job carries `payload.bookingId`, and the `jobs_skip_imported_bookings` trigger drops it.

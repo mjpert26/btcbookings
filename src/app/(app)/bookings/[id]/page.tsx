@@ -20,6 +20,9 @@ import { CancelBooking } from "./CancelBooking";
 export const metadata: Metadata = { title: "Booking" };
 
 type OutlookUpsertJob = { id: string; status: string; last_error: string | null };
+type OutlookDeleteFailure = { id: string; user_id: string; last_error: string | null };
+/** A dead Outlook job shown next to the host whose calendar it left wrong. */
+type OutlookFailure = { title: string; note: string; jobId: string; lastError: string | null };
 
 type Booking = {
   id: string;
@@ -90,12 +93,24 @@ export default async function BookingDetailPage({ params }: { params: Promise<{ 
     // Latest Outlook event write for the primary host. app.jobs is admin-only, so this goes
     // through a function that returns it to anyone who can read the booking.
     const [upsert] = await tx<OutlookUpsertJob[]>`select id, status, last_error from app.booking_outlook_upsert_job(${id})`;
-    return { b, hosts, answers, history, upsert: upsert ?? null };
+    // Dead Outlook removals, per host (FB-08).
+    const deleteFailures = await tx<OutlookDeleteFailure[]>`select id, user_id, last_error from app.booking_outlook_delete_failures(${id})`;
+    return { b, hosts, answers, history, upsert: upsert ?? null, deleteFailures };
   });
   if (!data) notFound();
-  const { b, hosts, answers, history, upsert } = data;
-  // A dead upsert means the event is missing from the primary host's calendar.
+  const { b, hosts, answers, history, upsert, deleteFailures } = data;
+  // A dead upsert left the primary host's calendar without the event (create) or with old details (update).
   const failedUpsert = upsert?.status === "dead" ? upsert : null;
+  const outlookFailure = (h: { user_id: string; role: string; active: boolean; has_event: boolean }): OutlookFailure | null => {
+    const removal = deleteFailures.find((f) => f.user_id === h.user_id);
+    if (removal) {
+      return { title: "Outlook could not remove the event", note: "The meeting is still on this calendar.", jobId: removal.id, lastError: removal.last_error };
+    }
+    if (!failedUpsert || !h.active || h.role !== "primary") return null;
+    return h.has_event
+      ? { title: "Outlook update failed", note: "The event on this calendar may show old details.", jobId: failedUpsert.id, lastError: failedUpsert.last_error }
+      : { title: "Outlook event failed", note: "The meeting is not on this calendar.", jobId: failedUpsert.id, lastError: failedUpsert.last_error };
+  };
   const zone = user.timezone;
   const imported = b.import_source === "calendly";
   const cancellable = !imported && (b.status === "confirmed" || b.status === "flagged") && new Date(b.end_at) > new Date();
@@ -169,31 +184,35 @@ export default async function BookingDetailPage({ params }: { params: Promise<{ 
             <CardHeader id="hosts-h" title="Hosts and Outlook" />
             <CardBody flush>
               <ul className="divide-y divide-border">
-                {hosts.map((h) => (
-                  <li key={h.user_id} className="px-5 py-3 text-sm">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-navy">{h.name}</span>
-                      {h.role === "collective" ? <Badge>Collective</Badge> : <Badge tone="primary">Primary</Badge>}
-                    </div>
-                    {h.active && !h.has_event && h.role === "primary" && failedUpsert ? (
-                      <div className="mt-1 space-y-2">
-                        <p className="font-medium text-danger">Outlook event failed</p>
-                        {failedUpsert.last_error ? <p className="break-words text-xs text-muted">{failedUpsert.last_error}</p> : null}
-                        {isAdmin ? (
-                          <ActionButton action={retryDeadJobAction} hidden={{ jobId: failedUpsert.id }} size="sm" pendingLabel="Retrying…">
-                            Retry Outlook event
-                          </ActionButton>
-                        ) : (
-                          <p className="text-xs text-muted">The meeting is not on this calendar. An admin can retry it from the Admin overview.</p>
-                        )}
+                {hosts.map((h) => {
+                  const failure = outlookFailure(h);
+                  return (
+                    <li key={h.user_id} className="px-5 py-3 text-sm">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-navy">{h.name}</span>
+                        {h.role === "collective" ? <Badge>Collective</Badge> : <Badge tone="primary">Primary</Badge>}
                       </div>
-                    ) : (
-                      <p className="mt-1 text-muted">
-                        {!h.active ? "Removed from this booking" : h.has_event ? "Outlook event created" : "Outlook event pending"}
-                      </p>
-                    )}
-                  </li>
-                ))}
+                      {failure ? (
+                        <div className="mt-1 space-y-2">
+                          <p className="font-medium text-danger">{failure.title}</p>
+                          {!h.active ? <p className="text-xs text-muted">Removed from this booking</p> : null}
+                          {failure.lastError ? <p className="break-words text-xs text-muted">{failure.lastError}</p> : null}
+                          {isAdmin ? (
+                            <ActionButton action={retryDeadJobAction} hidden={{ jobId: failure.jobId }} size="sm" pendingLabel="Retrying…">
+                              Retry Outlook change
+                            </ActionButton>
+                          ) : (
+                            <p className="text-xs text-muted">{failure.note} An admin can retry it from this page or the Admin overview.</p>
+                          )}
+                        </div>
+                      ) : (
+                        <p className="mt-1 text-muted">
+                          {!h.active ? "Removed from this booking" : h.has_event ? "Outlook event created" : "Outlook event pending"}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             </CardBody>
           </Card>

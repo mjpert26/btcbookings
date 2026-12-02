@@ -11,6 +11,7 @@ import {
   hostConflictSubject,
   type HostConflictData,
 } from "@/server/email/templates/host-conflict-flagged";
+import { HostOutlookFailedEmail, hostOutlookFailedSubject, type HostOutlookFailedData } from "@/server/email/templates/host-outlook-failed";
 import { inviteeSubject, type InviteeEmailData, type InviteeKind } from "@/server/email/templates/invitee";
 
 export type RenderedEmail = { subject: string; html: string; text: string };
@@ -37,6 +38,10 @@ export function renderHostNotice(data: HostNoticeData): Promise<RenderedEmail> {
 
 export function renderHostConflict(data: HostConflictData): Promise<RenderedEmail> {
   return finish(hostConflictSubject(data).subject, HostConflictFlaggedEmail(data));
+}
+
+export function renderHostOutlookFailed(data: HostOutlookFailedData): Promise<RenderedEmail> {
+  return finish(hostOutlookFailedSubject(data).subject, HostOutlookFailedEmail(data));
 }
 
 export function renderHostReminder(data: HostReminderData): Promise<RenderedEmail> {

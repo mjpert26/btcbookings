@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import { service, type Sql } from "@/server/db/client";
+import { service, withUser, type Sql } from "@/server/db/client";
 import { env } from "@/server/env";
 import { decryptSecret } from "@/server/crypto/aes";
 import { isLocale, pickLocalized, type Locale } from "@/i18n/locales";
@@ -8,7 +8,14 @@ import { DeferJobError, PermanentJobError, type JobContext, type JobHandler, typ
 import { bookingById, bookingHosts, eventInfo, type BookingRow } from "@/server/booking/view";
 import { eventPath } from "@/server/booking/load";
 import { redactEmail, sendEmail, type OutgoingEmail } from "@/server/email/send";
-import { renderHostConflict, renderHostNotice, renderHostReminder, renderInviteeEmail, type RenderedEmail } from "@/server/email/render";
+import {
+  renderHostConflict,
+  renderHostNotice,
+  renderHostOutlookFailed,
+  renderHostReminder,
+  renderInviteeEmail,
+  type RenderedEmail,
+} from "@/server/email/render";
 import { partnerNameForEventType } from "@/server/email/partner";
 import { loadAgentReminderData, reminderDisabledReason, reminderSkipReason } from "@/server/email/reminders";
 import { loadReminderSettings } from "@/server/booking/side-effects";
@@ -23,10 +30,12 @@ const payloadSchema = z.object({
     "host_conflict_flagged",
     "host_booking_notice",
     "host_booking_reminder",
+    "host_outlook_failed",
   ]),
   bookingId: z.uuid(),
   recipient: z.union([z.literal("invitee"), z.object({ userId: z.uuid() })]),
   offsetMin: z.number().int().positive().optional(),
+  outlook: z.object({ operation: z.enum(["create", "update", "remove"]), jobId: z.uuid() }).optional(),
 });
 
 type Payload = z.infer<typeof payloadSchema>;
@@ -92,6 +101,7 @@ export function skipReason(p: Payload, b: BookingRow, now: number): string | nul
     case "host_booking_reminder":
       return reminderSkipReason("agent", b, p.offsetMin, now);
     case "host_booking_notice":
+    case "host_outlook_failed":
       return null;
     case "host_conflict_flagged":
       return b.status === "flagged" ? null : `status_${b.status}`;
@@ -164,6 +174,28 @@ async function hostEmail(sql: Sql, p: Payload, b: BookingRow, userId: string, no
   if (!host) return null;
   const info = await eventInfo(sql, b.event_type_id);
   const dashboardUrl = `${env().APP_BASE_URL}/dashboard`;
+  if (p.template === "host_outlook_failed") {
+    if (!p.outlook) throw new PermanentJobError("host_outlook_failed needs payload.outlook");
+    // A host removed from the booking can no longer open it, so they get the dashboard link.
+    const canOpen = await withUser(userId, async (tx) => (await tx<{ ok: boolean }[]>`select app.can_read_booking(${b.id}) as ok`)[0]?.ok ?? false);
+    return {
+      to: host.email,
+      rendered: await renderHostOutlookFailed({
+        operation: p.outlook.operation,
+        removeReason:
+          p.outlook.operation !== "remove" ? null : b.status === "cancelled" ? "cancelled" : b.status === "rescheduled" ? "rescheduled" : "host_removed",
+        hostName: host.name,
+        eventName: info?.name ?? "",
+        start: b.start_at,
+        end: b.end_at,
+        timezone: host.timezone,
+        inviteeName: b.invitee_name,
+        bookingUrl: canOpen ? `${env().APP_BASE_URL}/bookings/${b.id}` : null,
+        dashboardUrl,
+        logoUrl: logoUrl(),
+      }),
+    };
+  }
   if (p.template === "host_conflict_flagged") {
     const [row] = await sql<{ flagged_reason: string | null }[]>`select flagged_reason from app.bookings where id = ${b.id}`;
     return {
@@ -232,7 +264,7 @@ export async function handleEmailSend(
   let email: OutgoingEmail;
   const idempotencyKey = `email_send:${job.idempotency_key ?? job.id}`;
   if (p.recipient === "invitee") {
-    if (p.template === "host_booking_notice" || p.template === "host_conflict_flagged" || p.template === "host_booking_reminder") {
+    if (p.template.startsWith("host_")) {
       throw new PermanentJobError("Host template addressed to the invitee");
     }
     if (await awaitingTeamsLink(sql, p, booking, now)) {
@@ -242,6 +274,12 @@ export async function handleEmailSend(
     const rendered = await inviteeEmail(sql, p, booking);
     email = { to: booking.invitee_email, ...rendered, idempotencyKey, tag: p.template };
   } else {
+    if (p.template === "host_outlook_failed" && p.outlook) {
+      // An admin may have retried the job successfully before this email went out. A retry
+      // still in progress may die again, so the email goes out then.
+      const [failed] = await sql<{ status: string }[]>`select status from app.jobs where id = ${p.outlook.jobId}`;
+      if (failed?.status === "succeeded") return skip("outlook_job_recovered");
+    }
     const host = await hostEmail(sql, p, booking, p.recipient.userId, now);
     if (!host) return skip("not_a_host");
     email = { to: host.to, ...host.rendered, idempotencyKey, tag: p.template };

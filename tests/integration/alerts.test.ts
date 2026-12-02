@@ -8,7 +8,7 @@ import { logError } from "@/server/errors/log";
 import { runJobs } from "@/server/jobs/worker";
 import { jobHandlers, mainWorkerKinds } from "@/server/jobs/registry";
 import { PermanentJobError, type JobRow } from "@/server/jobs/types";
-import { emailHandlers } from "@/server/email/jobs";
+import { emailHandlers, handleEmailSend } from "@/server/email/jobs";
 import { setEmailTransport, type OutgoingEmail } from "@/server/email/send";
 import { cancelPendingReminders } from "@/server/booking/side-effects";
 import { createSlackClient } from "@/server/slack/client";
@@ -330,18 +330,27 @@ describe("alert selection", () => {
 });
 
 describe("FB-08: hosts are told when their Outlook event job dies", () => {
-  it("sends the host_booking_notice for a dead upsert and a dead delete of a cancelled booking, whatever the host's setting", async () => {
+  type OutlookNotice = { payload: { recipient: { userId: string }; bookingId: string; outlook: { operation: string; jobId: string } }; idempotency_key: string };
+  const outlookNotices = async () => (await emailJobs("host_outlook_failed")) as unknown as OutlookNotice[];
+  const bookingLink = (id: string) => `http://localhost:3000/bookings/${id}`;
+
+  it("emails the dedicated alert for a failed create and a failed removal of a cancelled booking, whatever the host's setting", async () => {
     const a = await host({ name: "Upsert Host" });
     const b = await host({ name: "Delete Host" });
     const live = await upcomingBooking(a.id);
     const cancelled = await upcomingBooking(b.id, "cancelled");
-    await deadJob({ kind: "graph_event_upsert", bookingId: live, payload: { bookingId: live }, lastError: "Outlook connection unavailable" });
+    const upsertJob = await deadJob({ kind: "graph_event_upsert", bookingId: live, payload: { bookingId: live }, lastError: "Outlook connection unavailable" });
     await deadJob({ kind: "graph_event_delete", bookingId: cancelled, payload: { bookingId: cancelled, userId: b.id, graphEventId: "AAMk1" } });
 
     const report = await runAlerts({ target: SLACK });
     expect(report.hostNotices).toBe(2);
-    const notices = await emailJobs("host_booking_notice");
+    const notices = await outlookNotices();
     expect(notices.map((n) => n.payload.recipient.userId).sort()).toEqual([a.id, b.id].sort());
+    expect(notices.find((n) => n.payload.recipient.userId === a.id)!.payload.outlook).toEqual({ operation: "create", jobId: upsertJob });
+    expect(notices.map((n) => n.idempotency_key).sort()).toEqual(
+      [`${live}:host_notice:outlook_create_failed:${a.id}`, `${cancelled}:host_notice:outlook_remove_failed:${b.id}`].sort(),
+    );
+    expect(await emailJobs("host_booking_notice")).toHaveLength(0);
     const [alert] = await alertJobs();
     expect(alert.payload.text).toContain("graph_event_upsert: 1 job dead");
     expect(alert.payload.text).toContain("graph_event_delete: 1 job dead");
@@ -349,8 +358,21 @@ describe("FB-08: hosts are told when their Outlook event job dies", () => {
 
     await runJobs(emailHandlers, { sql, deadlineMs: 5000 });
     expect(sent.map((e) => e.to).sort()).toEqual([a.email, b.email].sort());
-    expect(sent.find((e) => e.to === a.email)!.subject).toMatch(/^New booking: /);
-    expect(sent.find((e) => e.to === b.email)!.subject).toMatch(/^Cancelled: /);
+    const created = sent.find((e) => e.to === a.email)!;
+    expect(created.subject).toMatch(/^Outlook could not update your calendar: .+ with Jane Invitee on /);
+    expect(created.html).toContain("Outlook could not update your calendar");
+    expect(created.text).toContain("could not add this meeting to your Outlook calendar");
+    expect(created.text).toContain("Adding the meeting to your Outlook calendar");
+    expect(created.text).toContain("Jane Invitee");
+    expect(created.html).toContain(bookingLink(live));
+    expect(created.text).toContain("An admin can retry the Outlook change from the booking page.");
+    expect(created.text).toContain("whatever their notification settings");
+    expect(created.html).not.toContain("jane@example.com");
+    const removed = sent.find((e) => e.to === b.email)!;
+    expect(removed.subject).toMatch(/^Outlook could not update your calendar: /);
+    expect(removed.text).toContain("This meeting was cancelled, but BTC Scheduling could not remove it from your Outlook calendar.");
+    expect(removed.text).toContain("Removing the meeting from your Outlook calendar");
+    expect(removed.html).toContain(bookingLink(cancelled));
   });
 
   it("reports an upsert the worker gave up on because the host's connection is broken", async () => {
@@ -369,24 +391,38 @@ describe("FB-08: hosts are told when their Outlook event job dies", () => {
     expect(alert.payload.text).toContain('graph_event_upsert: 1 job dead. Last error: "Outlook connection unavailable');
   });
 
-  it("does not email for ended bookings, removed hosts on live bookings, or a second death of the same booking", async () => {
-    const h = await host();
-    const ended = await upcomingBooking(h.id, "confirmed", -2);
-    await deadJob({ kind: "graph_event_upsert", bookingId: ended, payload: { bookingId: ended } });
-    // A delete for a host removed from a live booking (reassignment): the notice would read as a new booking.
-    const live = await upcomingBooking(h.id);
-    await deadJob({ kind: "graph_event_delete", bookingId: live, payload: { bookingId: live, userId: h.id, graphEventId: null } });
-    expect((await runAlerts({ target: SLACK })).hostNotices).toBe(0);
+  it("tells a host removed from a live booking that the meeting is still on their calendar, without a booking link they cannot open", async () => {
+    const removed = await host({ name: "Removed Host" });
+    const stays = await host({ name: "New Host" });
+    const et = await makeIndividualEventType(sql, stays.id);
+    const start = inDays(3);
+    const live = await makeBooking(sql, {
+      eventTypeId: et,
+      start,
+      end: new Date(start.getTime() + 1800_000),
+      hosts: [{ userId: stays.id }, { userId: removed.id, role: "collective", graphEventId: "AAMk-old" }],
+    });
+    // Round-robin reassignment or collective removal: inactive, and no longer able to read the booking.
+    await sql`update app.booking_hosts set active = false, reassigned_at = now() where booking_id = ${live} and user_id = ${removed.id}`;
+    await deadJob({ kind: "graph_event_delete", bookingId: live, payload: { bookingId: live, userId: removed.id, graphEventId: "AAMk-old" } });
+    // A delete for a host who is still an active host of a live booking no longer applies.
+    await deadJob({ kind: "graph_event_delete", bookingId: live, payload: { bookingId: live, userId: stays.id, graphEventId: null } });
 
-    const again = await upcomingBooking(h.id, "confirmed", 5);
-    await deadJob({ kind: "graph_event_upsert", bookingId: again, payload: { bookingId: again } });
-    expect((await runAlerts({ target: SLACK })).hostNotices).toBe(1);
-    await deadJob({ kind: "graph_event_upsert", bookingId: again, payload: { bookingId: again }, attempts: 3 });
-    expect(await runAlerts({ target: SLACK })).toMatchObject({ deadJobs: 1, hostNotices: 0 });
-    expect(await emailJobs("host_booking_notice")).toHaveLength(1);
+    expect(await runAlerts({ target: SLACK })).toMatchObject({ deadJobs: 2, hostNotices: 1 });
+    const [notice] = await outlookNotices();
+    expect(notice.payload.recipient.userId).toBe(removed.id);
+    expect(notice.payload.outlook.operation).toBe("remove");
+
+    await runJobs(emailHandlers, { sql, deadlineMs: 5000 });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].to).toBe(removed.email);
+    expect(sent[0].text).toContain("You no longer host this meeting, but BTC Scheduling could not remove it from your Outlook calendar.");
+    expect(sent[0].text).toContain("An admin can retry the Outlook change from the Admin overview.");
+    expect(sent[0].html).not.toContain(bookingLink(live));
+    expect(sent[0].html).toContain("http://localhost:3000/dashboard");
   });
 
-  it("does not email the host when the failed upsert was an update of an event already on their calendar", async () => {
+  it("emails a failed update of an event already on the calendar, and a failed removal of the old time of a rescheduled booking", async () => {
     const h = await host();
     const et = await makeIndividualEventType(sql, h.id);
     const start = inDays(3);
@@ -397,11 +433,41 @@ describe("FB-08: hosts are told when their Outlook event job dies", () => {
       hosts: [{ userId: h.id, graphEventId: "AAMk-existing" }],
     });
     await deadJob({ kind: "graph_event_upsert", bookingId: booking, payload: { bookingId: booking } });
-    expect(await runAlerts({ target: SLACK })).toMatchObject({ deadJobs: 1, hostNotices: 0, queued: true });
-    expect(await emailJobs("host_booking_notice")).toHaveLength(0);
+    const moved = await upcomingBooking(h.id, "confirmed", 4);
+    await sql`update app.bookings set status = 'rescheduled' where id = ${moved}`;
+    await sql`update app.booking_hosts set active = false where booking_id = ${moved}`;
+    await deadJob({ kind: "graph_event_delete", bookingId: moved, payload: { bookingId: moved, userId: h.id, graphEventId: "AAMk-moved" } });
+
+    expect(await runAlerts({ target: SLACK })).toMatchObject({ deadJobs: 2, hostNotices: 2, queued: true });
+    expect((await outlookNotices()).map((n) => n.payload.outlook.operation).sort()).toEqual(["remove", "update"]);
+    await runJobs(emailHandlers, { sql, deadlineMs: 5000 });
+    const texts = sent.map((e) => e.text).join("\n");
+    expect(texts).toContain("could not update this meeting on your Outlook calendar. The event on your calendar may show old details");
+    expect(texts).toContain("Updating the meeting on your Outlook calendar");
+    expect(texts).toContain("This meeting moved to another time, but BTC Scheduling could not remove the old time from your Outlook calendar.");
     const [alert] = await alertJobs();
     expect(alert.payload.text).toContain("graph_event_upsert: 1 job dead");
-    expect(alert.payload.text).not.toContain("emailed");
+  });
+
+  it("does not email for ended bookings or a second death of the same booking, and skips the email once the job was retried", async () => {
+    const h = await host();
+    const ended = await upcomingBooking(h.id, "confirmed", -2);
+    await deadJob({ kind: "graph_event_upsert", bookingId: ended, payload: { bookingId: ended } });
+    expect((await runAlerts({ target: SLACK })).hostNotices).toBe(0);
+
+    const again = await upcomingBooking(h.id, "confirmed", 5);
+    const first = await deadJob({ kind: "graph_event_upsert", bookingId: again, payload: { bookingId: again } });
+    expect((await runAlerts({ target: SLACK })).hostNotices).toBe(1);
+    await deadJob({ kind: "graph_event_upsert", bookingId: again, payload: { bookingId: again }, attempts: 3 });
+    expect(await runAlerts({ target: SLACK })).toMatchObject({ deadJobs: 1, hostNotices: 0 });
+    expect(await outlookNotices()).toHaveLength(1);
+
+    // An admin retried the job and it succeeded before the email went out.
+    await sql`update app.jobs set status = 'succeeded' where id = ${first}`;
+    const [email] = await sql<{ id: string; payload: Record<string, unknown>; idempotency_key: string }[]>`
+      select id, payload, idempotency_key from app.jobs where kind = 'email_send' and payload ->> 'template' = 'host_outlook_failed'`;
+    expect(await handleEmailSend(email, ctx, { sql })).toEqual({ result: { skipped: "outlook_job_recovered" } });
+    expect(sent).toHaveLength(0);
   });
 });
 
@@ -581,6 +647,30 @@ describe("failure visibility", () => {
     expect(await state(admin.id)).toHaveLength(1);
     expect(await state(stranger.id)).toEqual([]);
     expect(await withUser(stranger.id, (tx) => tx`select id from app.jobs`)).toEqual([]);
+  });
+
+  it("shows the latest failed Outlook removal of each host to people who can read the booking", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const rep = await host();
+    const other = await host();
+    const stranger = await makeUser(sql);
+    const booking = await upcomingBooking(rep.id, "cancelled");
+    const del = (userId: string, status: string, lastError: string | null, minutesAgo: number) => sql`
+      insert into app.jobs (kind, payload, status, last_error, booking_id, created_at)
+      values ('graph_event_delete', ${sql.json({ bookingId: booking, userId, graphEventId: "AAMk" })}, ${status}, ${lastError}, ${booking},
+              now() - make_interval(mins => ${minutesAgo}))
+      returning id`;
+    // rep: an old dead attempt, then a newer one that also died.
+    await del(rep.id, "dead", "older", 30);
+    const [latest] = await del(rep.id, "dead", "Graph 503", 5);
+    // other: died, then a later delete succeeded.
+    await del(other.id, "dead", "gone", 30);
+    await del(other.id, "succeeded", null, 5);
+
+    const failures = (userId: string) =>
+      withUser(userId, (tx) => tx<{ id: string; user_id: string; last_error: string }[]>`select id, user_id, last_error from app.booking_outlook_delete_failures(${booking})`);
+    expect(await failures(admin.id)).toEqual([{ id: latest.id, user_id: rep.id, last_error: "Graph 503" }]);
+    expect(await failures(stranger.id)).toEqual([]);
   });
 
   it("records when a connection's status changes, not when other columns change", async () => {

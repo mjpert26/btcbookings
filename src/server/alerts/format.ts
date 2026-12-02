@@ -19,7 +19,7 @@ export type DeadJobAlert = {
   /** The mailbox owner of a graph_delta_sync job. */
   userId: string | null;
   userName: string | null;
-  /** FB-08: the host of a dead Outlook event job was emailed a host_booking_notice. */
+  /** FB-08: the host of a dead Outlook event job was emailed (host_outlook_failed). */
   hostEmailed: boolean;
 };
 

@@ -75,6 +75,16 @@ where kind = 'graph_event_upsert' and status = 'dead'
     where h.user_id = '<user id>' and b.status = 'confirmed' and b.start_at > now());
 ```
 
+## Outlook event job dead (host emailed)
+
+When a `graph_event_upsert` or `graph_event_delete` job goes dead, the alerts cron (`/api/cron/alerts`, every 10 minutes) lists it in the admin Slack alert and emails the host whose calendar is now wrong the **Outlook could not update your calendar** email (template `host_outlook_failed`, English), whatever their notification settings. It names the meeting, its time in the host's zone, the invitee's name and what failed:
+
+- **create**: a dead upsert on a live booking whose primary host has no Outlook event. The meeting is not on their calendar, and the invitee has no Outlook invitation.
+- **update**: a dead upsert on a live booking whose primary host has an event. The event may show old details.
+- **remove**: a dead delete after the booking was cancelled or rescheduled, or after the host was removed from a booking that goes ahead (round-robin reassignment or collective removal). The meeting is still on their calendar.
+
+The email links to the booking (`/bookings/{id}`), which shows the failure next to the host with **Retry Outlook change** for admins. A host removed from the booking can no longer open it, so their email points to the Admin overview, which lists retryable dead jobs. One email goes out per booking, operation and host; none for bookings that have ended or hosts who are no longer active users. If an admin retry of the job has succeeded before the email is sent, the email is skipped (`outlook_job_recovered`).
+
 ---
 
 ## Queue sync stale or the safety rail tripped

@@ -34,12 +34,15 @@ export type JobPayloads = {
       | "booking_reminder"
       | "host_conflict_flagged"
       | "host_booking_notice"
-      | "host_booking_reminder";
+      | "host_booking_reminder"
+      | "host_outlook_failed";
     bookingId: string;
     /** "invitee" or a user id for host-facing mail. */
     recipient: "invitee" | { userId: string };
     /** Reminder offset in minutes, for booking_reminder and host_booking_reminder. */
     offsetMin?: number;
+    /** host_outlook_failed: what the dead Outlook job tried to do, and that job's id. */
+    outlook?: { operation: "create" | "update" | "remove"; jobId: string };
   };
   /** isReschedule: the job of a rescheduled booking, which only updates an existing Lead. */
   sf_lead_create: { bookingId: string; isReschedule?: boolean };

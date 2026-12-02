@@ -35,7 +35,7 @@ import {
  *    each is reported once even when runs overlap.
  * 3. Enqueues one slack_admin_alert job with the message (when the admin channel and the bot
  *    token are set), a reconnect email to each host whose connection broke, and, for dead
- *    Outlook event jobs, the host_booking_notice email to the host regardless of their
+ *    Outlook event jobs, the host_outlook_failed email to the host regardless of their
  *    notification setting (FB-08).
  *
  * Dead delta syncs are reported once per mailbox and failure streak (see deadJobKey), and
@@ -142,35 +142,49 @@ async function newDeadJobs(tx: Tx): Promise<DeadRow[]> {
 }
 
 /**
- * FB-08: emails the host of a dead Outlook event job the host_booking_notice, whatever their
- * notification setting, so they know their calendar is wrong. An upsert notice goes out while
- * the booking is live and the meeting is missing from the host's calendar (no Outlook event
- * stored for them; a failed update of an existing event, such as a co-host change, sends
- * none); a delete notice only when the booking was cancelled (the meeting is still on the
- * calendar). Nothing is sent for bookings that have ended or hosts who are no longer active.
- * One notice per booking, kind and host. Returns whether a notice was enqueued.
+ * FB-08: emails the host of a dead Outlook event job the host_outlook_failed alert, whatever
+ * their notification setting, so they know their calendar is wrong. What failed:
+ * - create: a dead upsert on a live booking whose primary host has no Outlook event stored;
+ * - update: a dead upsert on a live booking whose primary host has an event (it may show old
+ *   details, for example after a co-host change);
+ * - remove: a dead delete, when the booking was cancelled or rescheduled, or the host was
+ *   removed from a booking that goes ahead (the meeting is still on their calendar).
+ * Nothing is sent for bookings that have ended or hosts who are no longer active users. One
+ * email per booking, operation and host. Returns whether an email was enqueued.
  */
 async function notifyHost(tx: Tx, job: DeadRow): Promise<boolean> {
   if (!job.booking_id || (job.kind !== "graph_event_upsert" && job.kind !== "graph_event_delete")) return false;
   const hostId = await outlookJobHostId(tx, job);
   if (!hostId) return false;
-  const [b] = await tx<{ status: string; upcoming: boolean; host_active: boolean; has_event: boolean }[]>`
+  const [b] = await tx<{ status: string; upcoming: boolean; host_active: boolean; on_booking: boolean; has_event: boolean }[]>`
     select b.status, b.end_at > now() as upcoming, u.is_active as host_active,
-           exists (
-             select 1 from app.booking_hosts bh
-             where bh.booking_id = b.id and bh.user_id = u.id and bh.graph_event_id is not null
-           ) as has_event
-    from app.bookings b join app.users u on u.id = ${hostId}
+           coalesce(bh.active, false) as on_booking, (bh.graph_event_id is not null) as has_event
+    from app.bookings b
+    join app.users u on u.id = ${hostId}
+    left join app.booking_hosts bh on bh.booking_id = b.id and bh.user_id = u.id
     where b.id = ${job.booking_id}
   `;
   if (!b || !b.upcoming || !b.host_active) return false;
-  const upsert = job.kind === "graph_event_upsert";
-  if (upsert ? !["confirmed", "flagged"].includes(b.status) || b.has_event : b.status !== "cancelled") return false;
-  const payload: JobPayloads["email_send"] = { template: "host_booking_notice", bookingId: job.booking_id, recipient: { userId: hostId } };
+  const live = b.status === "confirmed" || b.status === "flagged";
+  let operation: "create" | "update" | "remove";
+  if (job.kind === "graph_event_upsert") {
+    if (!live) return false;
+    operation = b.has_event ? "update" : "create";
+  } else {
+    // A delete for a host who is again an active host of a live booking no longer applies.
+    if (live && b.on_booking) return false;
+    operation = "remove";
+  }
+  const payload: JobPayloads["email_send"] = {
+    template: "host_outlook_failed",
+    bookingId: job.booking_id,
+    recipient: { userId: hostId },
+    outlook: { operation, jobId: job.id },
+  };
   const id = await enqueue(tx, {
     kind: "email_send",
     payload,
-    idempotencyKey: `${job.booking_id}:host_notice:outlook_${upsert ? "upsert" : "delete"}_failed:${hostId}`,
+    idempotencyKey: `${job.booking_id}:host_notice:outlook_${operation}_failed:${hostId}`,
     bookingId: job.booking_id,
   });
   return id !== null;

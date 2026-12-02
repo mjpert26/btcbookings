@@ -2,7 +2,8 @@ import "server-only";
 import { NextResponse } from "next/server";
 import { env } from "@/server/env";
 import { sha256Hex } from "@/server/crypto/random";
-import { rateLimit } from "@/server/http/rate-limit";
+import { peekRateLimit, rateLimit } from "@/server/http/rate-limit";
+import { logErrorAfterResponse } from "@/server/errors/log";
 import { BookingError } from "@/server/booking/types";
 
 /** Helpers shared by the public booking API routes (/api/public/*). */
@@ -63,6 +64,61 @@ export async function limit(rules: { key: string; max: number; windowSeconds: nu
     }
   }
   return null;
+}
+
+const DAY_SECONDS = 86_400;
+
+/** A ceiling per UTC day. `description` names what is counted, for the error log entry. */
+export type DailyCap = { key: string; max: number; description: string };
+
+class DailyCapReached extends Error {
+  override name = "DailyCapReached";
+}
+
+/**
+ * Records that a daily cap refused a request: one error log entry per cap per UTC day, with a
+ * fingerprint that is stable per cap, so an exhausted cap is visible in Admin > Errors. Only the
+ * first refusal of the day writes; later ones return after one marker update. Never throws.
+ */
+export async function reportDailyCapReached(cap: DailyCap, route: string): Promise<void> {
+  try {
+    const first = await rateLimit(`cap-alert:${cap.key}`, 1, DAY_SECONDS);
+    if (!first.allowed) return;
+    console.warn("[daily-cap] reached", { cap: cap.key, max: cap.max });
+    await logErrorAfterResponse(new DailyCapReached(`Daily cap reached: ${cap.description} (${cap.max} per UTC day)`), {
+      source: "route",
+      route,
+      method: "POST",
+      context: { cap: cap.key, max: cap.max },
+    });
+  } catch {
+    console.error("[daily-cap] could not record a reached cap");
+  }
+}
+
+/**
+ * Checks caps that count completed actions, without counting this request. Returns a 429 with
+ * Retry-After (the end of the UTC day) for the first cap already reached. Call countDailyCaps()
+ * once the action has succeeded.
+ */
+export async function checkDailyCaps(caps: DailyCap[], route: string): Promise<NextResponse | null> {
+  for (const cap of caps) {
+    const res = await peekRateLimit(cap.key, cap.max, DAY_SECONDS);
+    if (!res.allowed) {
+      await reportDailyCapReached(cap, route);
+      return jsonError(429, "rate_limited", {}, { "Retry-After": String(res.retryAfterSeconds) });
+    }
+  }
+  return null;
+}
+
+/** Counts one completed action against each cap. A failure is logged and never fails the request. */
+export async function countDailyCaps(caps: DailyCap[]): Promise<void> {
+  try {
+    for (const cap of caps) await rateLimit(cap.key, cap.max, DAY_SECONDS);
+  } catch (err) {
+    console.error(`[daily-cap] could not count a completed action: ${(err as Error)?.name ?? "Error"}`);
+  }
 }
 
 export function emailKey(email: string): string {

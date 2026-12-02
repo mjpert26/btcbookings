@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { clientIp, hashIp } from "@/server/http/ip";
-import { verifyTurnstile } from "@/server/http/turnstile";
+import { reportTurnstileFailure, verifyTurnstile } from "@/server/http/turnstile";
 import { cancelByInvitee, getBookingByToken, rescheduleByInvitee, rescheduleSlots } from "@/server/booking/manage";
 import { bookingOptions } from "@/server/booking/providers";
 import { manageRequestSchema } from "@/server/booking/validation";
@@ -32,8 +32,12 @@ export async function POST(req: NextRequest) {
   if (limited) return limited;
 
   if (write) {
-    const turnstile = await verifyTurnstile(body.turnstileToken, { action: body.action === "cancel" ? "cancel" : "reschedule", remoteIp: clientIp(req.headers) });
-    if (!turnstile.ok) return jsonError(400, "verification_failed");
+    const action = body.action === "cancel" ? "cancel" : "reschedule";
+    const turnstile = await verifyTurnstile(body.turnstileToken, { action, remoteIp: clientIp(req.headers) });
+    if (!turnstile.ok) {
+      await reportTurnstileFailure(turnstile.reason, { action, route: "/api/public/manage" });
+      return jsonError(400, "verification_failed");
+    }
   }
 
   try {

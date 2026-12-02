@@ -3,13 +3,13 @@ import StaggeredText from "@/components/reactbits/StaggeredText";
 import { BTC_AURORA_BANNER } from "@/components/reactbits/aurora-presets";
 import Link from "next/link";
 import { cache } from "react";
-import { notFound } from "next/navigation";
+import { notFound, permanentRedirect } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 import type { Metadata } from "next";
 import { service } from "@/server/db/client";
 import { turnstileSiteKey } from "@/server/settings/integrations";
 import { isLocale, type Locale } from "@/i18n/locales";
-import { listPublicEventTypes, loadPublicEventType, toPublicEventType } from "@/server/booking/load";
+import { calendlySlugTarget, listPublicEventTypes, loadPublicEventType, toPublicEventType } from "@/server/booking/load";
 import { slugSchema } from "@/server/booking/validation";
 import type { OwnerRef } from "@/server/booking/types";
 import { brand } from "@/theme/brand";
@@ -23,6 +23,27 @@ import { Avatar, Card, IconClock, IconLocation } from "./bits";
 
 function validRef(kind: "user" | "team", slug: string): OwnerRef | null {
   return slugSchema.safeParse(slug).success ? { kind, slug } : null;
+}
+
+type SearchParams = Record<string, string | string[] | undefined>;
+
+function queryString(searchParams: SearchParams): string {
+  const q = new URLSearchParams();
+  for (const [key, value] of Object.entries(searchParams)) {
+    for (const v of Array.isArray(value) ? value : value === undefined ? [] : [value]) q.append(key, v);
+  }
+  const s = q.toString();
+  return s ? `?${s}` : "";
+}
+
+/**
+ * Calendly links have the form /{name}-bigthinkcapital[/...], and BTC Scheduler user slugs
+ * drop the suffix. When no user has the suffixed slug, the address moves permanently to the
+ * same path without it, keeping the query string. Returns normally for any other slug.
+ */
+export async function redirectCalendlyAddress(userSlug: string, rest: string[], searchParams: SearchParams): Promise<void> {
+  const target = await calendlySlugTarget(service(), userSlug);
+  if (target) permanentRedirect(["", target, ...rest.map(encodeURIComponent)].join("/") + queryString(searchParams));
 }
 
 const loadEvent = cache(async function loadEvent(kind: "user" | "team", ownerSlug: string, eventSlug: string, language: Locale) {

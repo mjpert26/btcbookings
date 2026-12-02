@@ -43,6 +43,25 @@ export function isCancelledReminder(kind: string, lastError: string | null): boo
   );
 }
 
+/** Job statuses of an Outlook job that is still open or has succeeded. */
+export const OPEN_OR_SUCCEEDED = ["pending", "running", "failed", "succeeded"] as const;
+
+/**
+ * SQL condition on an Outlook event job aliased `j`: a later job of the same kind for the same
+ * booking (for a delete, also for the same host) has one of `statuses`. A dead job with a later
+ * job that succeeded no longer describes the calendar (for example the reconcile cron
+ * re-queued the upsert and it created the event); with a later job still open, that job's own
+ * outcome is what counts.
+ */
+export function laterOutlookJob(db: Db, statuses: readonly string[]) {
+  return db`exists (
+    select 1 from app.jobs n
+    where n.kind = j.kind and n.booking_id = j.booking_id and n.created_at > j.created_at
+      and n.status::text = any(${[...statuses]}::text[])
+      and (j.kind <> 'graph_event_delete' or n.payload ->> 'userId' = j.payload ->> 'userId')
+  )`;
+}
+
 /** SQL condition on app.jobs aliased `j`: false for reminders that were cancelled on purpose. */
 export function notCancelledReminder(db: Db) {
   return db`not (j.kind = any(${[...REMINDER_JOB_KINDS]}::text[]) and coalesce(j.last_error, '') = any(${[...CANCELLED_REMINDER_ERRORS]}::text[]))`;

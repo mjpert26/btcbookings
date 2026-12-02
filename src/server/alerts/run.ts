@@ -19,7 +19,9 @@ import {
   ALERT_STATE_RETENTION_DAYS,
   DELTA_KIND,
   DELTA_STALE_MS,
+  OPEN_OR_SUCCEEDED,
   UNALERTED_DEAD_KINDS,
+  laterOutlookJob,
   notCancelledReminder,
 } from "@/server/alerts/rules";
 
@@ -149,13 +151,17 @@ async function newDeadJobs(tx: Tx): Promise<DeadRow[]> {
  *   details, for example after a co-host change);
  * - remove: a dead delete, when the booking was cancelled or rescheduled, or the host was
  *   removed from a booking that goes ahead (the meeting is still on their calendar).
- * Nothing is sent for bookings that have ended or hosts who are no longer active users. One
- * email per booking, operation and host. Returns whether an email was enqueued.
+ * Nothing is sent for bookings that have ended or hosts who are no longer active users, or
+ * when a later job of the same kind for the booking (and host) has succeeded or is still open:
+ * the calendar was repaired, or that job's own death is reported. One email per booking,
+ * operation and host. Returns whether an email was enqueued.
  */
 async function notifyHost(tx: Tx, job: DeadRow): Promise<boolean> {
   if (!job.booking_id || (job.kind !== "graph_event_upsert" && job.kind !== "graph_event_delete")) return false;
   const hostId = await outlookJobHostId(tx, job);
   if (!hostId) return false;
+  const [later] = await tx<{ yes: boolean }[]>`select ${laterOutlookJob(tx, OPEN_OR_SUCCEEDED)} as yes from app.jobs j where j.id = ${job.id}`;
+  if (later?.yes) return false;
   const [b] = await tx<{ status: string; upcoming: boolean; host_active: boolean; on_booking: boolean; has_event: boolean }[]>`
     select b.status, b.end_at > now() as upcoming, u.is_active as host_active,
            coalesce(bh.active, false) as on_booking, (bh.graph_event_id is not null) as has_event

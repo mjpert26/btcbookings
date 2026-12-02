@@ -20,6 +20,7 @@ import { partnerNameForEventType } from "@/server/email/partner";
 import { loadAgentReminderData, reminderDisabledReason, reminderSkipReason } from "@/server/email/reminders";
 import { loadReminderSettings } from "@/server/booking/side-effects";
 import type { InviteeEmailData, InviteeKind } from "@/server/email/templates/invitee";
+import { laterOutlookJob } from "@/server/alerts/rules";
 
 const payloadSchema = z.object({
   template: z.enum([
@@ -275,10 +276,13 @@ export async function handleEmailSend(
     email = { to: booking.invitee_email, ...rendered, idempotencyKey, tag: p.template };
   } else {
     if (p.template === "host_outlook_failed" && p.outlook) {
-      // An admin may have retried the job successfully before this email went out. A retry
-      // still in progress may die again, so the email goes out then.
-      const [failed] = await sql<{ status: string }[]>`select status from app.jobs where id = ${p.outlook.jobId}`;
-      if (failed?.status === "succeeded") return skip("outlook_job_recovered");
+      // An admin may have retried the job, or a later job (the reconcile cron) repaired the
+      // calendar, before this email went out. A job still in progress may die again, so the
+      // email goes out then.
+      const [state] = await sql<{ recovered: boolean }[]>`
+        select (j.status = 'succeeded' or ${laterOutlookJob(sql, ["succeeded"])}) as recovered from app.jobs j where j.id = ${p.outlook.jobId}
+      `;
+      if (state?.recovered) return skip("outlook_job_recovered");
     }
     if (!(await isActiveUser(sql, p.recipient.userId))) return skip("host_inactive");
     const host = await hostEmail(sql, p, booking, p.recipient.userId, now);

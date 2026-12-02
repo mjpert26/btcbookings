@@ -449,6 +449,39 @@ describe("FB-08: hosts are told when their Outlook event job dies", () => {
     expect(alert.payload.text).toContain("graph_event_upsert: 1 job dead");
   });
 
+  it("does not email about a dead upsert that a newer upsert of the booking repaired or is still repairing", async () => {
+    const h = await host();
+    const et = await makeIndividualEventType(sql, h.id);
+    const start = inDays(3);
+    const booking = await makeBooking(sql, { eventTypeId: et, start, end: new Date(start.getTime() + 1800_000), hosts: [{ userId: h.id, graphEventId: "AAMk-new" }] });
+    const dead = await deadJob({ kind: "graph_event_upsert", bookingId: booking, payload: { bookingId: booking } });
+    await sql`update app.jobs set created_at = now() - interval '1 hour' where id = ${dead}`;
+    // The reconcile cron re-queued the upsert and it created the event before the alerts ran.
+    const [newer] = await sql<{ id: string }[]>`
+      insert into app.jobs (kind, payload, status, booking_id, created_at)
+      values ('graph_event_upsert', ${sql.json({ bookingId: booking })}, 'succeeded', ${booking}, now() - interval '30 minutes')
+      returning id`;
+    expect(await runAlerts({ target: SLACK })).toMatchObject({ deadJobs: 1, hostNotices: 0 });
+    expect(await outlookNotices()).toHaveLength(0);
+
+    // While a newer upsert is still open, nothing is sent either; if it dies, its own death is reported.
+    const other = await upcomingBooking(h.id, "confirmed", 5);
+    const otherDead = await deadJob({ kind: "graph_event_upsert", bookingId: other, payload: { bookingId: other } });
+    await sql`update app.jobs set created_at = now() - interval '1 hour' where id = ${otherDead}`;
+    await sql`insert into app.jobs (kind, payload, status, booking_id) values ('graph_event_upsert', ${sql.json({ bookingId: other })}, 'failed', ${other})`;
+    expect(await runAlerts({ target: SLACK })).toMatchObject({ deadJobs: 1, hostNotices: 0 });
+
+    // An email queued before the newer upsert succeeded is skipped when it runs.
+    const email = {
+      id: randomUUID(),
+      idempotency_key: null,
+      payload: { template: "host_outlook_failed", bookingId: booking, recipient: { userId: h.id }, outlook: { operation: "update", jobId: dead } },
+    };
+    expect(await handleEmailSend(email, ctx, { sql })).toEqual({ result: { skipped: "outlook_job_recovered" } });
+    await sql`update app.jobs set status = 'failed' where id = ${newer.id}`;
+    expect(await handleEmailSend(email, ctx, { sql })).toMatchObject({ result: { sent: true } });
+  });
+
   it("does not email for ended bookings or a second death of the same booking, and skips the email once the job was retried", async () => {
     const h = await host();
     const ended = await upcomingBooking(h.id, "confirmed", -2);

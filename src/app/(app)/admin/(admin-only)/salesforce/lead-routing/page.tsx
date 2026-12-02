@@ -10,6 +10,7 @@ import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/Table";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { ButtonLink } from "@/components/ui/Button";
 import { SF_LEAD_MODE_OPTIONS } from "@/lib/salesforce";
+import { N8nLeadNotice } from "../N8nLeadNotice";
 
 export const metadata: Metadata = { title: "Lead routing" };
 
@@ -66,16 +67,25 @@ export default async function LeadRoutingPage() {
 
   const enabled = rows.filter((r) => r.create_sf_lead).length;
   const missingIso = rows.filter((r) => r.create_sf_lead && !r.iso).length;
+  // Pages with no settings of their own or inherited: their bookings never reach Salesforce.
+  const withoutSettings = rows.filter((r) => r.create_sf_lead === null).length;
 
   return (
     <>
       <PageHeader
         title="Lead routing"
         description="Salesforce lead handling and the lead source (ISO) for every booking page. Settings are per booking page; Spanish and other variants inherit from their parent unless overridden."
+        actions={
+          <ButtonLink href="/admin/salesforce/bulk" size="sm">
+            Apply settings in bulk
+          </ButtonLink>
+        }
       />
+      <N8nLeadNotice className="mb-4" />
       <div className="mb-4 flex flex-wrap gap-2 text-sm">
         <Badge tone="navy">{rows.length} booking pages</Badge>
         <Badge tone="success">{enabled} sending to Salesforce</Badge>
+        {withoutSettings ? <Badge tone="warning">{withoutSettings} without Salesforce settings</Badge> : null}
         {missingIso ? <Badge tone="warning">{missingIso} sending to Salesforce without an ISO</Badge> : null}
       </div>
       <Card>

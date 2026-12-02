@@ -136,130 +136,139 @@ function StaticEditor({ initial }: { initial: SfFormValues["staticValues"] }) {
 }
 
 export function SfSettingsForm({ action, values, sources, readOnly = false }: { action: FormAction; values: SfFormValues; sources: Source[]; readOnly?: boolean }) {
+  return (
+    <ActionForm action={action} className="space-y-6" aria-label="Salesforce lead settings">
+      <SfSettingsFields values={values} sources={sources} readOnly={readOnly} />
+      {!readOnly ? <SubmitButton>Save Salesforce settings</SubmitButton> : null}
+    </ActionForm>
+  );
+}
+
+/**
+ * The settings fields, without the form. Used by the page form above and by the bulk form
+ * (Admin > Lead routing > Apply in bulk), which posts the same field names.
+ */
+export function SfSettingsFields({ values, sources, readOnly = false }: { values: SfFormValues; sources: Source[]; readOnly?: boolean }) {
   const [enabled, setEnabled] = useState(values.createSfLead);
   const [ownerMode, setOwnerMode] = useState(values.ownerMode);
   const [leadMode, setLeadMode] = useState(values.leadMode);
   const creates = leadMode === "create";
   return (
-    <ActionForm action={action} className="space-y-6" aria-label="Salesforce lead settings">
-      <fieldset disabled={readOnly} className="space-y-6">
-        <legend className="sr-only">Salesforce lead settings</legend>
-        <div className={cn("rounded-brand border-2 p-5", enabled ? "border-primary bg-primary/5" : "border-border bg-surface-alt")}>
+    <fieldset disabled={readOnly} className="space-y-6">
+      <legend className="sr-only">Salesforce lead settings</legend>
+      <div className={cn("rounded-brand border-2 p-5", enabled ? "border-primary bg-primary/5" : "border-border bg-surface-alt")}>
+        <Switch
+          name="createSfLead"
+          size="lg"
+          label="Send bookings to Salesforce"
+          description={
+            enabled
+              ? "On: each confirmed booking updates or creates a Lead in Salesforce through n8n, as chosen under Lead handling."
+              : "Off: bookings are not sent to Salesforce."
+          }
+          checked={enabled}
+          onCheckedChange={setEnabled}
+          disabled={readOnly}
+        />
+      </div>
+
+      <Fieldset
+        legend="Lead handling"
+        description="The invitee's email decides which Lead is updated. Like the Calendly flow, the update sets Status Working - Contacted, Status Detail Meeting Booked and the meeting time, moves the Lead to the booking's host when the Lead owner below is Assigned host, and adds a Meeting Booked note and task."
+        errorKey="leadMode"
+      >
+        <div className="space-y-2">
+          {SF_LEAD_MODE_OPTIONS.map((o) => (
+            <label key={o.value} className="flex items-start gap-2.5 text-sm">
+              <input type="radio" name="leadMode" value={o.value} checked={leadMode === o.value} onChange={() => setLeadMode(o.value)} className="mt-0.5 size-4 accent-primary" />
+              <span>
+                <span className="font-medium text-ink">{o.label}</span>
+                <span className="block text-xs text-muted">{o.hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </Fieldset>
+
+      <Input
+        label="Lead source (ISO)"
+        name="isoAccountId"
+        defaultValue={values.isoAccountId}
+        placeholder="0015e00000AbCdEAAV"
+        spellCheck={false}
+        hint="Salesforce Account Id of the ISO partner that sent the lead. Saved as csbs__ISO__c. This is not the standard LeadSource picklist; set that with a static value if needed."
+        wrapperClassName="max-w-lg"
+      />
+
+      <Fieldset legend="Field mapping" description="Copy booking data into Lead fields. Use the Lead field API name." errorKey="fieldMapping">
+        <MappingEditor initial={values.fieldMapping} sources={sources} />
+      </Fieldset>
+
+      <Fieldset legend="Static values" description="Fixed values set on every Lead, for example Status = Open." errorKey="staticValues">
+        <StaticEditor initial={values.staticValues} />
+      </Fieldset>
+
+      <Input label="Campaign ID (optional)" name="campaignId" defaultValue={values.campaignId} placeholder="7015e000000AbCdAAK" spellCheck={false} wrapperClassName="max-w-lg" />
+
+      <Fieldset legend="Lead owner" errorKey="ownerMode">
+        <div className="space-y-2">
+          {(
+            [
+              { value: "assigned_host", label: "Assigned host", hint: "The booking's host becomes the Lead owner." },
+              { value: "fixed", label: "A fixed User or Queue", hint: "Every Lead goes to the same owner." },
+              { value: "assignment_rules", label: "Let Salesforce assignment rules decide", hint: "Salesforce runs its Lead assignment rules." },
+            ] as const
+          ).map((o) => (
+            <label key={o.value} className="flex items-start gap-2.5 text-sm">
+              <input type="radio" name="ownerMode" value={o.value} checked={ownerMode === o.value} onChange={() => setOwnerMode(o.value)} className="mt-0.5 size-4 accent-primary" />
+              <span>
+                <span className="font-medium text-ink">{o.label}</span>
+                <span className="block text-xs text-muted">{o.hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        {ownerMode === "fixed" ? (
+          <Input label="Owner ID" name="ownerFixedId" defaultValue={values.ownerFixedId} required placeholder="005... or 00G..." spellCheck={false} wrapperClassName="max-w-lg" />
+        ) : null}
+        <p className="rounded-md bg-surface-alt px-3 py-2 text-xs text-muted">
+          &ldquo;Let Salesforce assignment rules decide&rdquo; sends the header <code className="font-mono">Sforce-Auto-Assign: TRUE</code>. The other options send{" "}
+          <code className="font-mono">Sforce-Auto-Assign: FALSE</code> so the owner set here is kept.
+        </p>
+      </Fieldset>
+
+      <Fieldset
+        legend="Follow-up in Salesforce"
+        description={
+          creates
+            ? "Optional steps n8n runs after a new Lead is created. They follow the conventions of the existing Meeting Booked writer. All are off by default."
+            : "With the selected lead handling, the Meeting Booked writer always sets the Meeting Booked fields and adds the note and task, so the switches below apply only to “Always create a new Lead”."
+        }
+      >
+        <div className="space-y-4">
           <Switch
-            name="createSfLead"
-            size="lg"
-            label="Send bookings to Salesforce"
-            description={
-              enabled
-                ? "On: each confirmed booking updates or creates a Lead in Salesforce through n8n, as chosen under Lead handling."
-                : "Off: bookings are not sent to Salesforce."
-            }
-            checked={enabled}
-            onCheckedChange={setEnabled}
+            name="setMeetingBookedFields"
+            label="Set Meeting Booked fields"
+            description="Status Working - Contacted, Status Detail Meeting Booked, Meeting Booked and the meeting time are set on the new Lead."
+            defaultChecked={values.setMeetingBookedFields}
+            disabled={readOnly}
+          />
+          <Switch
+            name="createTask"
+            label="Create a Meeting Booked Task"
+            description="A Task on the Lead with the meeting start time."
+            defaultChecked={values.createTask}
+            disabled={readOnly}
+          />
+          <Switch
+            name="createNote"
+            label="Create a Meeting Booked note"
+            description='A note on the Lead with the time, host and source "BTC Scheduler - event type".'
+            defaultChecked={values.createNote}
             disabled={readOnly}
           />
         </div>
-
-        <Fieldset
-          legend="Lead handling"
-          description="The invitee's email decides which Lead is updated. Like the Calendly flow, the update sets Status Working - Contacted, Status Detail Meeting Booked and the meeting time, moves the Lead to the booking's host when the Lead owner below is Assigned host, and adds a Meeting Booked note and task."
-          errorKey="leadMode"
-        >
-          <div className="space-y-2">
-            {SF_LEAD_MODE_OPTIONS.map((o) => (
-              <label key={o.value} className="flex items-start gap-2.5 text-sm">
-                <input type="radio" name="leadMode" value={o.value} checked={leadMode === o.value} onChange={() => setLeadMode(o.value)} className="mt-0.5 size-4 accent-primary" />
-                <span>
-                  <span className="font-medium text-ink">{o.label}</span>
-                  <span className="block text-xs text-muted">{o.hint}</span>
-                </span>
-              </label>
-            ))}
-          </div>
-        </Fieldset>
-
-        <Input
-          label="Lead source (ISO)"
-          name="isoAccountId"
-          defaultValue={values.isoAccountId}
-          placeholder="0015e00000AbCdEAAV"
-          spellCheck={false}
-          hint="Salesforce Account Id of the ISO partner that sent the lead. Saved as csbs__ISO__c. This is not the standard LeadSource picklist; set that with a static value if needed."
-          wrapperClassName="max-w-lg"
-        />
-
-        <Fieldset legend="Field mapping" description="Copy booking data into Lead fields. Use the Lead field API name." errorKey="fieldMapping">
-          <MappingEditor initial={values.fieldMapping} sources={sources} />
-        </Fieldset>
-
-        <Fieldset legend="Static values" description="Fixed values set on every Lead, for example Status = Open." errorKey="staticValues">
-          <StaticEditor initial={values.staticValues} />
-        </Fieldset>
-
-        <Input label="Campaign ID (optional)" name="campaignId" defaultValue={values.campaignId} placeholder="7015e000000AbCdAAK" spellCheck={false} wrapperClassName="max-w-lg" />
-
-        <Fieldset legend="Lead owner" errorKey="ownerMode">
-          <div className="space-y-2">
-            {(
-              [
-                { value: "assigned_host", label: "Assigned host", hint: "The booking's host becomes the Lead owner." },
-                { value: "fixed", label: "A fixed User or Queue", hint: "Every Lead goes to the same owner." },
-                { value: "assignment_rules", label: "Let Salesforce assignment rules decide", hint: "Salesforce runs its Lead assignment rules." },
-              ] as const
-            ).map((o) => (
-              <label key={o.value} className="flex items-start gap-2.5 text-sm">
-                <input type="radio" name="ownerMode" value={o.value} checked={ownerMode === o.value} onChange={() => setOwnerMode(o.value)} className="mt-0.5 size-4 accent-primary" />
-                <span>
-                  <span className="font-medium text-ink">{o.label}</span>
-                  <span className="block text-xs text-muted">{o.hint}</span>
-                </span>
-              </label>
-            ))}
-          </div>
-          {ownerMode === "fixed" ? (
-            <Input label="Owner ID" name="ownerFixedId" defaultValue={values.ownerFixedId} required placeholder="005... or 00G..." spellCheck={false} wrapperClassName="max-w-lg" />
-          ) : null}
-          <p className="rounded-md bg-surface-alt px-3 py-2 text-xs text-muted">
-            &ldquo;Let Salesforce assignment rules decide&rdquo; sends the header <code className="font-mono">Sforce-Auto-Assign: TRUE</code>. The other options send{" "}
-            <code className="font-mono">Sforce-Auto-Assign: FALSE</code> so the owner set here is kept.
-          </p>
-        </Fieldset>
-
-        <Fieldset
-          legend="Follow-up in Salesforce"
-          description={
-            creates
-              ? "Optional steps n8n runs after a new Lead is created. They follow the conventions of the existing Meeting Booked writer. All are off by default."
-              : "With the selected lead handling, the Meeting Booked writer always sets the Meeting Booked fields and adds the note and task, so the switches below apply only to “Always create a new Lead”."
-          }
-        >
-          <div className="space-y-4">
-            <Switch
-              name="setMeetingBookedFields"
-              label="Set Meeting Booked fields"
-              description="Status Working - Contacted, Status Detail Meeting Booked, Meeting Booked and the meeting time are set on the new Lead."
-              defaultChecked={values.setMeetingBookedFields}
-              disabled={readOnly}
-            />
-            <Switch
-              name="createTask"
-              label="Create a Meeting Booked Task"
-              description="A Task on the Lead with the meeting start time."
-              defaultChecked={values.createTask}
-              disabled={readOnly}
-            />
-            <Switch
-              name="createNote"
-              label="Create a Meeting Booked note"
-              description='A note on the Lead with the time, host and source "BTC Scheduler - event type".'
-              defaultChecked={values.createNote}
-              disabled={readOnly}
-            />
-          </div>
-        </Fieldset>
-      </fieldset>
-
-      {!readOnly ? <SubmitButton>Save Salesforce settings</SubmitButton> : null}
-    </ActionForm>
+      </Fieldset>
+    </fieldset>
   );
 }

@@ -4,9 +4,20 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAdmin } from "@/server/auth/session";
 import { withUser } from "@/server/db/client";
-import { getSfSettings, retrySfLeadJob, saveSfSettings } from "@/server/salesforce/admin";
+import {
+  applySfSettingsBulk,
+  getSfSettings,
+  previewSfSettingsBulk,
+  requeueSfLeadJobs,
+  retrySfLeadJob,
+  saveSfSettings,
+  SF_BULK_MAX_PAGES,
+  type SfBulkPreview,
+  type SfBulkTarget,
+  type SfSettingsInput,
+} from "@/server/salesforce/admin";
 import type { ActionState } from "@/lib/form-state";
-import { bool, fail, invalid, isUuid, json, ok, pgCode, str } from "@/server/ui/form";
+import { bool, fail, invalid, isUuid, json, ok, pgCode, str, zodFieldErrors } from "@/server/ui/form";
 import { adminError, audited } from "@/server/ui/admin";
 import { SF_ACCOUNT_ID_RE, SF_CAMPAIGN_ID_RE, SF_FIELD_RE, SF_OWNER_ID_RE } from "@/lib/ids";
 import { ISO_FIELD, SF_BUILTIN_SOURCES, SF_LEAD_MODES, type SfLeadMode } from "@/lib/salesforce";
@@ -69,10 +80,9 @@ async function questionSources(userId: string, eventTypeId: string, parentId: st
   });
 }
 
-export async function saveSfSettingsAction(eventTypeId: string, _prev: ActionState, fd: FormData): Promise<ActionState> {
-  const user = await requireAdmin();
-  if (!isUuid(eventTypeId)) return fail("Event type not found.");
-  const parsed = settingsSchema.safeParse({
+/** Parses the settings fields of SfSettingsForm. The page form and the bulk form share them. */
+function parseSettingsForm(fd: FormData) {
+  return settingsSchema.safeParse({
     createSfLead: bool(fd, "createSfLead"),
     leadMode: str(fd, "leadMode"),
     isoAccountId: str(fd, "isoAccountId"),
@@ -85,6 +95,28 @@ export async function saveSfSettingsAction(eventTypeId: string, _prev: ActionSta
     createNote: bool(fd, "createNote"),
     setMeetingBookedFields: bool(fd, "setMeetingBookedFields"),
   });
+}
+
+function toSettingsInput(v: z.infer<typeof settingsSchema>): SfSettingsInput {
+  return {
+    createSfLead: v.createSfLead,
+    leadMode: v.leadMode,
+    isoAccountId: v.isoAccountId || null,
+    fieldMapping: Object.fromEntries(v.fieldMapping.map((m) => [m.source, m.field])),
+    staticValues: Object.fromEntries(v.staticValues.map((s) => [s.key, s.value])),
+    campaignId: v.campaignId || null,
+    ownerMode: v.ownerMode,
+    ownerFixedId: v.ownerMode === "fixed" ? v.ownerFixedId : null,
+    createTask: v.createTask,
+    createNote: v.createNote,
+    setMeetingBookedFields: v.setMeetingBookedFields,
+  };
+}
+
+export async function saveSfSettingsAction(eventTypeId: string, _prev: ActionState, fd: FormData): Promise<ActionState> {
+  const user = await requireAdmin();
+  if (!isUuid(eventTypeId)) return fail("Event type not found.");
+  const parsed = parseSettingsForm(fd);
   if (!parsed.success) return invalid(parsed.error);
   const v = parsed.data;
 
@@ -102,22 +134,7 @@ export async function saveSfSettingsAction(eventTypeId: string, _prev: ActionSta
       });
     }
 
-    await audited(() =>
-      saveSfSettings(user, eventTypeId, {
-        createSfLead: v.createSfLead,
-        leadMode: v.leadMode,
-        isoAccountId: v.isoAccountId || null,
-        fieldMapping: Object.fromEntries(v.fieldMapping.map((m) => [m.source, m.field])),
-        staticValues: Object.fromEntries(v.staticValues.map((s) => [s.key, s.value])),
-        campaignId: v.campaignId || null,
-        ownerMode: v.ownerMode,
-        ownerFixedId: v.ownerMode === "fixed" ? v.ownerFixedId : null,
-        createTask: v.createTask,
-        createNote: v.createNote,
-        setMeetingBookedFields: v.setMeetingBookedFields,
-        ...(view.isVariant ? { overrideParent: true } : {}),
-      }),
-    );
+    await audited(() => saveSfSettings(user, eventTypeId, { ...toSettingsInput(v), ...(view.isVariant ? { overrideParent: true } : {}) }));
   } catch (err) {
     return adminError(err);
   }
@@ -153,4 +170,119 @@ export async function retrySfJobAction(_prev: ActionState, fd: FormData): Promis
   revalidatePath("/admin/salesforce/jobs");
   revalidatePath("/admin");
   return ok(`Job queued for retry. It now has up to ${res.maxAttempts - res.attempts} more attempts.`);
+}
+
+function count(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+/** Re-queues every failed or dead lead job, or only those of one booking (bookingId). */
+export async function requeueSfJobsAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  const user = await requireAdmin();
+  const bookingId = str(fd, "bookingId");
+  if (bookingId && !isUuid(bookingId)) return fail("Invalid booking.");
+  let res;
+  try {
+    res = await audited(() => requeueSfLeadJobs(user, bookingId ? { bookingId } : {}));
+  } catch (err) {
+    return adminError(err);
+  }
+  revalidatePath("/admin/salesforce/jobs");
+  revalidatePath("/admin");
+  if (!res.requeued.length && !res.skipped.length) return ok("There are no failed or dead jobs to retry.");
+  const rescheduled = res.skipped.filter((s) => s.reason === "rescheduled").length;
+  const changed = res.skipped.length - rescheduled;
+  return ok(
+    [
+      `${count(res.requeued.length, "job")} queued for retry.`,
+      rescheduled ? `${count(rescheduled, "job")} skipped because the booking was rescheduled; the new booking's job handles the lead.` : "",
+      changed ? `${count(changed, "job")} skipped because they are no longer failed or dead.` : "",
+      res.more ? "More failed jobs remain. Run the retry again." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
+}
+
+/** State of the bulk settings form. A preview carries the pages the settings would change. */
+export type SfBulkActionState = ActionState & { preview?: SfBulkPreview };
+
+function parseBulkTarget(fd: FormData): { target: SfBulkTarget } | { fieldErrors: Record<string, string> } {
+  const kind = str(fd, "target");
+  if (kind === "without_settings") return { target: { kind } };
+  if (kind === "personal") {
+    const ownerUserId = str(fd, "ownerUserId");
+    if (ownerUserId && !isUuid(ownerUserId)) return { fieldErrors: { ownerUserId: "Choose an owner from the list." } };
+    return { target: ownerUserId ? { kind, ownerUserId } : { kind } };
+  }
+  if (kind === "team") {
+    const teamId = str(fd, "teamId");
+    if (teamId && !isUuid(teamId)) return { fieldErrors: { teamId: "Choose a team from the list." } };
+    return { target: teamId ? { kind, teamId } : { kind } };
+  }
+  if (kind === "list") {
+    const pages = str(fd, "pages").split(/[\s,]+/).filter(Boolean);
+    if (!pages.length) return { fieldErrors: { pages: "Enter at least one booking page link or event type ID." } };
+    if (pages.length > SF_BULK_MAX_PAGES) return { fieldErrors: { pages: `Enter at most ${SF_BULK_MAX_PAGES} pages.` } };
+    if (pages.some((p) => p.length > 500)) return { fieldErrors: { pages: "One of the entries is too long. Use one link or ID per line." } };
+    return { target: { kind, pages } };
+  }
+  return { fieldErrors: { target: "Choose which pages to update." } };
+}
+
+/**
+ * Bulk Salesforce settings. intent=preview lists the pages the target matches; intent=apply
+ * applies the settings to the pages confirmed in that preview (confirmedIds). Uses the same
+ * settings fields and validation as the page form; question mappings are refused because
+ * questions differ per page.
+ */
+export async function bulkSfSettingsAction(_prev: ActionState, fd: FormData): Promise<SfBulkActionState> {
+  const user = await requireAdmin();
+  const parsed = parseSettingsForm(fd);
+  const t = parseBulkTarget(fd);
+  if (!parsed.success || "fieldErrors" in t) {
+    return fail("Please fix the highlighted fields.", {
+      ...(parsed.success ? {} : zodFieldErrors(parsed.error)),
+      ...("fieldErrors" in t ? t.fieldErrors : {}),
+    });
+  }
+  const v = parsed.data;
+  const questionIndex = v.fieldMapping.findIndex((m) => !builtins.has(m.source));
+  if (questionIndex >= 0) {
+    return fail(`Mapping ${questionIndex + 1} uses a booking question. Questions differ per page, so map them in each page's own settings.`, {
+      [`fieldMapping.${questionIndex}.source`]: "Choose a booking field.",
+    });
+  }
+
+  try {
+    if (str(fd, "intent") !== "apply") {
+      const preview = await previewSfSettingsBulk(user, t.target);
+      return { ...ok(`Preview ready: ${count(preview.pages.length, "page")} match.`), preview };
+    }
+    const ids = z.array(z.string().uuid()).min(1).max(SF_BULK_MAX_PAGES).safeParse(json(fd, "confirmedIds"));
+    if (!ids.success) return fail("Preview the pages first, then apply.");
+    const res = await audited(() =>
+      applySfSettingsBulk(user, {
+        target: t.target,
+        template: toSettingsInput(v),
+        replaceExisting: bool(fd, "replaceExisting"),
+        eventTypeIds: ids.data,
+      }),
+    );
+    revalidatePath("/admin/salesforce/lead-routing");
+    const applied = res.created.length + res.replaced.length;
+    return ok(
+      [
+        applied
+          ? `Salesforce settings applied to ${count(applied, "page")} (${res.created.length} new, ${res.replaced.length} replaced).`
+          : "No pages were changed.",
+        res.keptExisting.length ? `${count(res.keptExisting.length, "page")} already had settings and kept them.` : "",
+        res.notInTarget.length ? `${count(res.notInTarget.length, "page")} no longer matched the selection and were skipped.` : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+  } catch (err) {
+    return adminError(err);
+  }
 }

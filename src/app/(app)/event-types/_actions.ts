@@ -11,7 +11,8 @@ import type { ActionState } from "@/lib/form-state";
 import { bool, fail, invalid, isUuid, json, ok, pgCode, pgConstraint, requestIpHash, str } from "@/server/ui/form";
 import { HEX_COLOR_RE, hostSchema, questionsSchema, REMINDER_CHOICES, SLUG_RE, VARIANT_GROUPS, type VariantGroupKey } from "@/lib/event-types";
 import { isReservedSlug } from "@/server/auth/slug";
-import { AGENT_REMINDER_CHANNELS, AGENT_REMINDER_CHOICES, MERCHANT_REMINDER_CHANNELS } from "@/lib/reminders";
+import { AGENT_REMINDER_CHANNELS, AGENT_REMINDER_CHOICES, MERCHANT_REMINDER_CHANNELS, SMS_CHANNEL, SMS_UNAVAILABLE_MESSAGE, turnsOnSms } from "@/lib/reminders";
+import { smsChannelsAvailable } from "@/server/sms/readiness";
 import { auditSnapshot, canWrite, loadBundle } from "./_data";
 
 const optionalInt = (min: number, max: number) =>
@@ -117,6 +118,29 @@ function readForm(fd: FormData) {
   });
 }
 
+/** Whether the form asks for text message reminders on any channel. */
+function wantsSms(v: FormValues): boolean {
+  return v.merchantReminderChannels.includes(SMS_CHANNEL) || v.agentReminderChannels.includes(SMS_CHANNEL);
+}
+
+/**
+ * Field errors for text message channels this save would turn on while the SMS provider is
+ * not ready, or null. Channels already saved on the event type are kept, so other edits
+ * still save and a channel can still be turned off.
+ */
+function smsChannelErrors(saved: { merchant: readonly string[]; agent: readonly string[] }, v: FormValues): Record<string, string> | null {
+  const errors: Record<string, string> = {};
+  if (turnsOnSms(saved.merchant, v.merchantReminderChannels)) errors.merchantReminderChannels = SMS_UNAVAILABLE_MESSAGE;
+  if (turnsOnSms(saved.agent, v.agentReminderChannels)) errors.agentReminderChannels = SMS_UNAVAILABLE_MESSAGE;
+  return Object.keys(errors).length ? errors : null;
+}
+
+class SmsUnavailableError extends Error {
+  constructor(readonly fieldErrors: Record<string, string>) {
+    super(SMS_UNAVAILABLE_MESSAGE);
+  }
+}
+
 function slugConflict(err: unknown): boolean {
   const c = pgConstraint(err);
   return pgCode(err) === "23505" && (c === "event_types_user_slug_lang" || c === "event_types_team_slug_lang");
@@ -168,6 +192,10 @@ export async function createEventTypeAction(_prev: ActionState, fd: FormData): P
   const v = parsed.data;
   const teamId = owner && owner !== "me" ? owner : null;
   if (teamId && !isUuid(teamId)) return fail("Choose a valid owner.", { owner: "Choose a valid owner." });
+  if (wantsSms(v) && !(await smsChannelsAvailable())) {
+    const smsErrors = smsChannelErrors({ merchant: [], agent: [] }, v);
+    if (smsErrors) return fail(SMS_UNAVAILABLE_MESSAGE, smsErrors);
+  }
 
   let id: string;
   try {
@@ -223,6 +251,7 @@ export async function updateEventTypeAction(id: string, _prev: ActionState, fd: 
   if (!parsed.success) return invalid(parsed.error);
   const v = parsed.data;
   const ipHash = await requestIpHash();
+  const smsReady = wantsSms(v) ? await smsChannelsAvailable() : true;
 
   try {
     const res = await withUser(user.id, async (tx) => {
@@ -233,6 +262,11 @@ export async function updateEventTypeAction(id: string, _prev: ActionState, fd: 
       const et = bundle.eventType;
       const isChild = Boolean(et.parent_event_type_id);
       const own = (g: VariantGroupKey) => !isChild || et.overrides.includes(g);
+      const rem = et as typeof et & ReminderColumns;
+      if (!smsReady) {
+        const smsErrors = smsChannelErrors({ merchant: rem.merchant_reminder_channels ?? [], agent: rem.agent_reminder_channels ?? [] }, v);
+        if (smsErrors) throw new SmsUnavailableError(smsErrors);
+      }
 
       // Inherited groups on a variant are read-only here; they are edited on the parent.
       await tx`
@@ -282,7 +316,6 @@ export async function updateEventTypeAction(id: string, _prev: ActionState, fd: 
         after: (await auditSnapshot(tx, id))!,
         ipHash,
       });
-      const rem = et as typeof et & ReminderColumns;
       const reminderChanges = changedFields<ReminderColumns>(
         {
           reminder_offsets_min: et.reminder_offsets_min,
@@ -312,6 +345,7 @@ export async function updateEventTypeAction(id: string, _prev: ActionState, fd: 
     if (res === "not_found") return fail("Event type not found or you cannot edit it.");
   } catch (err) {
     if (err instanceof HostError) return fail(err.message, { hosts: err.message });
+    if (err instanceof SmsUnavailableError) return fail(err.message, err.fieldErrors);
     if (slugConflict(err)) return fail("That slug is already used.", { slug: "Another event type of yours uses this slug in the same language." });
     if (pgCode(err) === "42501" && String((err as Error).message).includes("admin cutover")) {
       return fail("This page was imported from Calendly. An admin takes it live from Admin > Import.");

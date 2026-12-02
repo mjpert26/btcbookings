@@ -12,6 +12,7 @@ import { ActionButton } from "@/components/app/ActionButton";
 import { ConfirmAction } from "@/components/app/ConfirmAction";
 import { PublicLinks, type PublicLink } from "@/components/app/PublicLinks";
 import { env } from "@/server/env";
+import { smsChannelsAvailable } from "@/server/sms/readiness";
 import { VARIANT_GROUPS, type VariantGroupKey } from "@/lib/event-types";
 import { EventTypeForm } from "../EventTypeForm";
 import { createSpanishVariantAction, deleteEventTypeAction, updateEventTypeAction } from "../_actions";
@@ -53,6 +54,7 @@ export default async function EditEventTypePage({ params, searchParams }: { para
   const familyId = parent ? parent.eventType.id : id;
   const hasSpanish = children.some((c) => c.language === "es");
   const isAdmin = user.role === "admin";
+  const smsAvailable = await smsChannelsAvailable();
 
   // Public URLs of the family: the English page at the base path and the Spanish variant at /es.
   const family = parent ? [parent.eventType, et] : [et, ...children];
@@ -129,6 +131,7 @@ export default async function EditEventTypePage({ params, searchParams }: { para
         inherited={inherited}
         isChild={isChild}
         variantsHref={`/event-types/${familyId}/variants`}
+        smsAvailable={smsAvailable}
       />
 
       <section className="mt-8 rounded-brand border border-danger/30 bg-surface p-5" aria-labelledby="danger-h">

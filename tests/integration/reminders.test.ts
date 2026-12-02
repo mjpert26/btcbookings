@@ -312,7 +312,13 @@ describe("sms_send", () => {
     const j = await job(res.bookingId, "sms_send", `${res.bookingId}:sms:invitee:60`);
     setSmsTransport(null);
     const out = await handleSmsSend(j, ctx, { now: Date.parse(start) - 60 * 60_000 });
-    expect(out).toEqual({ result: { sent: false, providerId: null, status: null } });
+    expect(out).toEqual({
+      result: {
+        skipped: "sms_not_configured",
+        provider: "sendblue",
+        missing: ["SENDBLUE_API_KEY", "SENDBLUE_API_SECRET", "SENDBLUE_FROM_NUMBER", "SENDBLUE_WEBHOOK_SECRET"],
+      },
+    });
     await cancelByInvitee(res.token, undefined);
     expect(await handleSmsSend(j, ctx, { now: Date.parse(start) - 60 * 60_000 })).toEqual({ result: { skipped: "status_cancelled" } });
   });

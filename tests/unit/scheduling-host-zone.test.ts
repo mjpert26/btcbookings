@@ -176,6 +176,20 @@ describe("team event types without a schedule use the hosts' own schedules", () 
     expect(at("2026-12-04T00:00")).toBeUndefined();
   });
 
+  it("lists each start once with every free host when hosts share working hours", () => {
+    const busyAt = (iso: string): BusyBlock => ({ start: t(iso, NY), end: t(iso, NY) + HOUR, showAs: "busy", isAllDay: false });
+    const a = host("a", { schedule: weekdays(NY), busy: [busyAt("2026-12-08T10:00")] });
+    const b = host("b", { schedule: weekdays(NY), busy: [busyAt("2026-12-08T10:00"), busyAt("2026-12-08T12:00")] });
+    const c = host("c", { schedule: weekdays(NY), busy: [busyAt("2026-12-08T10:00"), busyAt("2026-12-08T12:00")] });
+    const slots = team("round_robin", [a, b, c]);
+    expect(new Set(slots.map((s) => s.start)).size).toBe(slots.length);
+    // Every host is busy at 10:00 and 10:30.
+    expect(onDate(slots, "2026-12-08", NY)).toEqual(times("09:30", "18:00", 30).filter((x) => x !== "10:00" && x !== "10:30"));
+    const at = (iso: string) => slots.find((s) => s.start === t(iso, NY))?.freeHostIds;
+    expect(at("2026-12-08T12:00")).toEqual(["a"]);
+    expect(at("2026-12-08T14:00")).toEqual(["a", "b", "c"]);
+  });
+
   it("collective events offer only the overlap of the required hosts' schedules", () => {
     const ny = host("ny", { timezone: NY, schedule: weekdays(NY) });
     const la = host("la", { timezone: LA, schedule: workday(LA, "09:00", "17:00") });

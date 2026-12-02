@@ -213,6 +213,8 @@ function containedIn(merged: Range[], start: number, end: number): boolean {
 type PreparedHost = {
   host: HostAvailabilityInput;
   blocking: Range[];
+  /** The host's schedule expanded per interval (not merged), for the slot grid. */
+  intervals: Range[] | null;
   ownSchedule: Range[] | null;
   /** Latest slot start inside this host's booking window. */
   latestStart: number;
@@ -224,10 +226,12 @@ function prepareHost(host: HostAvailabilityInput, from: number, to: number, late
   const busy = host.busy
     .filter((b) => unavailable.has(b.showAs))
     .map((b) => blockingRange(b, host.timezone));
+  const intervals = host.schedule ? expandSchedule(host.schedule, from, to) : null;
   return {
     host,
     blocking: mergeRanges([...busy, ...(host.timeOff ?? []), ...host.booked]),
-    ownSchedule: host.schedule ? mergeRanges(expandSchedule(host.schedule, from, to)) : null,
+    intervals,
+    ownSchedule: intervals ? mergeRanges(intervals) : null,
     latestStart,
     dayKeys: new Map(),
   };
@@ -304,14 +308,17 @@ export function generateSlots(input: GenerateSlotsInput): Slot[] {
   // of each considered host's own schedule.
   const grid = eventSchedule
     ? expandSchedule(eventSchedule, rangeFrom, rangeTo)
-    : considered.flatMap((h) => (h.schedule ? expandSchedule(h.schedule, rangeFrom, rangeTo) : []));
+    : prepared.flatMap((p) => p.intervals ?? []);
 
   const byStart = new Map<number, Slot>();
+  // Hosts that share working hours repeat the same starts; each start is evaluated once.
+  const evaluated = new Set<number>();
   for (const interval of grid) {
     for (let start = interval.start; start + durationMs <= interval.end; start += stepMs) {
       if (start < earliest) continue;
       if (start > latestStart) break;
-      if (byStart.has(start)) continue;
+      if (evaluated.has(start)) continue;
+      evaluated.add(start);
       const slot = { start, end: start + durationMs };
       const blocked = { start: start - bufferBefore, end: slot.end + bufferAfter };
       const free = prepared

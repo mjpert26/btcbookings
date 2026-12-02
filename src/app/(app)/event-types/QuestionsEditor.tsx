@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { QUESTION_TYPES, type QuestionInput } from "@/lib/event-types";
 import { controlClass } from "@/components/ui/Field";
 import { useFieldError } from "@/components/ui/Form";
@@ -14,7 +14,7 @@ type Q = {
   options: { value: string; label: { en: string; es: string } }[];
 };
 
-let uid = 0;
+/** _id is a per-editor counter: stable React keys and DOM ids that match between server and client. */
 type Keyed<T> = T & { _id: number };
 
 function slugKey(label: string): string {
@@ -52,6 +52,7 @@ function TextField({ id, label, value, onChange, error, placeholder, className }
 }
 
 function QuestionCard({
+  idPrefix,
   q,
   index,
   count,
@@ -60,6 +61,7 @@ function QuestionCard({
   onRemove,
   onMove,
 }: {
+  idPrefix: string;
   q: Keyed<Q>;
   index: number;
   count: number;
@@ -68,7 +70,7 @@ function QuestionCard({
   onRemove: () => void;
   onMove: (dir: -1 | 1) => void;
 }) {
-  const base = `q-${q._id}`;
+  const base = `${idPrefix}-q${q._id}`;
   const keyErr = useFieldError(`questions.${index}.key`);
   const labelErr = useFieldError(`questions.${index}.label`);
   const optErr = useFieldError(`questions.${index}.options`);
@@ -180,7 +182,9 @@ function QuestionCard({
 
 /** Booking form question editor. Serializes to the hidden "questions" field as JSON. */
 export function QuestionsEditor({ initial, disabled = false }: { initial: Q[]; disabled?: boolean }) {
-  const [items, setItems] = useState<Keyed<Q>[]>(() => initial.map((q) => ({ ...q, _id: ++uid })));
+  const idPrefix = useId();
+  const [items, setItems] = useState<Keyed<Q>[]>(() => initial.map((q, i) => ({ ...q, _id: i })));
+  const nextId = useRef(initial.length);
   const listErr = useFieldError("questions");
 
   function move(i: number, dir: -1 | 1) {
@@ -201,6 +205,7 @@ export function QuestionsEditor({ initial, disabled = false }: { initial: Q[]; d
           {items.map((q, i) => (
             <QuestionCard
               key={q._id}
+              idPrefix={idPrefix}
               q={q}
               index={i}
               count={items.length}
@@ -218,7 +223,7 @@ export function QuestionsEditor({ initial, disabled = false }: { initial: Q[]; d
       {!disabled ? (
         <button
           type="button"
-          onClick={() => setItems([...items, { _id: ++uid, key: "", type: "text", label: { en: "", es: "" }, required: false, options: [] }])}
+          onClick={() => setItems([...items, { _id: nextId.current++, key: "", type: "text", label: { en: "", es: "" }, required: false, options: [] }])}
           className="rounded-md border border-dashed border-primary/50 px-3 py-2 text-sm font-semibold text-primary hover:bg-primary/5"
         >
           + Add question

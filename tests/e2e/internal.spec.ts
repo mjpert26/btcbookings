@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 
@@ -11,6 +12,7 @@ import path from "node:path";
  * The interaction tests change data, so run them against a disposable database.
  *
  * E2E_SHOT_DIR (default test-results/shots) receives a full-page screenshot per page.
+ * Every test also fails on browser console errors, such as hydration mismatches (fixtures.ts).
  */
 const USER = process.env.E2E_USER_TOKEN;
 const ADMIN = process.env.E2E_ADMIN_TOKEN;
@@ -332,6 +334,9 @@ test.describe("admin", () => {
 });
 
 test.describe("not found", () => {
+  // The browser logs a console error for every 404 document.
+  test.use({ allowedConsoleErrors: [/status of 404/] });
+
   test("unknown URLs show the branded page", async ({ page }) => {
     const res = await page.goto("/no/such/page/here");
     expect(res?.status()).toBe(404);

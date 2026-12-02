@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 /** Picks the first date with availability and its first time. Advances months if needed. */
 async function pickFirstSlot(page: Page, timesRegion: RegExp) {
@@ -11,9 +12,6 @@ async function pickFirstSlot(page: Page, timesRegion: RegExp) {
 }
 
 test("books an individual event and shows the confirmation", async ({ page }) => {
-  const errors: string[] = [];
-  page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
-
   await page.goto("/dana-rivera");
   await expect(page.getByRole("heading", { level: 1, name: "Dana Rivera" })).toBeVisible();
   await page.getByRole("link", { name: /Intro call/ }).click();
@@ -49,9 +47,6 @@ test("books an individual event and shows the confirmation", async ({ page }) =>
   await page.getByLabel(/Reason for cancelling/).fill("Testing");
   await page.getByRole("button", { name: "Yes, cancel meeting" }).click();
   await expect(page.getByRole("heading", { name: "This meeting was cancelled" })).toBeVisible();
-
-  // `next dev` logs a notice because the app CSP blocks eval; production builds never use it.
-  expect(errors.filter((e) => !/Download the React DevTools|favicon|unsafe-eval/.test(e))).toEqual([]);
 });
 
 test("books a round-robin team event with one assigned host", async ({ page }) => {
@@ -97,10 +92,15 @@ test("the Spanish variant renders in Spanish and routes to its own pool", async 
   await expect(page.getByText("Carlos Mendez")).toBeVisible();
 });
 
-test("unknown pages share one 404", async ({ page }) => {
-  const res = await page.goto("/nobody-here/intro-call");
-  expect(res?.status()).toBe(404);
-  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
-  const res2 = await page.goto("/b/" + "x".repeat(43));
-  expect(res2?.status()).toBe(404);
+test.describe("not found", () => {
+  // The browser logs a console error for every 404 document.
+  test.use({ allowedConsoleErrors: [/status of 404/] });
+
+  test("unknown pages share one 404", async ({ page }) => {
+    const res = await page.goto("/nobody-here/intro-call");
+    expect(res?.status()).toBe(404);
+    await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+    const res2 = await page.goto("/b/" + "x".repeat(43));
+    expect(res2?.status()).toBe(404);
+  });
 });

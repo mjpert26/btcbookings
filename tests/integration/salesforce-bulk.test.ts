@@ -8,6 +8,7 @@ import {
   ForbiddenError,
   previewSfSettingsBulk,
   requeueSfLeadJobs,
+  SF_REQUEUE_SPACING_SECONDS,
   SfSettingsValidationError,
   type SfBulkTarget,
   type SfSettingsInput,
@@ -429,7 +430,12 @@ describe("re-queue failed lead jobs", () => {
     for (const id of [f.j1, f.j2]) expect(await job(id)).toMatchObject({ status: "pending", attempts: 8, max_attempts: 16 });
     const j3 = await job(f.j3);
     expect(j3).toMatchObject({ status: "pending", attempts: 3, max_attempts: 11 });
-    expect(j3.run_at.getTime()).toBeLessThanOrEqual(Date.now() + 1000);
+    // The re-queued jobs are spread out in creation order, so other outbox work (confirmation
+    // emails, calendar writes), which the worker claims in run_at order, is not held up.
+    const runAts = await Promise.all([f.j1, f.j2, f.j3].map(async (id) => (await job(id)).run_at.getTime()));
+    expect(runAts[0]).toBeLessThanOrEqual(Date.now() + 1000);
+    expect(runAts[1] - runAts[0]).toBe(SF_REQUEUE_SPACING_SECONDS * 1000);
+    expect(runAts[2] - runAts[1]).toBe(SF_REQUEUE_SPACING_SECONDS * 1000);
     expect((await job(f.j4)).status).toBe("succeeded");
     expect(await leadStatus(f.b1)).toBe("pending");
 

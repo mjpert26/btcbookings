@@ -921,6 +921,13 @@ export async function retrySfLeadJob(
 /** Most jobs one bulk re-queue handles; run it again for the rest. */
 export const SF_REQUEUE_LIMIT = 500;
 
+/**
+ * Seconds between the run times of jobs re-queued together. The worker claims outbox jobs in
+ * run_at order, so a few hundred lead jobs due at once would hold up the confirmation emails
+ * and calendar writes of new bookings until they had all been sent.
+ */
+export const SF_REQUEUE_SPACING_SECONDS = 10;
+
 export type SfRequeueResult = {
   requeued: { id: string; bookingId: string | null }[];
   /** Jobs left alone: rescheduled (retry the new booking's job instead), or no longer failed or dead. */
@@ -931,10 +938,11 @@ export type SfRequeueResult = {
 
 /**
  * Re-queues every failed or dead lead job, or those of one booking, with the same rules as
- * retrySfLeadJob: each job gets a full new retry budget and runs now. A job whose booking
- * was rescheduled to a booking with its own lead job is skipped, as the single retry refuses
- * it. Runs in one transaction; each job is audited as sf_lead_job.retry, and the run as a
- * whole as sf_lead_job.retry_bulk.
+ * retrySfLeadJob: each job gets a full new retry budget. The first job runs now and the others
+ * follow SF_REQUEUE_SPACING_SECONDS apart, oldest first. A job whose booking was rescheduled
+ * to a booking with its own lead job is skipped, as the single retry refuses it. Runs in one
+ * transaction; each job is audited as sf_lead_job.retry, and the run as a whole as
+ * sf_lead_job.retry_bulk.
  */
 export async function requeueSfLeadJobs(actor: Actor, opts: { bookingId?: string } = {}): Promise<SfRequeueResult> {
   const { bookingId } = z.object({ bookingId: z.string().uuid().optional() }).strict().parse(opts);
@@ -962,6 +970,13 @@ export async function requeueSfLeadJobs(actor: Actor, opts: { bookingId?: string
         else if (code === "42501") throw new ForbiddenError();
         else throw err;
       }
+    }
+    if (rows.length > 1) {
+      await tx`
+        update app.jobs j set run_at = now() + make_interval(secs => (x.n - 1) * ${SF_REQUEUE_SPACING_SECONDS})
+        from unnest(${rows.map((r) => r.id)}::uuid[]) with ordinality as x(id, n)
+        where j.id = x.id
+      `;
     }
     await Promise.all(rows.map((row) => auditJobRetry(tx, actor, row)));
     if (rows.length || skipped.length) {

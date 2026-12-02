@@ -3,7 +3,7 @@ import Link from "next/link";
 import { z } from "zod";
 import { requireAdmin } from "@/server/auth/session";
 import { withUser } from "@/server/db/client";
-import { listSfLeadJobs, type SfLeadJobView } from "@/server/salesforce/admin";
+import { listSfLeadJobs, SF_REQUEUE_SPACING_SECONDS, type SfLeadJobView } from "@/server/salesforce/admin";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card } from "@/components/ui/Card";
 import { Badge, StatusBadge } from "@/components/ui/Badge";
@@ -76,7 +76,7 @@ export default async function SfJobsPage({ searchParams }: { searchParams: Promi
               triggerVariant="primary"
               triggerSize="sm"
               title={f.booking ? "Retry this booking's failed jobs?" : `Retry ${problems.n} failed or dead jobs?`}
-              description="Each job runs again now with a full set of attempts. Jobs of bookings that were rescheduled are skipped; the new booking's job handles the lead. Fix the cause first (for example the n8n signing secret), or the jobs fail again."
+              description={`Each job gets a full set of attempts. The jobs run again one every ${SF_REQUEUE_SPACING_SECONDS} seconds, oldest first, so other outbox work is not held up. Jobs of bookings that were rescheduled are skipped; the new booking's job handles the lead. Fix the cause first (for example the n8n signing secret), or the jobs fail again.`}
               confirmLabel="Retry now"
               variant="primary"
             />

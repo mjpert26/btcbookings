@@ -12,6 +12,7 @@ import {
   retrySfLeadJob,
   saveSfSettings,
   SF_BULK_MAX_PAGES,
+  SF_REQUEUE_SPACING_SECONDS,
   type SfBulkPreview,
   type SfBulkTarget,
   type SfSettingsInput,
@@ -195,6 +196,7 @@ export async function requeueSfJobsAction(_prev: ActionState, fd: FormData): Pro
   return ok(
     [
       `${count(res.requeued.length, "job")} queued for retry.`,
+      res.requeued.length > 1 ? `They run one every ${SF_REQUEUE_SPACING_SECONDS} seconds, oldest first.` : "",
       rescheduled ? `${count(rescheduled, "job")} skipped because the booking was rescheduled; the new booking's job handles the lead.` : "",
       changed ? `${count(changed, "job")} skipped because they are no longer failed or dead.` : "",
       res.more ? "More failed jobs remain. Run the retry again." : "",

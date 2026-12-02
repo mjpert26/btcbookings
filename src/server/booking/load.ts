@@ -113,12 +113,6 @@ export const DEFAULT_TEMPLATE: Schedule = {
   overrides: [],
 };
 
-const ALWAYS_OPEN: Schedule = {
-  timezone: "UTC",
-  weekly: Object.fromEntries(WEEKDAYS.map((d) => [d, [{ start: "00:00", end: "24:00" }]])) as WeeklyRules,
-  overrides: [],
-};
-
 export async function findOwner(db: Db, ref: OwnerRef): Promise<Owner | null> {
   if (ref.kind === "user") {
     const [u] = await db<{ id: string; slug: string; name: string; photo_url: string | null; timezone: string }[]>`
@@ -466,7 +460,8 @@ async function loadSchedules(db: Db, ids: string[], from: number, to: number): P
 export type AvailabilityContext = {
   pool: PoolHost[];
   hosts: HostAvailabilityInput[];
-  schedule: Schedule;
+  /** Null for a team event type without a schedule: the hosts' own schedules decide. */
+  schedule: Schedule | null;
   eventBookingsPerDay: Record<string, Record<string, number>>;
 };
 
@@ -516,12 +511,12 @@ export async function loadAvailability(
     loadTimeOffRanges(db, userIds, marginFrom, marginTo),
   ]);
 
-  let schedule: Schedule;
+  let schedule: Schedule | null;
   if (et.schedule_id && schedules.has(et.schedule_id)) schedule = schedules.get(et.schedule_id)!;
   else if (et.owner_user_id) {
     const own = defaultByUser.get(et.owner_user_id);
     schedule = (own && schedules.get(own)) || DEFAULT_TEMPLATE;
-  } else schedule = ALWAYS_OPEN;
+  } else schedule = null;
 
   const eventBookingsPerDay: Record<string, Record<string, number>> = {};
   const hosts: HostAvailabilityInput[] = pool.map((p) => {
@@ -570,7 +565,7 @@ export async function loadAvailability(
   return { pool, hosts, schedule, eventBookingsPerDay };
 }
 
-export function slotSettings(et: EventTypeRow, durationMin: number, schedule: Schedule): SlotSettings {
+export function slotSettings(et: EventTypeRow, durationMin: number, schedule: Schedule | null): SlotSettings {
   return {
     durationMin,
     slotIntervalMin: defaultSlotInterval(durationMin, et.slot_interval_min),

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DateTime } from "luxon";
 import { graphQuery, GraphError, parseRetryAfter } from "@/server/graph/client";
 import { parseEvent, parseGraphDateTime, taggedBookingId } from "@/server/graph/busy";
 import { deltaWindow, isResyncError } from "@/server/graph/delta";
@@ -41,6 +42,40 @@ describe("event parsing", () => {
     expect(parseEvent({ ...base, end: base.start })).toBeNull();
   });
 
+  it("stores all-day events as their dates at UTC midnight", () => {
+    const allDay = (start: string, end: string, timeZone = "UTC") => ({
+      id: "pto",
+      isAllDay: true,
+      showAs: "oof",
+      start: { dateTime: `${start}.0000000`, timeZone },
+      end: { dateTime: `${end}.0000000`, timeZone },
+    });
+    const iso = (e: ReturnType<typeof parseEvent>) => [e?.startAt.toISOString(), e?.endAt.toISOString()];
+    // As Graph returns them with Prefer: outlook.timezone="UTC".
+    expect(iso(parseEvent(allDay("2026-12-08T00:00:00", "2026-12-09T00:00:00")))).toEqual([
+      "2026-12-08T00:00:00.000Z",
+      "2026-12-09T00:00:00.000Z",
+    ]);
+    expect(parseEvent(allDay("2026-12-08T00:00:00", "2026-12-09T00:00:00"))).toMatchObject({ isAllDay: true, showAs: "oof" });
+    // Midnight in the event's own zone, or that midnight converted to UTC, keeps its dates.
+    expect(iso(parseEvent(allDay("2026-12-08T00:00:00", "2026-12-11T00:00:00", "Pacific Standard Time")))).toEqual([
+      "2026-12-08T00:00:00.000Z",
+      "2026-12-11T00:00:00.000Z",
+    ]);
+    expect(iso(parseEvent(allDay("2026-12-08T08:00:00", "2026-12-09T08:00:00")))).toEqual([
+      "2026-12-08T00:00:00.000Z",
+      "2026-12-09T00:00:00.000Z",
+    ]);
+    expect(iso(parseEvent(allDay("2026-12-07T23:00:00", "2026-12-08T23:00:00")))).toEqual([
+      "2026-12-08T00:00:00.000Z",
+      "2026-12-09T00:00:00.000Z",
+    ]);
+    // Timed events are unchanged.
+    expect(parseEvent({ ...allDay("2026-12-08T08:00:00", "2026-12-08T09:00:00"), isAllDay: false })?.startAt.toISOString()).toBe(
+      "2026-12-08T08:00:00.000Z",
+    );
+  });
+
   it("reads the booking tag from the extended property or transactionId", () => {
     const prop = "String {66f5a359-4659-4638-81a3-d1d2b2f5c5b4} Name BtcBookingId";
     expect(taggedBookingId({ id: "e", singleValueExtendedProperties: [{ id: prop, value: BOOKING }] })).toBe(BOOKING);
@@ -50,10 +85,30 @@ describe("event parsing", () => {
 });
 
 describe("delta helpers", () => {
-  it("computes the rolling window from the UTC day", () => {
-    const w = deltaWindow(new Date("2026-10-10T23:59:00Z"));
+  it("computes the rolling window from the UTC day: the longest booking window plus 7 days", () => {
+    const w = deltaWindow(new Date("2026-10-10T23:59:00Z"), 60);
     expect(w.start.toISOString()).toBe("2026-10-09T00:00:00.000Z");
-    expect(w.end.toISOString()).toBe("2026-12-09T00:00:00.000Z");
+    expect(w.end.toISOString()).toBe("2026-12-16T00:00:00.000Z");
+    expect(deltaWindow(new Date("2026-10-10T23:59:00Z"), 365).end.toISOString()).toBe("2027-10-17T00:00:00.000Z");
+    expect(deltaWindow(new Date("2026-10-10T23:59:00Z"), 0).end.toISOString()).toBe("2026-10-17T00:00:00.000Z");
+  });
+
+  it("covers the last bookable local day of the longest booking window", () => {
+    // A booking window ends at the end of the local day bookingWindowDays after now
+    // (src/server/scheduling/slots.ts). Check zones on both sides of UTC, at times when the
+    // local date differs from the UTC date.
+    const nows = ["2026-12-02T07:30:00Z", "2026-12-02T23:30:00Z", "2027-03-14T06:59:00Z", "2027-06-30T12:00:00Z"];
+    const zones = ["America/Los_Angeles", "America/New_York", "Pacific/Honolulu", "Asia/Tokyo", "Pacific/Kiritimati"];
+    for (const iso of nows) {
+      const now = new Date(iso);
+      for (const days of [1, 30, 60, 365]) {
+        const cacheEnd = deltaWindow(now, days).end.getTime();
+        for (const zone of zones) {
+          const lastBookable = DateTime.fromJSDate(now, { zone }).plus({ days }).endOf("day").toMillis();
+          expect(cacheEnd, `${iso} ${zone} ${days}`).toBeGreaterThan(lastBookable);
+        }
+      }
+    }
   });
 
   it("recognizes resync errors", () => {

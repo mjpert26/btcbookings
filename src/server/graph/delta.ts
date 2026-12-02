@@ -27,17 +27,31 @@ import {
  * the sync starts over with a full round for the current window.
  */
 export const WINDOW_PAST_DAYS = 1;
-export const WINDOW_FUTURE_DAYS = 60;
+/** Days the window extends past the longest booking window (PLAN 5.1). */
+export const WINDOW_MARGIN_DAYS = 7;
 /** Tolerance when comparing an Outlook event's times with the booking's. */
 const MOVE_TOLERANCE_MS = 60_000;
 
 const RESYNC_CODES = new Set(["syncStateNotFound", "syncStateInvalid", "resyncRequired", "SyncStateNotFound"]);
 
-export function deltaWindow(now = new Date()): { start: Date; end: Date } {
+/** Longest booking window over active event types, in days (0 when there are none). */
+export async function longestBookingWindowDays(): Promise<number> {
+  const [row] = await service()<{ days: number }[]>`
+    select coalesce(max(booking_window_days), 0)::int as days from app.event_types where is_active
+  `;
+  return row?.days ?? 0;
+}
+
+/**
+ * The cached window: UTC midnight yesterday to UTC midnight today plus the longest booking
+ * window plus WINDOW_MARGIN_DAYS. A booking window ends at the end of a local day, which the
+ * margin covers in every zone. A longer booking window moves the end, which starts a full round.
+ */
+export function deltaWindow(now: Date, bookingWindowDays: number): { start: Date; end: Date } {
   const today = DateTime.fromJSDate(now, { zone: "UTC" }).startOf("day");
   return {
     start: today.minus({ days: WINDOW_PAST_DAYS }).toJSDate(),
-    end: today.plus({ days: WINDOW_FUTURE_DAYS }).toJSDate(),
+    end: today.plus({ days: Math.max(0, bookingWindowDays) + WINDOW_MARGIN_DAYS }).toJSDate(),
   };
 }
 
@@ -72,7 +86,7 @@ export async function syncDelta(userId: string, now = new Date()): Promise<Delta
   if (!conn) throw new CalendarConnectionBroken(userId, "No Outlook connection");
   if (conn.status !== "healthy") throw new CalendarConnectionBroken(userId, `Outlook connection is ${conn.status}`);
 
-  const window = deltaWindow(now);
+  const window = deltaWindow(now, await longestBookingWindowDays());
   const sameWindow =
     conn.delta_window_start?.getTime() === window.start.getTime() && conn.delta_window_end?.getTime() === window.end.getTime();
 

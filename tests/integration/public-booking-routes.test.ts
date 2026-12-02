@@ -331,17 +331,18 @@ describe("Turnstile failure reporting", () => {
 
     for (let i = 0; i < 2; i++) expect((await attempt({ success: true, action: "book", hostname: "btcbookings.vercel.app" })).status).toBe(400);
     expect((await attempt({ success: false, "error-codes": ["invalid-input-secret"] })).status).toBe(400);
+    // A token solved on another form (for example the home page lookup) is the visitor's doing, not a misconfiguration.
     expect((await attempt({ success: true, action: "lookup", hostname: "localhost" })).status).toBe(400);
+    expect(warn).toHaveBeenLastCalledWith("[turnstile] verification failed", { action: "book", kind: "visitor", codes: ["action_mismatch"] });
 
     const logged = await errorLog();
     expect(logged.map((r) => [r.error_name, r.context.codes, r.occurrences])).toEqual([
       ["TurnstileConfigurationError", ["hostname_mismatch"], 2],
       ["TurnstileConfigurationError", ["invalid-input-secret"], 1],
-      ["TurnstileConfigurationError", ["action_mismatch"], 1],
     ]);
     expect(logged.every((r) => r.source === "route" && r.route === "/api/public/book" && r.context.action === "book")).toBe(true);
     expect(logged[0].context.acceptedHostnames).toEqual(["localhost"]);
-    expect(new Set(logged.map((r) => r.fingerprint)).size).toBe(3);
+    expect(new Set(logged.map((r) => r.fingerprint)).size).toBe(2);
 
     // Neither the error log nor the console output carries a token, an IP address or the email.
     const output = JSON.stringify(logged) + JSON.stringify(warn.mock.calls);
@@ -384,7 +385,8 @@ describe("Turnstile failure reporting", () => {
     expect(turnstileFailureKind("invalid-input-response")).toBe("visitor");
     expect(turnstileFailureKind("timeout-or-duplicate")).toBe("visitor");
     expect(turnstileFailureKind("invalid-input-response,timeout-or-duplicate")).toBe("visitor");
-    for (const reason of ["hostname_mismatch", "action_mismatch", "invalid-input-secret", "missing-input-secret", "settings_unavailable", "no_hostnames", "turnstile_unreachable", "bad-request", "failed", "invalid-input-response,invalid-input-secret", ""]) {
+    expect(turnstileFailureKind("action_mismatch")).toBe("visitor");
+    for (const reason of ["hostname_mismatch", "invalid-input-secret", "missing-input-secret", "settings_unavailable", "no_hostnames", "turnstile_unreachable", "bad-request", "failed", "invalid-input-response,invalid-input-secret", ""]) {
       expect(turnstileFailureKind(reason), reason).toBe("configuration");
     }
   });
@@ -438,7 +440,7 @@ describe("POST /api/public/manage", () => {
   it("requires Turnstile action cancel to cancel and reschedule to reschedule", async () => {
     const { manageToken } = await booked();
     enableTurnstile();
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const newStart = futureSlot(4, 15);
 
     const cancelWithBook = await manage({ action: "cancel", token: manageToken, turnstileToken: passFor("book") });
@@ -462,12 +464,10 @@ describe("POST /api/public/manage", () => {
     expect(cancelled.status).toBe(200);
     expect(((await cancelled.json()) as { booking: { status: string } }).booking.status).toBe("cancelled");
 
-    // The wrong-action attempts were recorded as configuration failures for their own actions.
-    const actions = (await errorLog()).map((r) => [r.route, r.context.action, r.context.codes]);
-    expect(actions).toEqual([
-      ["/api/public/manage", "cancel", ["action_mismatch"]],
-      ["/api/public/manage", "reschedule", ["action_mismatch"]],
-    ]);
+    // Tokens from the wrong form are visitor failures: warned, not recorded as configuration problems.
+    expect(warn).toHaveBeenCalledWith("[turnstile] verification failed", { action: "cancel", kind: "visitor", codes: ["action_mismatch"] });
+    expect(warn).toHaveBeenCalledWith("[turnstile] verification failed", { action: "reschedule", kind: "visitor", codes: ["action_mismatch"] });
+    expect(await errorLog()).toEqual([]);
   });
 
   it("answers 409 when the booking can no longer be changed", async () => {
@@ -582,7 +582,9 @@ describe("POST /api/public/lookup", () => {
     expect((await lookup({ email, turnstileToken: passFor("lookup") })).status).toBe(429);
 
     expect((await lookup({ email: "other@example.com", turnstileToken: passFor("book") })).status).toBe(400);
-    expect((await errorLog()).map((r) => [r.route, r.context.action, r.context.codes])).toEqual([["/api/public/lookup", "lookup", ["action_mismatch"]]]);
+    expect(warn).toHaveBeenLastCalledWith("[turnstile] verification failed", { action: "lookup", kind: "visitor", codes: ["action_mismatch"] });
+    expect((await lookup({ email: "other@example.com", turnstileToken: passFor("lookup", "evil.example") })).status).toBe(400);
+    expect((await errorLog()).map((r) => [r.route, r.context.action, r.context.codes])).toEqual([["/api/public/lookup", "lookup", ["hostname_mismatch"]]]);
   });
 
   it("records the daily lookup cap once when it is reached", async () => {

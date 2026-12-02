@@ -115,6 +115,8 @@ The site key and the secret key belong to one Cloudflare widget and must match. 
 
 The public forms send a Turnstile token with a fixed action: the booking form sends `book`, the reschedule form `reschedule`, the cancel form `cancel`, and the home page email form `lookup` (`src/components/public/Turnstile.tsx`). When `TURNSTILE_SECRET_KEY` is set, `verifyTurnstile()` (`src/server/http/turnstile.ts`) accepts a token only when Cloudflare's siteverify reports success, the token's action equals the form's action, and the token was issued on a hostname in `TURNSTILE_HOSTNAMES` (Vercel only; defaults to the hostname of `APP_BASE_URL`, and `localhost` and `127.0.0.1` are ignored in production). Tokens are single-use: a replayed token is refused (`timeout-or-duplicate`). Siteverify errors, non-2xx answers and timeouts (10 seconds) refuse the request.
 
+Every refusal is logged as a console warning with its action and reason codes. Refusals caused by the visitor (no token, an invalid, expired or replayed token, or a token solved on another form, `action_mismatch`) stop there. Refusals that point at the deployment (a wrong secret, a hostname mismatch, a missing site key, Cloudflare unreachable, or an unknown reason) are also recorded in Admin > Errors as `TurnstileConfigurationError`, which the alerts cron posts to the admin Slack channel.
+
 Every hostname in `TURNSTILE_HOSTNAMES` must also be listed under Hostname management on the widget in the Cloudflare dashboard, or the widget does not issue tokens there.
 
 ## Code

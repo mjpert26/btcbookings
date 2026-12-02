@@ -97,16 +97,21 @@ export async function verifyTurnstile(
 }
 
 /**
- * Failure reasons caused by the visitor or a bot rather than by this deployment: no token, or a
- * token Cloudflare reports as missing, invalid, expired or already redeemed.
+ * Failure reasons caused by the visitor or a bot rather than by this deployment: no token, a
+ * token Cloudflare reports as missing, invalid, expired or already redeemed, or a valid token
+ * solved on another form (action_mismatch). Each form's widget action is fixed in code and
+ * typed to TurnstileAction, so a mismatch in production means a token was carried from one
+ * form to another (anyone can solve the home page widget and post its token elsewhere);
+ * reporting it as a configuration failure would let anyone raise admin alerts.
  */
-const VISITOR_FAILURE_CODES = new Set(["missing_token", "missing-input-response", "invalid-input-response", "timeout-or-duplicate"]);
+const VISITOR_FAILURE_CODES = new Set(["missing_token", "missing-input-response", "invalid-input-response", "timeout-or-duplicate", "action_mismatch"]);
 
 /**
- * `visitor`: an ordinary failed or replayed challenge. `configuration`: a failure that blocks
- * every invitee until someone fixes it, such as a wrong or unreadable secret, a hostname or
- * action that does not match, a missing site key, or Cloudflare being unreachable. Unknown
- * reasons count as configuration failures so that they are seen.
+ * `visitor`: an ordinary failed or replayed challenge, or a token from another form.
+ * `configuration`: a failure that blocks every invitee until someone fixes it, such as a
+ * wrong or unreadable secret, a hostname that does not match, a missing site key, or
+ * Cloudflare being unreachable. Unknown reasons count as configuration failures so that they
+ * are seen.
  */
 export type TurnstileFailureKind = "visitor" | "configuration";
 

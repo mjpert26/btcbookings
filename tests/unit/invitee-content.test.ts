@@ -242,6 +242,19 @@ describe("merchant reminder SMS length (SMS-01)", () => {
     });
   }
 
+  it("writes Spanish reminders without accents, so a Saturday with an accented meeting name fits in two segments", () => {
+    const saturday = new Date("2026-11-07T15:00:00Z");
+    for (const timezone of ["America/New_York", "America/Bogota"]) {
+      const text = sms("es", { eventName: "Asesoría de financiación para pequeñas empresas (Español)", start: saturday, timezone });
+      expect(text).toContain(": Asesoria de financiacion para pequenas empresas (Espanol) el sab, 7 de nov a las ");
+      expect(smsSegments(text)).toEqual({ encoding: "GSM-7", segments: 2 });
+    }
+    // Every accented Spanish letter, upper and lower case.
+    expect(sms("es", { eventName: "áéíóúüñ ÁÉÍÓÚÜÑ ¿Qué? ¡Sí!" })).toContain(": aeiouun AEIOUUN ¿Que? ¡Si! el ");
+    // English texts are unchanged.
+    expect(sms("en", { eventName: "Asesoría" })).toContain(": Asesoría on ");
+  });
+
   it("uses only GSM-7 characters in the fixed SMS copy of every catalog", () => {
     for (const catalog of [en, es]) {
       for (const [key, text] of Object.entries(catalog.sms)) {

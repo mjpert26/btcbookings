@@ -20,7 +20,7 @@ Fields marked **[fill in]** need company details that are not in this repository
 | Use case category | Appointment reminders (account notifications, if no appointment category is offered) |
 | Estimated monthly volume | **[choose]** About two texts per booking that opted in. Start with the lowest tier above the expected volume. |
 | Opt-in type | Web form |
-| Use case description | Big Think Capital uses BTC Scheduler (https://book.bigthinkcapital.com) for business owners to book calls with our funding advisors. When booking, the business owner may optionally check a box to receive text reminders about that one meeting. We send one or two reminder texts before the meeting with the date and time, the Microsoft Teams join link for online meetings, and a link to reschedule or cancel. Advisors also receive reminder texts for their own meetings at a mobile number they enter themselves. No marketing messages are sent, and texts are never a condition of booking. |
+| Use case description | Big Think Capital uses BTC Scheduler (https://book.bigthinkcapital.com) for business owners to book calls with our funding advisors. When booking, the business owner may optionally check a box to receive text reminders about that one meeting. We send one or two reminder texts before the meeting with the date and time and a link to reschedule or cancel; that page also shows the Microsoft Teams join link for online meetings. Advisors also receive reminder texts for their own meetings at a mobile number they enter themselves. No marketing messages are sent, and texts are never a condition of booking. |
 
 ## Opt-in workflow
 
@@ -28,7 +28,7 @@ Fields marked **[fill in]** need company details that are not in this repository
 
 > On the booking form at https://book.bigthinkcapital.com, after entering their phone number, the business owner sees an unchecked, optional checkbox: "Send me text message reminders about this meeting at this number." Below it: "Optional, and not required to book. If you check the box, you agree to receive automated reminder texts for this meeting at the number above. Message and data rates may apply. Reply STOP to opt out at any time." Texts are sent only when the box is checked; the time of consent is stored with the booking. The form is also available in Spanish with the same wording. Replying STOP (or UNSUBSCRIBE, CANCEL, END, QUIT, REVOKE, OPT OUT, or the Spanish ALTO, PARAR, BAJA, CANCELAR, DETENER) stops all texts; START opts back in.
 
-**Screenshot or URL of the opt-in:** the checkbox appears only on booking pages that send merchant text reminders. Turn on merchant text reminders for one live page, then take a screenshot of the booking form with the checkbox and the disclosure visible, and host it at a public URL (or attach it if the form allows).
+**Screenshot or URL of the opt-in:** the checkbox appears only on booking pages that send merchant text reminders, and only while the Twilio settings in Admin > Settings are complete. Turn on merchant text reminders for one live page, then take a screenshot of the booking form with the checkbox and the disclosure visible, and host it at a public URL (or attach it if the form allows).
 
 **Privacy policy URL:** **[fill in]** BTC's privacy policy. Carriers expect it to say that mobile numbers and text opt-in data are not shared with third parties for marketing.
 
@@ -42,23 +42,17 @@ Merchant reminder (English):
 
 > Reminder from Big Think Capital: Funding consultation on Tue, Nov 17 at 2:00 PM EST. Reschedule or cancel: https://book.bigthinkcapital.com/b/… Reply STOP to opt out.
 
-Merchant reminder for a partner page:
-
-> Reminder from Big Think Capital: Funding consultation on Tue, Nov 17 at 2:00 PM EST. Partner: Acme ISO. Reschedule or cancel: https://book.bigthinkcapital.com/b/… Reply STOP to opt out.
-
 Merchant reminder (Spanish):
 
-> Recordatorio de Big Think Capital: Funding consultation el mar, 17 de nov a las 2:00 p.m. EST. Reprogramar o cancelar: https://book.bigthinkcapital.com/b/… Responda STOP para no recibir más mensajes.
+> Recordatorio de Big Think Capital: Asesoria de financiacion el sab, 21 de nov a las 2:00 p.m. EST. Reprogramar o cancelar: https://book.bigthinkcapital.com/b/… Responda STOP para darse de baja.
 
-Merchant reminder for a Microsoft Teams meeting:
-
-> Reminder from Big Think Capital: Funding consultation on Tue, Nov 17 at 2:00 PM EST. Join: https://teams.microsoft.com/l/meetup-join/… Reschedule or cancel: https://book.bigthinkcapital.com/b/… Reply STOP to opt out.
+Spanish texts are written without accents (and ñ as n) so that every text stays in the GSM-7 alphabet.
 
 Advisor reminder:
 
 > Reminder: Funding consultation with Pat Smith (Acme ISO) on Tue, Nov 17 at 2:00 PM EST. Phone: (212) 555-0142. Details: https://book.bigthinkcapital.com/bookings/…
 
-Links point to the company's own domain (book.bigthinkcapital.com) and, for online meetings, to the Microsoft Teams join link (teams.microsoft.com). No public link shortener is used.
+Merchant texts link only to the company's own domain (book.bigthinkcapital.com). Advisor texts can also carry the Microsoft Teams join link (teams.microsoft.com). No public link shortener is used.
 
 ## After approval
 

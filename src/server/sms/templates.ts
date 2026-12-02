@@ -13,8 +13,8 @@ import type { AgentReminderData } from "@/server/email/reminder-rules";
  * Merchant reminder: brand, meeting, date, time, zone, manage link and opt-out. The partner
  * name and the Teams join link are left out to stay within two segments (a join link alone
  * fills more than one); the manage page shows the join link. The fixed copy in every catalog
- * uses only GSM-7 characters, so the encoding switches to UCS-2 only when the meeting name or
- * date needs it.
+ * uses only GSM-7 characters. Spanish texts are also written without accents (see
+ * withoutAccents), so a Spanish meeting name or date ("sáb") does not switch them to UCS-2.
  */
 export type MerchantSmsData = {
   locale: Locale;
@@ -34,16 +34,26 @@ function shortWhen(start: Date, zone: string, locale: string): { date: string; t
   };
 }
 
+/**
+ * The text with accents and other diacritics removed from letters (á to a, ü to u, ñ to n).
+ * á, í, ó and ú are not in the GSM-7 alphabet: one of them makes the whole text UCS-2, which
+ * fits 70 characters per segment instead of 160, so a two-segment reminder becomes four.
+ */
+export function withoutAccents(text: string): string {
+  return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").normalize("NFC");
+}
+
 export function merchantReminderSms(d: MerchantSmsData): string {
   const t = translator(d.locale, "sms");
   const when = shortWhen(d.start, d.timezone, d.locale);
-  return [
+  const text = [
     t("reminder", { brand: brand.name, event: d.eventName, date: when.date, time: when.time, zone: when.zone }),
     d.manageUrl ? t("manage", { url: d.manageUrl }) : null,
     t("optOut"),
   ]
     .filter(Boolean)
     .join(" ");
+  return d.locale === "es" ? withoutAccents(text) : text;
 }
 
 /** Agent (host) reminder text. English, like the rest of the internal notifications. */

@@ -26,7 +26,7 @@ Changes also apply to bookings that already exist. Reminder jobs are created whe
 | Audience | Channel | Content | Language |
 |---|---|---|---|
 | Merchant | Email | Existing reminder email, plus the partner name on team pages | Booking language (English or Spanish) |
-| Merchant | SMS | Meeting name, date and time in the merchant's time zone, partner name, Teams link, reschedule or cancel link, "Reply STOP to opt out" | Booking language |
+| Merchant | SMS | Meeting name, date and time in the merchant's time zone, reschedule or cancel link, "Reply STOP to opt out". No partner name or Teams link (the manage page shows the join link), so a text fits in two GSM-7 segments. Spanish texts are written without accents, and ñ as n, because á, í, ó and ú would switch the whole text to UCS-2 | Booking language |
 | Agent | Email | Meeting time in the agent's time zone, partner, merchant name, email and phone, the merchant's answers, meeting link, booking link | English |
 | Agent | Slack | The same details as a direct message from the BTC Scheduler Slack app | English |
 | Agent | SMS | Meeting, merchant, partner, time, phone, meeting link, booking link | English |

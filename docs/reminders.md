@@ -70,7 +70,20 @@ The main worker (`/api/cron/jobs`) sends reminders. `/api/cron/reminders` is a s
 
 ## Text message provider
 
-Texts go through **Twilio** when `TWILIO_ACCOUNT_SID` is set, and through **SendBlue** otherwise (`smsProvider()` in `src/server/sms/send.ts`). Once the Twilio Account SID is set, SendBlue is never used, even while Twilio's other settings are missing; those texts are logged instead of sent. Both providers send only from their configured sending number, and replies to either provider update the same opt-out list.
+Texts go through **Twilio** when `TWILIO_ACCOUNT_SID` is set, and through **SendBlue** otherwise (`smsProvider()` in `src/server/sms/readiness.ts`). Once the Twilio Account SID is set, SendBlue is never used, even while Twilio's other settings are missing. Both providers send only from their configured sending number, and replies to either provider update the same opt-out list.
+
+**Provider readiness** (`smsReadiness()` in `src/server/sms/readiness.ts`). Texts go out only when the active provider has every required setting, including what verifies its reply webhook, so that STOP replies are recorded:
+
+- Twilio: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`.
+- SendBlue: `SENDBLUE_API_KEY`, `SENDBLUE_API_SECRET`, `SENDBLUE_FROM_NUMBER`, `SENDBLUE_WEBHOOK_SECRET`.
+
+While the provider is not ready:
+
+- the event type editor does not let anyone turn on a text message channel (merchant or agent), and the server refuses a save that would turn one on. Channels already saved stay on, so unrelated edits still save;
+- the public booking form does not show the SMS consent checkbox;
+- reminder texts (merchant and agent) are held back: the job finishes with `result.skipped = "sms_not_configured"` (with the provider and the missing settings) and records one `SmsNotConfiguredError` entry (route `sms_send`) in Admin > Errors. A setting that cannot be read makes the job retry instead.
+
+Any of these settings can be set in Admin > Settings or in Vercel.
 
 Twilio is the recommended provider. SendBlue holds back links until the recipient has replied, and every merchant reminder carries the booking's manage link.
 
@@ -78,7 +91,7 @@ Twilio is the recommended provider. SendBlue holds back links until the recipien
 
 1. In the Twilio Console, buy a toll-free number with SMS capability and complete **toll-free verification** for it (Messaging > Regulatory Compliance > Toll-Free Verification). Until Twilio approves the verification, the number cannot text US and Canadian numbers. The use case is appointment reminders; the opt-in is the optional consent checkbox on the booking form (`booking.smsConsent` and `booking.smsDisclosure` in `messages/en.json`), and every merchant text ends with "Reply STOP to opt out". Prepared answers for the verification form: `docs/twilio-toll-free-verification.md`.
 2. On the number's configuration page, set **A message comes in** to Webhook, `POST`, `<APP_BASE_URL>/api/sms/twilio` (production: `https://book.bigthinkcapital.com/api/sms/twilio`).
-3. At **Admin > Settings > Text messages (Twilio)**, set `TWILIO_AUTH_TOKEN` (32 characters, Console > Account Info) and `TWILIO_FROM_NUMBER` (the toll-free number in E.164, for example `+18885551234`) first, and `TWILIO_ACCOUNT_SID` (starts with `AC`) last. Saving the Account SID switches every text to Twilio at once; while the auth token or sending number is missing, texts are skipped and not retried. The keys can also be set in Vercel (all three in one deployment). The settings need migration `20261113120000_twilio_settings.sql`. Then press **Send test text**, which texts only your own number from Availability > Booking preferences.
+3. At **Admin > Settings > Text messages (Twilio)**, set `TWILIO_AUTH_TOKEN` (32 characters, Console > Account Info) and `TWILIO_FROM_NUMBER` (the toll-free number in E.164, for example `+18885551234`) first, and `TWILIO_ACCOUNT_SID` (starts with `AC`) last. Saving the Account SID switches every text to Twilio at once; while the auth token or sending number is missing, texts are held back (`sms_not_configured`) and not retried. The keys can also be set in Vercel (all three in one deployment). The settings need migration `20261113120000_twilio_settings.sql`. Then press **Send test text**, which texts only your own number from Availability > Booking preferences.
 4. Reply STOP to the test text and press **Send test text** again. It should answer "Your number ***-NNNN replied STOP. Text START to the sending number, then try again.", which shows the reply reached `/api/sms/twilio` and was recorded. Then reply START and press **Send test text** once more; the test text is sent again.
 
 How it works:
@@ -97,7 +110,7 @@ How it works:
 
 `SENDBLUE_FROM_NUMBER` and `SENDBLUE_WEBHOOK_SECRET` can also be set at **Admin > Settings**.
 
-Without the provider's credentials or sending number, text jobs complete with a "not sent" log line and nothing is sent, the same way email works without `RESEND_API_KEY`.
+Without the provider's credentials, sending number or webhook secret, text jobs are held back as described under "Provider readiness".
 
 The client (`src/server/sms/sendblue.ts`) calls `POST https://api.sendblue.com/api/send-message` with the `sb-api-key-id` and `sb-api-secret-key` headers. Each request times out after 15 seconds (Slack Web API calls use the same limit), so a stalled request fails and is retried with backoff instead of the 60 second function being stopped while the job is running. Rate limits (HTTP 429 and line capacity declines) are retried later; validation errors, blacklisted numbers and `ERROR` or `DECLINED` statuses fail the job without retrying. SendBlue has no idempotency key, so a send that times out after SendBlue accepted it can be delivered twice when the job retries.
 
@@ -118,15 +131,19 @@ The client (`src/server/sms/sendblue.ts`) calls `POST https://api.sendblue.com/a
 
 ## Slack direct messages
 
-Agent Slack reminders use the existing bot token (`SLACK_BOT_TOKEN`) and the `chat:write` and `users:read.email` scopes. The host's Slack user is found by email and cached in `app.slack_identities`. The manifest enables the app's read-only Messages tab, which is where the reminders appear. Without a bot token, Slack reminder jobs complete as skipped. Hosts without a Slack account are skipped.
+Agent Slack reminders use the existing bot token (`SLACK_BOT_TOKEN`) and the `chat:write` and `users:read.email` scopes. The host's Slack user is found by email and cached in `app.slack_identities`. The manifest enables the app's read-only Messages tab, which is where the reminders appear. Without a bot token, Slack reminder jobs complete as skipped. Hosts without a Slack account are skipped (`no_slack_account`) and recorded once per host in Admin > Errors as `SlackUserNotFound`, so the email can be fixed.
+
+With `SLACK_HOST_DMS` on (Admin > Settings), every host also gets a Slack message 5 minutes before each meeting, on every page; a page with its own Slack agent reminder at 5 minutes sends one message, not two. See `docs/slack-setup.md` (section 10).
 
 ## Partner name
 
 For booking pages that belong to a team (a partner or ISO), the partner name appears in:
 
 - merchant confirmation, reschedule, cancellation and reminder emails (a "Partner" row; "Socio comercial" in Spanish),
-- merchant and agent text messages,
+- agent text messages (merchant texts leave it out to stay within two segments),
 - agent reminder emails and Slack messages,
 - the Outlook event subject (`<page name> (<partner>): <merchant>`) and body.
+
+The Outlook event body is written in the booking's language (`calendarEvent` in `messages/en.json` and `messages/es.json`) and names Big Think Capital. The host's event and the invitee's invitation share it, so hosts see Spanish labels on Spanish bookings.
 
 The name comes from `partnerDisplayName()` in `src/server/email/partner.ts`, which returns the team name. It accepts an optional configured display name, which takes precedence when it is not empty. Individual (non-team) pages show no partner.

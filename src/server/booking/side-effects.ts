@@ -2,11 +2,11 @@ import "server-only";
 import type { Db } from "@/server/db/client";
 import { enqueue } from "@/server/jobs/queue";
 import type { JobPayloads } from "@/server/jobs/kinds";
-import { env } from "@/server/env";
 import { encryptSecret } from "@/server/crypto/aes";
 import { randomToken, sha256Hex } from "@/server/crypto/random";
 import type { ResolvedEventType } from "@/server/scheduling";
 import { enqueueSfLeadOnReschedule } from "@/server/salesforce/jobs";
+import { sfLeadMaxAttempts } from "@/server/salesforce/retry";
 
 /**
  * Outbox writes for booking changes. Every function here must run inside the transaction
@@ -269,7 +269,7 @@ export async function enqueueSfLeadIfEnabled(
     payload,
     idempotencyKey: bookingId,
     bookingId,
-    maxAttempts: env().SF_LEAD_MAX_ATTEMPTS,
+    maxAttempts: sfLeadMaxAttempts(),
   });
   return true;
 }

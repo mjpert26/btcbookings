@@ -36,6 +36,9 @@ import { deliverSlackDm, postToSlackChannel, skipped, slackClientOrNull, type Sl
  * Admin > Settings. They are read in the caller's transaction when the jobs are queued, and
  * again when a job runs, so turning a setting off also stops messages already queued.
  *
+ * A created, rescheduled or reassigned notice that has not gone out by the time the booking is
+ * cancelled or rescheduled is skipped as superseded, so it never follows the newer notice.
+ *
  * Every job carries the booking id, so the jobs_skip_imported_bookings trigger drops them
  * for bookings imported from Calendly (Calendly sent their notifications).
  *
@@ -269,6 +272,12 @@ async function noticeBooking(
   if (!booking) return skipped("booking_not_found");
   // A notice that could not go out before the meeting ended is no longer useful.
   if (now >= booking.end_at.getTime()) return skipped("meeting_over");
+  // A booking cancelled or rescheduled before this notice went out (it waited for the Teams
+  // link or for a retry) has a newer notice of its own. Sending this one now would announce a
+  // meeting that no longer stands, after the cancellation or reschedule notice.
+  if (p.event !== "cancelled" && (booking.status === "cancelled" || booking.status === "rescheduled")) {
+    return skipped("superseded");
+  }
   if (await waitForTeamsLink(sql, job.id, booking, p.event)) {
     throw new DeferJobError("Waiting for the Teams link", TEAMS_LINK_RETRY_SECONDS);
   }

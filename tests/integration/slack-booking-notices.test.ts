@@ -13,6 +13,7 @@ import { runJobs } from "@/server/jobs/worker";
 import { DeferJobError } from "@/server/jobs/types";
 import { createSlackClient } from "@/server/slack/client";
 import { createSlackDmHandlers, handleSlackDm } from "@/server/slack/dm-jobs";
+import { sanitizeText } from "@/server/errors/sanitize";
 import { bookingNotifyConfig, enqueueBookingSlackNotices, handleSlackChannelPost } from "@/server/slack/booking-notices";
 
 let sql: Sql;
@@ -187,7 +188,8 @@ describe("queuing", () => {
     const host = await hostOf(r2.bookingId);
     const old = await slackJobs(r1.bookingId);
     expect(old.find((j) => j.payload.template === "booking_reminder")?.status).toBe("dead");
-    // Notices about the original booking still go out.
+    // Notices about the original booking stay queued; when they run they are skipped as
+    // superseded, because the booking no longer stands (see "sending").
     expect(old.filter((j) => j.payload.template === "booking_notice").every((j) => j.status === "pending")).toBe(true);
     expect(keys(await slackJobs(r2.bookingId))).toEqual(
       [
@@ -395,6 +397,19 @@ describe("sending", () => {
     expect(j.last_error).toMatch(/Invite the bot/);
   });
 
+  it("points to the bot invitation when Slack cannot find the channel", async () => {
+    await turnOn({ dms: false });
+    const { team, ev } = await setup();
+    const fake = createFakeSlack();
+    // Slack answers channel_not_found for a private channel the bot was not invited to.
+    fake.force("chat.postMessage", { body: { ok: false, error: "channel_not_found" } });
+    await book(team, ev);
+    const report = await runJobs(createSlackDmHandlers({ client: slackFor(fake), sql }), { sql, kinds: ["slack_channel_post"] });
+    expect(report).toMatchObject({ claimed: 1, dead: 1 });
+    const [j] = await sql<{ last_error: string }[]>`select last_error from app.jobs where kind = 'slack_channel_post'`;
+    expect(j.last_error).toMatch(/channel_not_found.*SLACK_BOOKINGS_CHANNEL.*invite the bot/);
+  });
+
   it("skips a host without a Slack account once, and records it for admins", async () => {
     await turnOn({ channel: false });
     const { hosts, team, ev } = await setup();
@@ -416,7 +431,9 @@ describe("sending", () => {
     const [{ slug }] = await sql<{ slug: string }[]>`select slug from app.users where id = ${hosts[0].id}`;
     expect(errors[0].message).toContain(`"${slug}"`);
     expect(errors[0].message).not.toContain("@");
-    expect(errors[0].context).toMatchObject({ userId: hosts[0].id, outcome: "skipped" });
+    // Error context strings are redacted (a UUID with seven digits in a row loses them), so
+    // compare with the redacted id.
+    expect(errors[0].context).toMatchObject({ userId: sanitizeText(hosts[0].id), outcome: "skipped" });
   });
 
   it("waits briefly for the Teams link before announcing a Teams booking", async () => {
@@ -461,6 +478,43 @@ describe("sending", () => {
     expect(text.split("\n")[0]).toBe(":twisted_rightwards_arrows: *Booking reassigned: Funding consultation (Acme ISO)*");
     expect(text).toContain("meetup-join/new");
     expect(text).toContain(`*Host:* ${to === hosts[0].id ? "Host 1" : "Host 2"}`);
+  });
+
+  it("drops a notice overtaken by a reschedule or cancellation before it went out", async () => {
+    await turnOn();
+    const { hosts, team, ev } = await setup({ locationType: "teams" });
+    const fake = createFakeSlack();
+    fake.addChannel({ id: CHANNEL, name: "bookings" });
+    fake.users.set(hosts[0].email.toLowerCase(), "UHOST001");
+    const run = () => runJobs(createSlackDmHandlers({ client: slackFor(fake), sql }), { sql, kinds: ["slack_channel_post", "slack_dm_send"] });
+
+    // The new-booking notices wait for the Teams link from the Outlook job.
+    const r1 = await book(team, ev, futureSlot(3));
+    expect(await run()).toMatchObject({ claimed: 2, succeeded: 0, retried: 2 });
+    // Meanwhile the invitee reschedules, then cancels.
+    const r2 = await rescheduleByInvitee(r1.token, { start: futureSlot(4) });
+    await cancelByInvitee(r2.token, undefined);
+    await sql`
+      update app.jobs set run_at = now()
+      where kind in ('slack_channel_post', 'slack_dm_send') and payload ->> 'template' = 'booking_notice' and status = 'pending'
+    `;
+    expect(await run()).toMatchObject({ claimed: 6, succeeded: 6 });
+
+    const results = await sql<{ booking_id: string; event: string; result: Record<string, unknown> }[]>`
+      select booking_id, payload ->> 'event' as event, result from app.jobs
+      where payload ->> 'template' = 'booking_notice' order by kind, booking_id
+    `;
+    const outcome = (bookingId: string, event: string) =>
+      results.filter((r) => r.booking_id === bookingId && r.event === event).map((r) => r.result);
+    expect(outcome(r1.bookingId, "created")).toEqual([{ skipped: "superseded" }, { skipped: "superseded" }]);
+    expect(outcome(r2.bookingId, "rescheduled")).toEqual([{ skipped: "superseded" }, { skipped: "superseded" }]);
+    expect(outcome(r2.bookingId, "cancelled")).toEqual([
+      { posted: true, channel: CHANNEL },
+      { sent: true, slackUserId: "UHOST001" },
+    ]);
+    // Only the cancellation reached Slack, so no "New booking" post follows it.
+    const texts = fake.callsTo("chat.postMessage").map((c) => String(c.args.text).split("\n")[0]);
+    expect(texts).toEqual([":x: *Booking cancelled: Funding consultation (Acme ISO)*", ":x: *Booking cancelled: Funding consultation (Acme ISO)*"]);
   });
 
   it("re-checks the settings when a job runs", async () => {

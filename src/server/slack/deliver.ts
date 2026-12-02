@@ -126,7 +126,8 @@ export async function postToSlackChannel(
     const code = res.error ?? "unknown_error";
     if (SLACK_CONFIG_ERRORS.has(code)) throw new PermanentJobError(configErrorMessage(code), { errorCode: code });
     if (PERMANENT_POST_ERRORS.has(code)) {
-      throw new PermanentJobError(`Slack post to the bookings channel failed (${code}). Check SLACK_BOOKINGS_CHANNEL in Admin > Settings.`, {
+      // Slack answers channel_not_found for a private channel the bot has not been invited to.
+      throw new PermanentJobError(`Slack post to the bookings channel failed (${code}). Check SLACK_BOOKINGS_CHANNEL in Admin > Settings; for a private channel, invite the bot.`, {
         errorCode: code,
       });
     }

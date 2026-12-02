@@ -18,14 +18,18 @@ The approved design is in [`docs/PLAN.md`](docs/PLAN.md).
 - [Salesforce and n8n](#salesforce-and-n8n)
 - [Deploying to Vercel](#deploying-to-vercel)
 - [Cron jobs](#cron-jobs)
+- [Operations](#operations)
 - [REST API and MCP server](#rest-api-and-mcp-server)
 - [Outbound webhooks](#outbound-webhooks)
 - [Integration settings](#integration-settings)
 - [Importing from Calendly](#importing-from-calendly)
 - [Adding an admin](#adding-an-admin)
 - [Error log](#error-log)
+- [Audit log](#audit-log)
 - [Partner page branding](#partner-page-branding)
+- [Security notes](#security-notes)
 - [Testing](#testing)
+- [Continuous integration](#continuous-integration)
 - [Project layout](#project-layout)
 - [Future work](#future-work)
 
@@ -49,7 +53,7 @@ Browser ──> Next.js (Vercel) ──> Postgres (Supabase, schema "app", RLS o
 | Data access | `withUser()` runs queries as the `app_user` role with the user's id in `request.jwt.claims`, so RLS applies. Webhooks, cron and the public booking engine use the owner connection through a small set of server modules. |
 | Availability | Busy blocks cached from Outlook (`app.busy_blocks`), kept current by Graph subscriptions plus delta queries every 15 minutes. A live `getSchedule` check runs just before each booking. Time off (`app.time_off`) blocks a person like an Outlook busy event. |
 | Double booking | A Postgres exclusion constraint on each host's booked time range (buffers included), plus an advisory lock and row locks while assigning within the booking transaction. |
-| Background work | `app.jobs` outbox with retries, exponential backoff and per-attempt logs (`app.job_attempts`). A Vercel Cron route drains it every minute using `FOR UPDATE SKIP LOCKED`. |
+| Background work | `app.jobs` outbox with retries, backoff and per-attempt logs (`app.job_attempts`). A Vercel Cron route drains it every minute, one job at a time in `run_at` order (`FOR UPDATE SKIP LOCKED`), and starts no job in the last 15 seconds of its time limit. Outlook delta syncs have their own per-minute worker, so a slow mailbox cannot hold up emails and calendar writes. |
 | Salesforce | The app never calls Salesforce. It posts HMAC-signed requests to n8n, and n8n uses the existing SF Token Broker. A 2-minute n8n poller sends Queue membership snapshots back to the app. |
 | i18n | `next-intl`. Locales are configured in `src/i18n/locales.ts`, with catalogs in `messages/`. |
 | Branding | One theme file: `src/theme/brand.ts` (plus the matching CSS tokens in `src/app/globals.css`). |
@@ -91,17 +95,19 @@ Variables marked **yes** under "Admin > Settings" can also be set, replaced and 
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | optional | yes | Cloudflare Turnstile bot check on the public booking, reschedule and cancel forms and the home page email lookup. Without them the check is skipped and the forms rely on the same-origin check, rate limits and daily caps |
 | `TURNSTILE_HOSTNAMES` | with Turnstile | no | Comma-separated frontend hostnames whose Turnstile tokens are accepted (production: `book.bigthinkcapital.com`). Defaults to the hostname of `APP_BASE_URL`; `localhost` and `127.0.0.1` are ignored in production. The widget in Cloudflare must list the same hostnames. Former hostnames (`APP_LEGACY_HOSTS`) do not belong here: their pages redirect, and form posts from them fail the same-origin check before Turnstile runs |
 | `RESEND_API_KEY`, `EMAIL_FROM` | production | yes | Transactional email; without a key, emails are logged instead of sent |
-| `SLACK_BOT_TOKEN`, `SLACK_ADMIN_NOTIFY_CHANNEL` | optional | yes | Slack channel sync and agent reminder direct messages |
+| `SLACK_BOT_TOKEN`, `SLACK_ADMIN_NOTIFY_CHANNEL` | optional | yes | Slack channel sync, agent reminder direct messages, and the admin channel for sync notices and operations alerts (`/api/cron/alerts`; invite the bot to the channel) |
+| `SLACK_BOOKINGS_CHANNEL`, `SLACK_HOST_DMS` | optional | yes | Booking notifications: a channel id that gets a post for every booking created, rescheduled, cancelled or reassigned, and `on` / `off` for Slack messages to hosts at those moments and 5 minutes before each meeting. Unset by default. Set them in Admin > Settings, not Vercel: an invalid Vercel value makes every request fail. See `docs/slack-setup.md` |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` | optional | yes | Twilio text reminders (recommended). When `TWILIO_ACCOUNT_SID` is set, every text goes through Twilio from `TWILIO_FROM_NUMBER` and SendBlue is not used. The auth token also verifies `X-Twilio-Signature` on replies posted to `/api/sms/twilio` (STOP / START). See `docs/reminders.md` |
-| `SENDBLUE_API_KEY`, `SENDBLUE_API_SECRET` | optional | yes | SendBlue text reminders, used only while `TWILIO_ACCOUNT_SID` is not set; without them (or without `SENDBLUE_FROM_NUMBER`), texts are then logged instead of sent |
+| `SENDBLUE_API_KEY`, `SENDBLUE_API_SECRET` | optional | yes | SendBlue text reminders, used only while `TWILIO_ACCOUNT_SID` is not set. Texts go out only when the active provider has all its settings (SendBlue: these two, `SENDBLUE_FROM_NUMBER` and `SENDBLUE_WEBHOOK_SECRET`); otherwise they are held back and recorded in Admin > Errors |
 | `SENDBLUE_FROM_NUMBER` | with SendBlue | yes | The only SendBlue line the app texts from (E.164). Texts are not sent without it; STOP / START replies received on other lines are ignored |
-| `SENDBLUE_WEBHOOK_SECRET` | with SendBlue | yes | Secret you choose and set on the SendBlue receive webhook; SendBlue sends it in `sb-signing-secret` to `/api/sms/inbound` (STOP / START replies) |
+| `SENDBLUE_WEBHOOK_SECRET` | with SendBlue | yes | Secret you choose and set on the SendBlue receive webhook; SendBlue sends it in `sb-signing-secret` to `/api/sms/inbound` (STOP / START replies). Required before SendBlue sends any text |
 | `N8N_BASE_URL`, `N8N_LEAD_WEBHOOK_PATH` | for SF | no | Where the app sends signed requests to n8n. Kept out of the app on purpose |
 | `N8N_LOOKUP_WEBHOOK_PATH` | no | no | Path of the n8n account-manager lookup used by the home page (default `/webhook/btc-scheduler/lookup`). Kept out of the app like the other n8n URLs |
 | `N8N_LOOKUP_TOKEN` | for the home page lookup | yes | Bearer token (at least 32 characters) the app sends to the n8n account-manager lookup; must equal the value of the Header Auth credential "BTC Scheduler lookup token" in n8n. Without it the home page skips the lookup and offers the new-business page. See `docs/home-page.md` |
 | `N8N_SIGNING_SECRET` | for SF | yes | Signs outbound requests to n8n (Salesforce leads, Sync now) |
 | `SF_SYNC_SIGNING_SECRET`, `SF_QUEUE_PUSH_BEARER` | for SF | yes | Inbound queue snapshot and push authentication |
-| `SF_LEAD_MAX_ATTEMPTS`, `QUEUE_POLL_STALE_MINUTES` | no | no | Tuning (defaults 8 and 10) |
+| `SF_LEAD_MAX_ATTEMPTS` | no | no | Attempts per Salesforce lead job (default and minimum 8; lower values are raised to 8). Retries wait 1, 5 and 30 minutes, then 2, 4, 8 and 12 hours, so 8 attempts span about 26.6 hours; each attempt above 8 adds 12 hours |
+| `QUEUE_POLL_STALE_MINUTES` | no | no | Minutes without a queue snapshot before a team is flagged stale (default 10) |
 
 Generate a 32-byte key: `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`.
 
@@ -112,6 +118,8 @@ Step-by-step instructions: [`docs/entra-setup.md`](docs/entra-setup.md). In shor
 ## Slack app
 
 Manifest: [`slack/manifest.yml`](slack/manifest.yml). Install steps, scopes and workspace settings: [`docs/slack-setup.md`](docs/slack-setup.md). New channel and user group links start in dry-run mode with mode `add only`, which never removes anyone; set the mode to `add and remove` for reps who leave the queue to be taken out. A Slack user group can be linked to one team only.
+
+The same bot token posts operations alerts to `SLACK_ADMIN_NOTIFY_CHANNEL` and, when `SLACK_BOOKINGS_CHANNEL` and `SLACK_HOST_DMS` are set, booking notifications to a channel and to hosts (the in-app replacement for the n8n "Calendly — Notifications" flow, for bookings made in BTC Scheduler). Invite the bot to the private channels it posts to.
 
 The manifest now includes `usergroups:read` and `usergroups:write` (for a team's linked Slack user group). An app installed before this change must be updated from the manifest and reinstalled before a user group link is turned live; channel sync keeps working without them. Without `SLACK_BOT_TOKEN`, Slack jobs succeed with a `slack_not_configured` result and change nothing.
 
@@ -139,11 +147,11 @@ Each booking page sets its own reminders in the editor (**Reminders** section):
 - Merchant (invitee) reminders by email and/or text message at the chosen times. Default: email at 1 day and 1 hour before, as before.
 - Agent (host) reminders by email, Slack direct message and/or text message, at 5, 15, 30, 60 minutes or 1 day before. Default: off.
 
-Team pages show the partner (team) name in merchant emails, texts, agent reminders and the Outlook event. Text messages go through Twilio when `TWILIO_ACCOUNT_SID` is set, and through SendBlue otherwise. Merchants get texts only when they enter a phone number and check the consent box that the booking form shows on pages with text reminders; they can reply STOP to opt out and START to opt back in. Agents set their own number under **Availability > Booking preferences**. Turning a channel or reminder time off also stops reminders already scheduled for existing bookings. Setup, the webhook and the job keys: [`docs/reminders.md`](docs/reminders.md).
+Team pages show the partner (team) name in merchant emails, texts, agent reminders and the Outlook event. Text messages go through Twilio when `TWILIO_ACCOUNT_SID` is set, and through SendBlue otherwise. Merchants get texts only when they enter a phone number and check the consent box that the booking form shows on pages with text reminders; they can reply STOP to opt out and START to opt back in. Agents set their own number under **Availability > Booking preferences**. Turning a channel or reminder time off also stops reminders already scheduled for existing bookings. Text messages can be turned on only while the active provider has every required setting (Twilio: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`; SendBlue: `SENDBLUE_API_KEY`, `SENDBLUE_API_SECRET`, `SENDBLUE_FROM_NUMBER`, `SENDBLUE_WEBHOOK_SECRET`). Until then the booking form shows no SMS consent checkbox, and texts on pages that already have SMS are held back (`sms_not_configured`, an `SmsNotConfiguredError` entry in Admin > Errors). Merchant texts carry the reschedule or cancel link but no Teams link or partner name, so they fit in two segments; Spanish texts drop the accents GSM-7 lacks. Setup, the webhook and the job keys: [`docs/reminders.md`](docs/reminders.md).
 
 ## Public home page
 
-The public root (`/`) asks visitors for their email ("Already applied or already a customer?"), looks it up in Salesforce through n8n and opens the right booking page at once: the account manager's page for an open opportunity or open lead, the renewal page of the customer's renewal book (or a renewal rep's own page) for funded and renewal deals, and otherwise the new-business page. "New here?" opens the new-business page directly. The page is in English and Spanish. The response never reveals whether an email was found; the endpoint is protected by a same-origin check, Turnstile, per-IP and per-email rate limits and a daily lookup cap.
+The public root (`/`) asks visitors for their email ("Already applied or already a customer?"), looks it up in Salesforce through n8n and opens the right booking page at once: the account manager's page for an open opportunity or open lead, the renewal page of the customer's renewal book (or a renewal rep's own page) for funded and renewal deals, and otherwise the new-business page. "New here?" opens the new-business page directly. The page is in English and Spanish. The routing is instant, like Calendly's routing form, so the destination shows whether an email is known in Salesforce and who the person's rep is; this was accepted for launch (see `docs/home-page.md`). The response contains only the page path. The endpoint is protected by a same-origin check, Turnstile, per-IP and per-email rate limits and a daily lookup cap.
 
 Configure it at **Admin > Home page** (`/admin/home-routing`): the new-business page, the renewal page per book and a default, and the Salesforce owners that never count as an account manager. The same page can test an email. Requires migration `20261116120000_home_routing.sql`, the n8n workflow `n8n/account-manager-lookup.json` and `N8N_LOOKUP_TOKEN`. Every page involved must be active and its reps must have connected Outlook. Details: [`docs/home-page.md`](docs/home-page.md).
 
@@ -153,7 +161,8 @@ Configure it at **Admin > Home page** (`/admin/home-routing`): the new-business 
 - Salesforce changes for BTC to apply (Named Credential, optional Flow HTTP Callout, `QueueManagementController` change): [`docs/salesforce-changes.md`](docs/salesforce-changes.md). Nothing is deployed to Salesforce by this repository.
 - Sending bookings to Salesforce is off by default and is enabled per booking page by an admin. "Lead source" is the ISO (`csbs__ISO__c`).
 - **Lead handling** per booking page: *Update the invitee's Lead, or create one* (`match_or_create`, the default for new pages, like the Calendly flow), *Update the invitee's Lead only* (`update_only`) or *Always create a new Lead* (`create`, the original behavior, kept by pages configured before lead modes). Updates go through the shared n8n writer "Calendly — SF Meeting Booked (shared)" (status, Meeting Booked fields, owner, note and task), and reschedules update the Lead in every mode except `create`. Importing the lead workflow requires that writer to accept calls from it; see [`docs/n8n-workflows.md`](docs/n8n-workflows.md).
-- **Admin > Lead routing (ISO)** (`/admin/salesforce/lead-routing`) lists every booking page with its Salesforce switch, lead handling, ISO and lead owner mode, and links to each page's Salesforce settings.
+- **Admin > Lead routing (ISO)** (`/admin/salesforce/lead-routing`) lists every booking page with its Salesforce switch, lead handling, ISO and lead owner mode, counts pages without Salesforce settings (their bookings never reach Salesforce), and links to each page's Salesforce settings and to **Apply settings in bulk** (`/admin/salesforce/bulk`), which applies one set of settings to many pages after a preview (audited as `sf_settings.bulk_apply`).
+- Lead jobs retry for about 26.6 hours (see `SF_LEAD_MAX_ATTEMPTS`), including on an n8n 401, so a secret mismatch fixed the same day loses no leads. **Admin > Salesforce jobs** retries one job or every failed job (spaced 10 seconds apart, at most 500 per run), and the Salesforce admin pages warn while the n8n signing secret or lead URL is missing. Details: [`docs/n8n-workflows.md`](docs/n8n-workflows.md).
 
 ## Deploying to Vercel
 
@@ -175,12 +184,25 @@ Defined in [`vercel.json`](vercel.json). Each route checks `Authorization: Beare
 
 | Route | Schedule | Purpose |
 |---|---|---|
-| `/api/cron/jobs` | every minute | Drain the jobs outbox (Graph writes, email, Slack, Salesforce) |
+| `/api/cron/jobs` | every minute | Drain the jobs outbox one job at a time in `run_at` order (Outlook event writes, email, Slack, Salesforce, SMS); never runs Outlook delta syncs |
+| `/api/cron/graph-delta-jobs` | every minute | Run Outlook delta sync jobs only, on their own worker |
 | `/api/cron/graph-subscriptions` | every 6 hours | Renew Graph subscriptions expiring within 48 hours; create missing ones |
-| `/api/cron/graph-delta` | every 15 minutes | Delta reconciliation for every healthy calendar connection |
+| `/api/cron/graph-delta` | every 15 minutes | Queue a delta sync for every healthy calendar connection, spread over the next 10 minutes, and re-queue the Outlook event write of confirmed future bookings that have no event and no open job |
 | `/api/cron/reminders` | every 5 minutes | Safety net for reminders (email, SMS and Slack direct messages) |
 | `/api/cron/queue-sync-health` | every 10 minutes | Flag teams whose queue snapshot is stale |
-| `/api/cron/maintenance` | daily 04:17 UTC | Purge expired sessions, OAuth state, codes and tokens, nonces, rate-limit windows, old job rows, old error log entries, and API request log entries and finished webhook deliveries older than 30 days |
+| `/api/cron/alerts` | every 10 minutes | Post new errors, dead jobs, broken Outlook connections, stalled calendar syncs and queue sync alerts to `SLACK_ADMIN_NOTIFY_CHANNEL`, each once; email reconnect links to reps whose connection broke and Outlook failure notices to hosts |
+| `/api/cron/maintenance` | daily 04:17 UTC | Purge expired sessions, OAuth state, codes and tokens, nonces, rate-limit windows, succeeded jobs (after 90 days; delta syncs after 7 days), old job attempts, old error log entries, and API request log entries and finished webhook deliveries older than 30 days |
+
+The per-minute crons need the Vercel Pro plan. After a deploy that changes `vercel.json`, check **Project > Settings > Cron Jobs**.
+
+## Operations
+
+[`docs/runbook.md`](docs/runbook.md) covers the launch cutover, monitoring, offboarding, rollback, restore and incident procedures. In short:
+
+- **Monitoring.** Operations alerts arrive in the admin Slack channel. The Admin overview counts dead jobs of the last 7 days and retries dead Outlook event and email jobs (audited as `job.retry`); a booking's page shows a failed Outlook change next to the host. Admin > Errors lists errors with their context.
+- **Offboarding.** **Admin > Users > Deactivate** ends the person's sessions and revokes their API keys and connected apps in the same audited transaction; their bookings must be reassigned. **Reactivate** restores the account, not the keys. Requires migration `20261202130000_user_offboarding.sql`.
+- **Rollback.** Pause a rep or team on Admin > Import, or use Vercel Instant Rollback and then Promote the fix. Never roll back to a deployment built before 2026-11-12, and keep migrations additive.
+- **Migrations** are applied before the code deploys; the runbook explains how to apply the launch migrations without blocking bookings.
 
 ## REST API and MCP server
 
@@ -205,7 +227,7 @@ Global admins manage the keys for Resend, Twilio, SendBlue, Slack, Turnstile and
 **Admin > Import** (`/admin/import`) copies the Calendly organization from a JSON snapshot built by `scripts/calendly-snapshot.py`. The runbook covers pulling the data, building the snapshot, the dry run, going live and keeping in sync: [`docs/calendly-import.md`](docs/calendly-import.md). In short:
 
 - **Nothing changes in Calendly and nobody is notified.** Imported bookings never create outbox jobs (`jobs_skip_imported_bookings` trigger), and hosts cannot cancel them in the app.
-- **Imported pages start inactive.** An admin takes them live per rep, per team or all at once on the same page. Until then, only admins can activate them (`event_types_guard_imported` trigger).
+- **Imported pages start inactive.** An admin takes them live per rep or per team on the same page; **Take everything live** skips pages without a host who has connected Outlook. During the launch, go live per rep, then per team (see `docs/runbook.md`). Until then, only admins can activate them (`event_types_guard_imported` trigger).
 - **What is copied.** Members get their default Calendly schedule as working hours and are linked to their Microsoft account at first sign-in by email or user principal name. A sign-in that matches an imported account only by display name is held until an admin confirms it under **Admin > Users** (see [`docs/calendly-import.md`](docs/calendly-import.md)). Calendly team profiles become teams. Upcoming meetings hold the host's time, including buffers.
 - **Re-runs are safe.** They apply Calendly cancellations, moves and reassignments. Older or apparently incomplete snapshots are refused.
 
@@ -219,9 +241,13 @@ Roles are global: `admin`, `manager` (reads everything, changes nothing that bel
 
 Team admins (manage one team's members and settings, but not Salesforce, Slack or queue links) are assigned on the team page.
 
+To remove someone's access, deactivate them at **Admin > Users** (or `PATCH /api/v1/users/{id}` with `{"isActive": false}`). See [Operations](#operations).
+
 ## Error log
 
 Server errors from pages, route handlers, server actions, cron routes, the REST API, the MCP server and failed jobs are recorded in `app.error_log` and listed at **Admin > Errors** (`/admin/errors`, admins only). Repeats of the same error are grouped and counted. Messages, stacks and context are redacted before they are stored (tokens, cookies, email addresses, phone numbers and long digit runs). Admins resolve or reopen entries; both actions are audited. Resolved entries are purged after 90 days and all entries after 180 days.
+
+Entries that need action during operations (for example `TurnstileConfigurationError`, `DailyCapReached`, `SmsNotConfiguredError`, `SlackUserNotFound` and `EntraAccountGone`) are explained in `docs/runbook.md` ("Monitoring"). New entries are also posted to the admin Slack channel.
 
 Request errors are captured by the `onRequestError` hook in `src/instrumentation.ts`. Other modules record errors they handle with `logError(err, { source, route, method, context })` from `src/server/errors/log.ts`, which never throws. No environment variables are needed. Details: [`docs/error-log.md`](docs/error-log.md).
 
@@ -232,6 +258,16 @@ Settings changes and booking activity are recorded in `app.audit_log` with the a
 ## Partner page branding
 
 Admins and a team's team admins can customize the team's public pages at **Teams > {team} > Branding** (`/teams/{id}/branding`): display name, logo (PNG, JPEG or WebP up to 512 KB; no SVG), accent color (falls back to BTC blue below 4.5:1 contrast with white), heading, intro, and whether to show the partner logo, BTC logo, host photo, host name, meeting length and description. Logos are served from `/api/public/team-logo/{teamId}`. Changes are audited. No new environment variables. Details: [`docs/partner-branding.md`](docs/partner-branding.md).
+
+## Security notes
+
+- Public booking, reschedule, cancel and lookup requests must come from `APP_BASE_URL` (same-origin check), pass Turnstile when it is configured, and stay within per-IP and per-email rate limits. Per-email limits apply after Turnstile, so unverified requests cannot use up an email's allowance.
+- Daily caps: 300 public bookings per page and 2000 overall per UTC day. They count completed bookings, not attempts, so refused requests cannot use them up. The home page lookup cap (1000 per day) counts lookups. Reaching a cap records a `DailyCapReached` entry in Admin > Errors once per day.
+- `/robots.txt` disallows all crawling: booking pages are shared by link and manage links carry tokens.
+- Sign-in returns only to safe same-origin paths (`safeReturnTo()`).
+- The MCP endpoint rejects JSON-RPC batches (HTTP 400, error `-32600`).
+- API keys expire within 365 days; there is no never-expiring key.
+- Deactivating a user revokes their sessions, API keys and OAuth tokens at once.
 
 ## Testing
 
@@ -244,7 +280,9 @@ pnpm test:e2e:internal  # internal UI smoke tests against a running app (see doc
 pnpm typecheck && pnpm lint
 ```
 
-Integration tests rebuild the `btc_scheduler_test` database from the migrations on every run. Set `TEST_DATABASE_URL` to use another database.
+Integration tests rebuild the `btc_scheduler_test` database from the migrations on every run. Set `TEST_DATABASE_URL` to use another database. Both e2e suites fail a test when the page logs a browser console error (`tests/e2e/fixtures.ts`); a test that expects one lists it with `test.use({ allowedConsoleErrors })`.
+
+Coverage added for the launch includes the Entra sign-in routes (`tests/integration/auth-routes.test.ts`), the public booking routes (`public-booking-routes.test.ts`), the live Outlook check before booking and rescheduling (`booking-live-busy.test.ts`), the rescheduled email, Spanish manage flow and collective bookings (`booking-manage-flows.test.ts`), the n8n queue poller workflow (`tests/unit/n8n-queue-poller-workflow.test.ts`) and the job registry (`tests/unit/job-registry.test.ts`). A new job kind needs an entry in `src/server/jobs/kinds.ts`, a handler in `src/server/jobs/registry.ts` and an entry in `tests/unit/job-registry.test.ts`.
 
 ### Notes for contributors
 
@@ -255,23 +293,34 @@ Integration tests rebuild the `btc_scheduler_test` database from the migrations 
 - Admin and roster server actions delegate to `src/server/{sync,slack,salesforce}/admin.ts`, which authorize and audit; see `docs/internal-ui.md`.
 - Read integration keys (Resend, SendBlue, Slack, Turnstile, n8n and Salesforce secrets) with `integrationSettings()` from `src/server/settings/integrations.ts`, never with `env()`: a value set in Admin > Settings overrides the environment. See `docs/settings.md`.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push and pull request, with read-only repository access and no secrets:
+
+1. **Typecheck, lint, unit and integration tests**: `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm lint`, `pnpm test:unit` and `pnpm test:integration` against a `postgres:16` service on `127.0.0.1:54329` (trust authentication, UTF-8 with the `C.UTF-8` locale, matching the byte-order sorting of the local test cluster).
+2. **Public booking end-to-end tests**, after the first job passes: installs Chromium and runs `pnpm test:e2e` against its own `postgres:16` service. Playwright traces are uploaded when it fails.
+
+Vercel deploys on push whatever the result. Make both checks required on the production branch (branch protection), or agree that nothing is pushed without a green run. To reproduce locally: `scripts/local-db.sh start`, then `pnpm typecheck && pnpm lint && pnpm test:unit && pnpm test:integration && pnpm test:e2e`.
+
 ## Project layout
 
 ```
 src/app/(public)        public booking pages (/{user}, /{user}/{event}, /t/{team}/{event}, /b/{token})
 src/app/(app)           employee and admin UI
 src/app/api             auth, Graph webhooks, sync endpoints, public API, cron
-src/server/auth         Entra OIDC, sessions, first-login provisioning
+src/proxy.ts            lowercase page paths, <html lang> and sign-in return path headers
+src/server/alerts       operations alerts cron, admin Slack alert and reconnect email jobs, dead job retry
+src/server/auth         Entra OIDC, sessions, first-login provisioning, deactivation and token revocation
 src/server/graph        Graph client, busy cache, subscriptions, delta, event writes
 src/server/scheduling   pure slot engine, round-robin, variant resolution
 src/server/booking      booking transaction, manage links, reassignment
 src/server/time-off     time off: create, delete and list under RLS, overlapping bookings, engine ranges
 src/server/sync         Salesforce Queue snapshot diffing, safety rail, run history and sync status
-src/server/slack        Slack channel and user group sync, agent reminder direct messages
+src/server/slack        Slack channel and user group sync, booking notifications, agent reminder direct messages
 src/server/sms          Twilio and SendBlue clients, provider selection, SMS reminders, opt-outs
 src/server/teams        partner page branding and logos
 src/server/webhooks     outbound booking webhooks (dispatch, signed delivery, admin)
-src/server/salesforce   Lead payload mapping and outbox handler
+src/server/salesforce   Lead payload mapping, outbox handler, retry schedule, bulk settings, n8n readiness
 src/server/email        Resend sending and templates
 src/server/jobs         outbox, worker, job contracts
 src/server/errors       error log: redaction, fingerprinting, logError(), admin queries
@@ -280,6 +329,7 @@ src/server/home         public home page: Salesforce lookup through n8n, routing
 supabase/migrations     schema and RLS
 n8n/                    importable n8n workflows
 docs/                   plan, setup guides, runbook
+.github/workflows/      CI (typecheck, lint, unit, integration, public e2e)
 ```
 
 ## Future work

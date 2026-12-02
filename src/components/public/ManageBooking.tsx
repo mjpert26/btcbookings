@@ -95,7 +95,9 @@ export function ManageBooking(props: Props) {
   }
 
   // The Outlook event (and its Teams link) is created by a background job right after
-  // booking. Poll briefly; otherwise the link arrives in the confirmation email.
+  // booking. Poll briefly. If the link is not ready by then, the page says that the host's
+  // Outlook invitation carries it. The confirmation email waits a few minutes for the link
+  // (TEAMS_LINK_WAIT_MS) and includes it when it is ready; reloading this page shows it too.
   useEffect(() => {
     if (pollDone) return;
     let tries = 0;

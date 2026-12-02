@@ -2,6 +2,7 @@ import { DateTime } from "luxon";
 import { LOCALE_TAGS, isLocale, type Locale } from "@/i18n/locales";
 import { brand } from "@/theme/brand";
 import { translator } from "@/server/email/i18n";
+import { atClock } from "@/server/email/format";
 import type { AgentReminderData } from "@/server/email/reminder-rules";
 
 /**
@@ -55,7 +56,7 @@ export function merchantReminderSms(d: MerchantSmsData): string {
   const t = translator(d.locale, "sms");
   const when = shortWhen(d.start, d.timezone, d.locale);
   const text = [
-    t("reminder", { brand: brand.name, event: d.eventName, date: when.date, time: when.time, zone: when.zone }),
+    t("reminder", { brand: brand.name, event: d.eventName, date: when.date, at: atClock(d.locale, when.time), time: when.time, zone: when.zone }),
     d.manageUrl ? t("manage", { url: d.manageUrl }) : null,
     t("optOut"),
   ]

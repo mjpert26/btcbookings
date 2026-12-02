@@ -119,26 +119,26 @@
     "greeting": "Hello {name},",
     "confirmed": {
       "subject": "Confirmed: {event} on {date}",
-      "preview": "Your meeting is scheduled for {date} at {time} {zone}.",
+      "preview": "Your meeting is scheduled for {date} {at} {time} {zone}.",
       "heading": "Your meeting is confirmed",
       "body": "Thank you for scheduling time with us. The details are below. Your host sends the calendar invitation in a separate email."
     },
     "rescheduled": {
       "subject": "Updated: {event} on {date}",
-      "preview": "Your meeting details have changed: {date} at {time} {zone}.",
+      "preview": "Your meeting details have changed: {date} {at} {time} {zone}.",
       "heading": "Your meeting has been updated",
       "body": "Your meeting details have changed. The current details are below, and your host sends an updated calendar invitation in a separate email."
     },
     "cancelled": {
       "subject": "Cancelled: {event} on {date}",
-      "preview": "Your meeting on {date} at {time} {zone} was cancelled.",
+      "preview": "Your meeting on {date} {at} {time} {zone} was cancelled.",
       "heading": "Your meeting was cancelled",
       "body": "The meeting below has been cancelled.",
       "bookAgain": "Book a new time"
     },
     "reminder": {
-      "subject": "Reminder: {event} on {date} at {time} {zone}",
-      "preview": "Your meeting starts on {date} at {time} {zone}.",
+      "subject": "Reminder: {event} on {date} {at} {time} {zone}",
+      "preview": "Your meeting starts on {date} {at} {time} {zone}.",
       "heading": "Your meeting is coming up",
       "body": "This is a reminder about your upcoming meeting."
     },
@@ -153,8 +153,12 @@
     "inviteeTimezone": "Invitee time zone",
     "manage": "Need to make a change? Use the reschedule or cancel link in the confirmation email."
   },
+  "clock": {
+    "atOne": "at",
+    "atOther": "at"
+  },
   "sms": {
-    "reminder": "Reminder from {brand}: {event} on {date} at {time} {zone}.",
+    "reminder": "Reminder from {brand}: {event} on {date} {at} {time} {zone}.",
     "manage": "Reschedule or cancel: {url}",
     "optOut": "Reply STOP to opt out."
   },

@@ -119,26 +119,26 @@
     "greeting": "Estimado(a) {name}:",
     "confirmed": {
       "subject": "Confirmada: {event} el {date}",
-      "preview": "Su reunión está agendada para el {date} a las {time} {zone}.",
+      "preview": "Su reunión está agendada para el {date} {at} {time} {zone}.",
       "heading": "Su reunión está confirmada",
       "body": "Gracias por agendar una reunión con nosotros. A continuación encontrará los detalles. Su anfitrión le enviará la invitación de calendario en un correo aparte."
     },
     "rescheduled": {
       "subject": "Actualizada: {event} el {date}",
-      "preview": "Los detalles de su reunión cambiaron: {date} a las {time} {zone}.",
+      "preview": "Los detalles de su reunión cambiaron: {date} {at} {time} {zone}.",
       "heading": "Su reunión fue actualizada",
       "body": "Los detalles de su reunión cambiaron. A continuación encontrará los datos vigentes, y su anfitrión le enviará una invitación de calendario actualizada en un correo aparte."
     },
     "cancelled": {
       "subject": "Cancelada: {event} el {date}",
-      "preview": "Su reunión del {date} a las {time} {zone} fue cancelada.",
+      "preview": "Su reunión del {date} {at} {time} {zone} fue cancelada.",
       "heading": "Su reunión fue cancelada",
       "body": "La siguiente reunión ha sido cancelada.",
       "bookAgain": "Agendar un nuevo horario"
     },
     "reminder": {
-      "subject": "Recordatorio: {event} el {date} a las {time} {zone}",
-      "preview": "Su reunión comienza el {date} a las {time} {zone}.",
+      "subject": "Recordatorio: {event} el {date} {at} {time} {zone}",
+      "preview": "Su reunión comienza el {date} {at} {time} {zone}.",
       "heading": "Su reunión se acerca",
       "body": "Le recordamos su próxima reunión."
     },
@@ -153,8 +153,12 @@
     "inviteeTimezone": "Zona horaria del invitado",
     "manage": "¿Necesita hacer un cambio? Use el enlace para reprogramar o cancelar que aparece en el correo de confirmación."
   },
+  "clock": {
+    "atOne": "a la",
+    "atOther": "a las"
+  },
   "sms": {
-    "reminder": "Recordatorio de {brand}: {event} el {date} a las {time} {zone}.",
+    "reminder": "Recordatorio de {brand}: {event} el {date} {at} {time} {zone}.",
     "manage": "Reprogramar o cancelar: {url}",
     "optOut": "Responda STOP para darse de baja."
   },

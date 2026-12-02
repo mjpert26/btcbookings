@@ -1,7 +1,7 @@
 import { Section, Text } from "@react-email/components";
 import type { Locale } from "@/i18n/locales";
 import { brand } from "@/theme/brand";
-import { formatWhen } from "@/server/email/format";
+import { atClock, formatWhen } from "@/server/email/format";
 import { translator } from "@/server/email/i18n";
 import { colors, Details, EmailLayout, Paragraph, PrimaryButton, TextLink, type DetailRow } from "./layout";
 
@@ -31,7 +31,7 @@ export function inviteeSubject(kind: InviteeKind, d: InviteeEmailData): { subjec
   const t = translator(d.locale, "email");
   const when = formatWhen(d.start, d.end, d.timezone, d.locale);
   // Every time shown in a subject or preview carries its zone, e.g. "10:00 AM EDT".
-  const vars = { event: d.eventName, date: when.date, time: when.time, zone: when.zoneShort };
+  const vars = { event: d.eventName, date: when.date, at: atClock(d.locale, when.time), time: when.time, zone: when.zoneShort };
   return { subject: t(`${kind}.subject`, vars), preview: t(`${kind}.preview`, vars) };
 }
 

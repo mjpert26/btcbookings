@@ -64,6 +64,25 @@ describe("email subjects and previews carry the time zone (EMAIL-02)", () => {
     expect(confirmed.html).toContain("Su reunión está agendada para el martes, 6 de octubre de 2026 a las 10:00 a.m. EDT.");
   });
 
+  it("says 'a la' for times in the one o'clock hour in Spanish", () => {
+    const one = new Date("2026-12-08T18:00:00Z"); // 1:00 PM EST
+    const es = data({ locale: "es", start: one, end: new Date(one.getTime() + 1800_000) });
+    expect(inviteeSubject("reminder", es).subject).toBe("Recordatorio: Funding consultation el martes, 8 de diciembre de 2026 a la 1:00 p.m. EST");
+    for (const kind of KINDS) {
+      const { subject, preview } = inviteeSubject(kind, es);
+      expect(`${subject} ${preview}`, kind).not.toContain("a las 1:");
+    }
+    expect(inviteeSubject("confirmed", data({ locale: "es" })).preview).toContain("a las 10:00 a.m. EDT");
+    expect(inviteeSubject("reminder", data({ start: one, end: new Date(one.getTime() + 1800_000) })).subject).toBe(
+      "Reminder: Funding consultation on Tuesday, December 8, 2026 at 1:00 PM EST",
+    );
+    const text = merchantReminderSms({ locale: "es", eventName: "Consulta", start: one, timezone: "America/New_York", manageUrl: null });
+    expect(text).toContain("Consulta el mar, 8 de dic a la 1:00 p.m. EST.");
+    // 12-hour clock: 11 AM and 1 AM differ.
+    const elevenAm = merchantReminderSms({ locale: "es", eventName: "Consulta", start: new Date("2026-12-08T16:00:00Z"), timezone: "America/New_York", manageUrl: null });
+    expect(elevenAm).toContain("a las 11:00 a.m. EST.");
+  });
+
   it("uses the GMT offset where the zone has no abbreviation", () => {
     const { preview } = inviteeSubject("confirmed", data({ timezone: "America/Bogota" }));
     expect(preview).toBe("Your meeting is scheduled for Tuesday, October 6, 2026 at 9:00 AM GMT-5.");

@@ -46,7 +46,7 @@ async function usersNamed(emails: string[]) {
 describe("POST /mcp with a JSON-RPC batch", () => {
   it("rejects the batch with 400 and -32600 without running any message", async () => {
     const admin = await makeUser(sql, { role: "admin" });
-    const { id: tokenId, key } = await createApiKey(admin.id, "batch");
+    const { id: tokenId, key } = await createApiKey(admin.id, "batch", { expiresInDays: 30 });
     const emails = ["batch.one@bigthinkcapital.com", "batch.two@bigthinkcapital.com", "batch.three@bigthinkcapital.com"];
 
     const res = await post(key, emails.map((email, i) => createUserCall(i + 1, email)));
@@ -64,7 +64,7 @@ describe("POST /mcp with a JSON-RPC batch", () => {
 
   it("rejects empty and notification-only batches the same way", async () => {
     const user = await makeUser(sql);
-    const { key } = await createApiKey(user.id, "batch");
+    const { key } = await createApiKey(user.id, "batch", { expiresInDays: 30 });
     for (const body of [[], [{ jsonrpc: "2.0", method: "notifications/initialized" }], [{ jsonrpc: "2.0", id: 1, method: "ping" }]]) {
       const res = await post(key, body);
       expect(res.status).toBe(400);
@@ -74,7 +74,7 @@ describe("POST /mcp with a JSON-RPC batch", () => {
 
   it("still runs a single message", async () => {
     const admin = await makeUser(sql, { role: "admin" });
-    const { key } = await createApiKey(admin.id, "single");
+    const { key } = await createApiKey(admin.id, "single", { expiresInDays: 30 });
     const res = await post(key, createUserCall(7, "single.rep@bigthinkcapital.com"));
     expect(res.status).toBe(200);
     const body = (await res.json()) as { id: number; result: { isError: boolean } };

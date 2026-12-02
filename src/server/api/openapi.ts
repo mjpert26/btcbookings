@@ -141,7 +141,7 @@ export function openApiDocument() {
         post: { summary: "Pre-provision a user (admins)", requestBody: json(createUserSchema), responses: { "201": ok("User"), ...errors } },
       },
       "/users/{id}": {
-        patch: { summary: "Change name, role or active state (admins)", parameters: [idParam("id", "User")], requestBody: json(updateUserSchema), responses: { "200": ok("User"), ...errors } },
+        patch: { summary: "Change name, role or active state (admins). Deactivating revokes the user's sessions, API keys and OAuth tokens.", parameters: [idParam("id", "User")], requestBody: json(updateUserSchema), responses: { "200": ok("User"), ...errors } },
       },
       "/audit": { get: { summary: "Audit log (managers and admins)", parameters: queryParams(listAuditSchema), responses: { "200": ok("Entries"), ...errors } } },
       "/import/calendly": {

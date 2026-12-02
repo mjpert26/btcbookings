@@ -26,7 +26,8 @@ const { setUserActiveAction } = await import("@/app/(app)/admin/_actions/users")
 const { createApiKeyAction } = await import("@/app/(app)/settings/_actions");
 const { requireUser, requireCapability, requireAdmin } = await import("@/server/auth/session");
 const { REQUEST_PATH_HEADER } = await import("@/server/auth/request-path");
-const { createApiKey, resolveBearer } = await import("@/server/oauth/server");
+const { createApiKey, resolveBearer, API_KEY_MAX_DAYS, OAuthError } = await import("@/server/oauth/server");
+const { PATCH: userPATCH } = await import("@/app/api/v1/users/[id]/route");
 const { getGraphAccessToken } = await import("@/server/graph/tokens");
 const { TokenError } = await import("@/server/auth/entra");
 const { encryptSecret } = await import("@/server/crypto/aes");
@@ -214,6 +215,69 @@ describe("deactivating a user", () => {
   });
 });
 
+describe("deactivating a user through PATCH /api/v1/users/{id} (updateUser, also behind the MCP update_user tool)", () => {
+  /** PATCH /api/v1/users/{id} with an admin's API key. */
+  async function patchUser(adminKey: string, userId: string, body: Record<string, unknown>) {
+    const res = await userPATCH(
+      new Request(`http://localhost:3000/api/v1/users/${userId}`, {
+        method: "PATCH",
+        headers: { authorization: `Bearer ${adminKey}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      { params: Promise.resolve({ id: userId }) } as never,
+    );
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  }
+
+  it("ends sessions, API keys, OAuth tokens and unused codes in the same audited transaction as Admin > Users", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const { key: adminKey } = await createApiKey(admin.id, "admin", { expiresInDays: 30 });
+    const u = await makeUser(sql);
+    const { apiKey } = await credentials(u.id);
+
+    expect(await patchUser(adminKey, u.id, { isActive: false })).toMatchObject({ status: 200, body: { data: { id: u.id, isActive: false } } });
+    expect(await liveCredentials(u.id)).toEqual({ sessions: 0, tokens: 0, codes: 0 });
+    expect(await resolveBearer(apiKey)).toBeNull();
+    const [old] = await sql<{ revoked_at: Date | null }[]>`select revoked_at from app.api_tokens where token_hash = ${`old-${u.id}`}`;
+    expect(old.revoked_at).toBeNull();
+    const audit = await sql<{ actor_user_id: string; via: string; before: unknown; after: unknown }[]>`
+      select actor_user_id, via, before, after from app.audit_log where action = 'user.update' and entity_id = ${u.id}`;
+    expect(audit).toEqual([
+      {
+        actor_user_id: admin.id,
+        via: "api",
+        before: { isActive: true },
+        after: { isActive: false, sessionsEnded: 1, apiKeysRevoked: 1, oauthTokensRevoked: 2 },
+      },
+    ]);
+
+    // Repeating it finds nothing left to end and writes no second entry.
+    expect((await patchUser(adminKey, u.id, { isActive: false })).status).toBe(200);
+    expect(await sql`select 1 from app.audit_log where action = 'user.update' and entity_id = ${u.id}`).toHaveLength(1);
+
+    // Reactivating restores nothing.
+    expect((await patchUser(adminKey, u.id, { isActive: true })).status).toBe(200);
+    expect(await resolveBearer(apiKey)).toBeNull();
+  });
+
+  it("revokes nothing when the change is refused or is not a deactivation", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const { key: adminKey } = await createApiKey(admin.id, "admin", { expiresInDays: 30 });
+    await sql`insert into app.sessions (id, user_id, expires_at) values (${`s-${admin.id}`}, ${admin.id}, now() + interval '1 day')`;
+
+    // The last active admin cannot be deactivated; the transaction rolls back as a whole.
+    expect(await patchUser(adminKey, admin.id, { isActive: false })).toMatchObject({ status: 409, body: { error: { code: "last_admin" } } });
+    expect(await liveCredentials(admin.id)).toEqual({ sessions: 1, tokens: 1, codes: 0 });
+    expect(await resolveBearer(adminKey)).not.toBeNull();
+
+    const u = await makeUser(sql);
+    await credentials(u.id);
+    expect((await patchUser(adminKey, u.id, { name: "Renamed" })).status).toBe(200);
+    expect(await liveCredentials(u.id)).toEqual({ sessions: 1, tokens: 3, codes: 1 });
+    expect(await sql`select 1 from app.audit_log where action = 'user.update'`).toHaveLength(1);
+  });
+});
+
 describe("Entra reports the account gone", () => {
   async function connected(userId: string) {
     await sql`delete from app.calendar_connections where user_id = ${userId}`;
@@ -294,6 +358,24 @@ describe("sign-in keeps the requested page", () => {
 });
 
 describe("new API keys", () => {
+  it("are refused by createApiKey() itself without an expiry within 365 days", async () => {
+    const u = await makeUser(sql);
+    for (const expiresInDays of [0, -1, 366, 1.5, Number.NaN, null, undefined]) {
+      await expect(createApiKey(u.id, "bad", { expiresInDays } as never), String(expiresInDays)).rejects.toBeInstanceOf(OAuthError);
+    }
+    await expect(createApiKey(u.id, "bad", {} as never)).rejects.toThrow(`API keys must expire within ${API_KEY_MAX_DAYS} days.`);
+    expect(await sql`select 1 from app.api_tokens where user_id = ${u.id}`).toHaveLength(0);
+
+    await createApiKey(u.id, "max", { expiresInDays: API_KEY_MAX_DAYS });
+    await createApiKey(u.id, "min", { expiresInDays: 1 });
+    const keys = await sql<{ name: string; days: number }[]>`
+      select name, round(extract(epoch from expires_at - now()) / 86400)::int as days from app.api_tokens where user_id = ${u.id} order by name`;
+    expect(keys).toEqual([
+      { name: "max", days: 365 },
+      { name: "min", days: 1 },
+    ]);
+  });
+
   it("expire within a year; never-expiring keys can no longer be created", async () => {
     const u = await makeUser(sql);
     await signIn(u.id);

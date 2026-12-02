@@ -255,7 +255,7 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "update_user",
     title: "Update a user",
-    description: "Changes a user's name, role (admin, manager, user) or active state (admins only).",
+    description: "Changes a user's name, role (admin, manager, user) or active state (admins only). Deactivating signs the user out everywhere and revokes their API keys and app tokens.",
     input: z.object({ userId: id("User"), changes: updateUserSchema }),
     capability: "users.manage",
     annotations: WRITE,

@@ -73,7 +73,7 @@ export async function myIntegrations(user: SessionUser): Promise<{ keys: ApiKeyR
   });
 }
 
-export async function createMyApiKey(user: SessionUser, name: string, expiresInDays: number | null): Promise<{ key: string; prefix: string }> {
+export async function createMyApiKey(user: SessionUser, name: string, expiresInDays: number): Promise<{ key: string; prefix: string }> {
   const label = name.trim().slice(0, 100);
   if (!label) throw new IntegrationError("Name the key so you can recognize it later.");
   const created = await createApiKey(user.id, label, { expiresInDays });

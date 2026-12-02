@@ -145,7 +145,7 @@ describe("booking history: exactly one entry per lifecycle event", () => {
   it("records REST create, reschedule and cancel once each, with the caller and channel api", async () => {
     const host = await makeHost(sql);
     const ev = await makeEvent(sql, { userId: host.id });
-    const { key } = await createApiKey(host.id, "rest");
+    const { key } = await createApiKey(host.id, "rest", { expiresInDays: 30 });
     const created = await bookingsPOST(
       req("/api/v1/bookings", { method: "POST", token: key, body: JSON.stringify({ eventTypeId: ev.id, start: futureSlot(2, 14), invitee: invitee() }) }),
       ctx({}),
@@ -303,7 +303,7 @@ describe("who can read bookings and their history", () => {
     expect(await withUser(agentA.id, (tx) => loadBookingHistory(tx, bookingB))).toEqual([]);
     expect(await withUser(agentB.id, (tx) => loadBookingHistory(tx, bookingB))).toHaveLength(1);
 
-    const { key } = await createApiKey(agentA.id, "a");
+    const { key } = await createApiKey(agentA.id, "a", { expiresInDays: 30 });
     expect((await bookingGET(req(`/api/v1/bookings/${bookingB}`, { token: key }), ctx({ id: bookingB }))).status).toBe(404);
     const listed = (await (await bookingsGET(req("/api/v1/bookings", { token: key }), ctx({}))).json()) as { data: unknown[] };
     expect(listed.data).toEqual([]);
@@ -313,7 +313,7 @@ describe("who can read bookings and their history", () => {
     expect((await tool(tok, "list_bookings", {})).structuredContent).toEqual({ result: [] });
     await expect(loadAuditPage({ id: agentA.id, role: "user" }, {})).rejects.toBeInstanceOf(AuditForbiddenError);
 
-    const { key: keyB } = await createApiKey(agentB.id, "b");
+    const { key: keyB } = await createApiKey(agentB.id, "b", { expiresInDays: 30 });
     const mine = await bookingGET(req(`/api/v1/bookings/${bookingB}`, { token: keyB }), ctx({ id: bookingB }));
     expect(mine.status).toBe(200);
     const detail = ((await mine.json()) as { data: { history: { action: string; actorLabel: string }[] } }).data;
@@ -350,7 +350,7 @@ describe("who can read bookings and their history", () => {
     for (const u of [manager, admin]) {
       expect(await withUser(u.id, (tx) => tx`select id from app.bookings where id = ${bookingB}`)).toHaveLength(1);
       expect(await withUser(u.id, (tx) => loadBookingHistory(tx, bookingB))).toHaveLength(1);
-      const { key } = await createApiKey(u.id, "k");
+      const { key } = await createApiKey(u.id, "k", { expiresInDays: 30 });
       expect((await bookingGET(req(`/api/v1/bookings/${bookingB}`, { token: key }), ctx({ id: bookingB }))).status).toBe(200);
     }
     const page = await loadAuditPage({ id: manager.id, role: "manager" }, { entityType: "booking" });

@@ -43,7 +43,8 @@ The app is an OAuth 2.1 authorization server, following the MCP authorization sp
 - **Clients.** Public clients only. PKCE (S256) is required.
 - **Callback URLs.** Clients register themselves, but only with callback (redirect) URLs on the allowlist in **Admin > Integrations**. The defaults are Claude's callback URLs and loopback URLs for local clients (`http://localhost:*/callback`). An admin can also register a client by hand.
 - **Tokens.** Access tokens last one hour and are bound to the MCP resource (RFC 8707). Refresh tokens last 30 days and rotate on every use; presenting a rotated refresh token revokes the whole connection. Only SHA-256 hashes of tokens are stored.
-- **Access changes.** Deactivating a user revokes all their tokens. Disabling a client revokes its connections.
+- **Access changes.** Deactivating a user (Admin > Users, `PATCH /api/v1/users/{id}` with `isActive: false`, or the MCP `update_user` tool) ends their access in the same transaction: web sessions and unused authorization codes are deleted, and unexpired API keys and OAuth tokens are revoked. The audit entry records the counts. Reactivating restores none of them. Disabling a client revokes its connections.
+- **API key lifetime.** Every API key expires within 365 days; `createApiKey()` refuses any other lifetime, including none. Keys created before this limit keep their expiry.
 
 ### Transport
 

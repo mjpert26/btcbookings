@@ -5,6 +5,7 @@ import { changedFields, writeAudit } from "@/server/audit";
 import { fieldChanges } from "@/lib/audit-diff";
 import { allowedEmailDomains } from "@/server/env";
 import { isReservedSlug, slugify } from "@/server/auth/slug";
+import { revokeUserAccessAsAdmin } from "@/server/auth/offboarding";
 import { addManualMember, removeManualMember, SyncAdminError } from "@/server/sync/admin";
 import { CAPABILITIES, can, ROLE_LABEL, ROLES, type Capability } from "@/lib/permissions";
 import { ApiError, asCaller, forbidden, inCallerContext, invalid, mapDbError, notFound, requireCapability, type Caller } from "@/server/api/context";
@@ -227,7 +228,12 @@ export const updateUserSchema = z
   .partial()
   .strict();
 
-/** Changes a user's name, role or active state (admins only). The last active admin cannot be demoted or deactivated. */
+/**
+ * Changes a user's name, role or active state (admins only). The last active admin cannot be
+ * demoted or deactivated. Deactivating ends the user's access in the same transaction, as
+ * Admin > Users does: web sessions and unused OAuth codes are deleted, and unexpired API keys
+ * and OAuth tokens are revoked. Reactivating restores none of them.
+ */
 export async function updateUser(caller: Caller, id: string, raw: unknown): Promise<UserSummary> {
   requireCapability(caller, "users.manage");
   if (!uuid.safeParse(id).success) throw notFound("User");
@@ -248,17 +254,26 @@ export async function updateUser(caller: Caller, id: string, raw: unknown): Prom
         where id = ${id}
       `;
       if (losesAdmin) await tx`delete from app.admin_seeds where email = ${before.email}`;
+      const revoked = v.isActive === false ? await revokeUserAccessAsAdmin(tx, id) : null;
       const diff = changedFields({ name: before.name, role: before.role, isActive: before.is_active }, { name: v.name, role: v.role, isActive: v.isActive });
-      if (diff) await writeAudit(tx, { actorUserId: caller.user.id, action: "user.update", entityType: "user", entityId: id, ...diff });
+      // Also audited when the user was already inactive but some access was still open.
+      if (diff || (revoked && revoked.sessions + revoked.apiKeys + revoked.oauthTokens > 0)) {
+        await writeAudit(tx, {
+          actorUserId: caller.user.id,
+          action: "user.update",
+          entityType: "user",
+          entityId: id,
+          before: diff?.before ?? {},
+          after: {
+            ...diff?.after,
+            ...(revoked && { sessionsEnded: revoked.sessions, apiKeysRevoked: revoked.apiKeys, oauthTokensRevoked: revoked.oauthTokens }),
+          },
+        });
+      }
     });
   } catch (err) {
     if (err instanceof ApiError) throw err;
     mapDbError(err);
-  }
-  // A deactivated user is signed out everywhere and their tokens stop working.
-  if (v.isActive === false) {
-    await service()`delete from app.sessions where user_id = ${id}`;
-    await service()`update app.api_tokens set revoked_at = now() where user_id = ${id} and revoked_at is null`;
   }
   const [u] = await asCaller(caller, (tx) => tx<{ email: string }[]>`select email::text as email from app.users where id = ${id}`);
   const [row] = await listUsers(caller, { search: u.email, limit: 1 });

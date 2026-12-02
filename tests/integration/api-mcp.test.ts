@@ -243,7 +243,7 @@ describe("REST API", () => {
   it("authenticates API keys and enforces roles", async () => {
     expect((await meGET(req("/api/v1/me"), ctx({}))).status).toBe(401);
     const agent = await makeHost(sql);
-    const { key } = await createApiKey(agent.id, "test");
+    const { key } = await createApiKey(agent.id, "test", { expiresInDays: 30 });
     const me = (await (await meGET(req("/api/v1/me", { token: key }), ctx({}))).json()) as { data: { role: string; capabilities: string[] } };
     expect(me.data.role).toBe("user");
     expect(me.data.capabilities).not.toContain("users.manage");
@@ -265,8 +265,8 @@ describe("REST API", () => {
     await createBooking({ owner: { kind: "user", slug: b.slug }, eventSlug: evB.slug, language: "en", start: futureSlot(3), durationMin: 30, ...invitee() });
     const manager = await makeUser(sql, { name: "Manager" });
     await sql`update app.users set role = 'manager' where id = ${manager.id}`;
-    const keyA = (await createApiKey(a.id, "a")).key;
-    const keyM = (await createApiKey(manager.id, "m")).key;
+    const keyA = (await createApiKey(a.id, "a", { expiresInDays: 30 })).key;
+    const keyM = (await createApiKey(manager.id, "m", { expiresInDays: 30 })).key;
     const list = async (k: string) => ((await (await bookingsGET(req("/api/v1/bookings", { token: k }), ctx({}))).json()) as { data: unknown[] }).data;
     expect(await list(keyA)).toHaveLength(1);
     expect(await list(keyM)).toHaveLength(2);
@@ -274,7 +274,7 @@ describe("REST API", () => {
 
   it("creates and edits booking pages and questions, schedules a meeting, and audits field changes", async () => {
     const host = await makeHost(sql);
-    const { key } = await createApiKey(host.id, "rest");
+    const { key } = await createApiKey(host.id, "rest", { expiresInDays: 30 });
     const created = await eventTypesPOST(
       req("/api/v1/event-types", { method: "POST", token: key, body: JSON.stringify({ name: "Intro", slug: "intro", durations: [15, 30], isActive: true, minNoticeMin: 0 }) }),
       ctx({}),
@@ -364,7 +364,7 @@ describe("request log", () => {
   it("records authenticated API and MCP requests without bodies and scopes them by user", async () => {
     const agent = await makeHost(sql, { name: "Agent A" });
     const admin = await makeUser(sql, { role: "admin", name: "Admin" });
-    const { key } = await createApiKey(agent.id, "logged");
+    const { key } = await createApiKey(agent.id, "logged", { expiresInDays: 30 });
     const tok = (await oauthTokens(admin.id)).access_token;
 
     expect((await meGET(req("/api/v1/me"), ctx({}))).status).toBe(401);

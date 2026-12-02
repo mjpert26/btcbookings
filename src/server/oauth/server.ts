@@ -245,20 +245,27 @@ export async function revokeToken(token: string, db: Db = service()): Promise<vo
 // ---------------------------------------------------------------------------
 
 export const API_KEY_MAX_PER_USER = 20;
+/** Longest lifetime of a new API key, in days. Keys created before this limit keep their expiry. */
+export const API_KEY_MAX_DAYS = 365;
 
-/** Creates an API key for the user. The key is returned once and never stored in clear. */
-export async function createApiKey(userId: string, name: string, opts: { expiresInDays?: number | null; db?: Db } = {}): Promise<{ id: string; key: string; prefix: string }> {
+/**
+ * Creates an API key for the user that expires in expiresInDays (a whole number from 1 to
+ * API_KEY_MAX_DAYS). The key is returned once and never stored in clear.
+ */
+export async function createApiKey(userId: string, name: string, opts: { expiresInDays: number; db?: Db }): Promise<{ id: string; key: string; prefix: string }> {
+  const days = opts.expiresInDays;
+  if (!Number.isInteger(days) || days < 1 || days > API_KEY_MAX_DAYS) {
+    throw new OAuthError("invalid_request", `API keys must expire within ${API_KEY_MAX_DAYS} days.`);
+  }
   const db = opts.db ?? service();
   const [{ n }] = await db<{ n: number }[]>`
     select count(*)::int as n from app.api_tokens where user_id = ${userId} and kind = 'api_key' and revoked_at is null
   `;
   if (n >= API_KEY_MAX_PER_USER) throw new OAuthError("invalid_request", `At most ${API_KEY_MAX_PER_USER} active API keys per user.`);
   const t = newToken("api_key");
-  const days = opts.expiresInDays ?? null;
   const [row] = await db<{ id: string }[]>`
     insert into app.api_tokens (user_id, kind, token_hash, prefix, name, expires_at)
-    values (${userId}, 'api_key', ${t.hash}, ${t.prefix}, ${name.slice(0, 100)},
-            ${days ? db`now() + make_interval(days => ${days})` : null})
+    values (${userId}, 'api_key', ${t.hash}, ${t.prefix}, ${name.slice(0, 100)}, now() + make_interval(days => ${days}))
     returning id
   `;
   return { id: row.id, key: t.token, prefix: t.prefix };

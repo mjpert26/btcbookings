@@ -629,8 +629,8 @@ describe("Calendly import endpoint", () => {
   it("lets admins dry-run and apply, refuses agents, and reports refusals as 409", async () => {
     const agent = await makeUser(sql, { email: "agent@bigthinkcapital.com", role: "user" });
     const admin = await makeUser(sql, { email: "admin@bigthinkcapital.com", role: "admin" });
-    const agentKey = (await createApiKey(agent.id, "a")).key;
-    const adminKey = (await createApiKey(admin.id, "b")).key;
+    const agentKey = (await createApiKey(agent.id, "a", { expiresInDays: 30 })).key;
+    const adminKey = (await createApiKey(admin.id, "b", { expiresInDays: 30 })).key;
     const snap = snapshot();
 
     expect((await post(agentKey, snap)).status).toBe(403);

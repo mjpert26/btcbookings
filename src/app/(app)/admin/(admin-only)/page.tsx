@@ -25,6 +25,7 @@ const KIND_LABELS: Record<string, string> = {
   slack_admin_alert: "Slack admin alert",
   outlook_reconnect_email: "Reconnect email",
   sf_lead_create: "Salesforce lead",
+  partner_email: "Partner email",
 };
 
 function jobLabel(j: Pick<RetryableDeadJob, "kind" | "template">): string {

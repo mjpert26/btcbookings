@@ -15,6 +15,8 @@ Status on 2026-11-16: all three were imported through the n8n API into Mike Pert
 - Lead Create and the poller read `BTC_SCHEDULER_N8N_SIGNING_SECRET`, `BTC_SCHEDULER_SIGNING_SECRET` and `BTC_SCHEDULER_BASE_URL` from the n8n server environment, which needs a restart of the n8n instance.
 - The lookup needs the Header Auth credential "BTC Scheduler lookup token" selected on its webhook node (the imported placeholder credential id is not valid) and the same token set as `N8N_LOOKUP_TOKEN` in Admin > Settings. No restart is needed.
 
+The partner extras change to `n8n/sf-lead-create.json` (partner duplicate check and Skipped Converted log, [`docs/partner-extras.md`](partner-extras.md)) is in the repository file only. The operator updates the live workflow `f53rD8OvnumcQXXU` from the file after review and with the owner's approval.
+
 ## Salesforce leads
 
 Workflow file: `n8n/sf-lead-create.json` (name "BTC Scheduler - SF Lead Create"). Instance: `https://api.bigthinkcapital.com`. Salesforce: `https://bigthink.my.salesforce.com`, REST API v60.0.
@@ -74,6 +76,7 @@ Settings live in `app.event_type_sf_settings` (admin only via RLS) and are edite
 - Field names must match `^[A-Za-z][A-Za-z0-9_]*(__c)?$`. `Id`, `OwnerId`, `Name` and system fields cannot be mapped or set statically. Ids are checked for 15 or 18 characters and their key prefix (ISO `001`, owner `005`/`00G`, campaign `701`).
 - Owner modes: `assigned_host` sends the booking's primary host email and n8n resolves the active User by email; `fixed` sends a User (`005`) or Queue (`00G`) Id; `assignment_rules` sends no owner and `autoAssign: true`. When an existing Lead is updated, only `assigned_host` moves it to the rep (`set_owner`); with the other owner modes the Lead keeps its owner.
 - Optional follow-up steps (all default off): `create_task`, `create_note`, `set_meeting_booked_fields`. In `create` mode they run after the insert. In the other modes the shared writer always sets the Meeting Booked fields and adds the note and task, so `create_note` and `create_task` are not used (`set_meeting_booked_fields` still applies to the insert).
+- Partner extras (all default off, [`docs/partner-extras.md`](partner-extras.md)): `log_skipped_converted` (a Lead_Log_Detail__c row for a converted-Lead skip; needs the ISO; not used in `create` mode), `partner_notify_lead_created` (Meeting Booked email to the partner), `partner_duplicate_check` (duplicate check in n8n and one of four duplicate notices), and the partner recipients `partner_email_to` (1 to 5 when an email option is on), `partner_email_bcc` (at most 3) and `partner_email_reply_to`.
 
 A page without a settings row (its own, or its parent's for an inheriting variant) never sends its bookings to Salesforce. Admin > Lead routing counts these pages ("without Salesforce settings"). The Salesforce admin pages (Lead routing, Salesforce jobs, bulk settings and each page's Salesforce settings) show "Bookings cannot be sent to Salesforce yet" while `N8N_SIGNING_SECRET` is missing or unreadable, or `N8N_BASE_URL` and `N8N_LEAD_WEBHOOK_PATH` do not form a usable http(s) URL (`src/server/salesforce/readiness.ts`).
 
@@ -124,7 +127,13 @@ Body:
     "hostName": "Rep One",
     "isReschedule": false
   },
-  "options": { "createTask": false, "createNote": false, "setMeetingBookedFields": false },
+  "options": {
+    "createTask": false,
+    "createNote": false,
+    "setMeetingBookedFields": false,
+    "logSkippedConverted": false,
+    "partnerDuplicateCheck": false
+  },
   "noteText": "We have two trucks and a second location.",
   "sourceLabel": "Acme Partners BTC Scheduler",
   "mobilePhone": "+13055550100",
@@ -143,6 +152,10 @@ Body:
 | `sourceLabel` | `<partner display name> BTC Scheduler` for a team (partner) page, using `teams.page_settings.displayName` or else the team name; `BTC Scheduler - <event type name>` for an individual page. |
 | `mobilePhone` | The invitee's phone, which is also the number merchant text reminders go to; `null` when none. |
 | `isoName` | The partner display name, when the page belongs to a team and has an ISO; otherwise `null`. |
+| `options.logSkippedConverted` | `true` when the page logs skipped converted Leads and its lead mode is not `create`. n8n then writes a `Lead_Log_Detail__c` row (Outcome `Skipped Converted`) when it skips the booking because of a converted Lead. |
+| `options.partnerDuplicateCheck` | `true` when the page has the partner duplicate check on and the job is not a reschedule. n8n then runs the partner duplicate check before any write and returns `partnerCheck`. Requires `lead.Email` in every mode. |
+
+Both options are always sent as booleans. A workflow version before partner extras ignores them, and the current workflow treats an absent option as `false`, so either side can be deployed first.
 
 In `match_or_create` and `update_only`, `lead.Email` (the invitee's email) and `meeting.hostEmail` (the rep) are required. The app fails the job permanently, with an "Invalid Salesforce settings" error, when such a booking has no assigned host.
 
@@ -151,7 +164,7 @@ In `match_or_create` and `update_only`, `lead.Email` (the invitee's email) and `
 Always JSON:
 
 ```json
-{ "status": "updated", "leadId": "00Q...", "matchedRecordId": null, "error": null, "retryable": false, "problems": [] }
+{ "status": "updated", "leadId": "00Q...", "matchedRecordId": null, "error": null, "retryable": false, "problems": [], "partnerCheck": null }
 ```
 
 | `status` | HTTP | Meaning | App behavior |
@@ -159,11 +172,13 @@ Always JSON:
 | `created` | 200 | Lead inserted (any mode; in `match_or_create` the shared writer then ran on it) | Stores `sf_lead_id`, `sf_lead_status = 'created'` |
 | `existing` | 200 | Already processed: Redis hit for a created Lead | Same as created |
 | `updated` | 200 | An open Lead with the invitee's email was matched and the shared writer ran on it. `leadId` is that Lead. Also returned for a Redis hit on an earlier update | Stores `sf_lead_id`, `sf_lead_status = 'updated'` |
-| `skipped` | 200 | Nothing to write. `reason`: `converted_lead` (`matchedConvertedId` is the converted Lead), `no_open_lead` (update only) or `reschedule_no_open_lead` | `sf_lead_status = 'skipped'`; `reason` and `matchedConvertedId` are stored in the job result; the job succeeds |
+| `skipped` | 200 | Nothing to write to the Lead. `reason`: `converted_lead` (`matchedConvertedId` is the converted Lead), `no_open_lead` (update only) or `reschedule_no_open_lead`. With `options.logSkippedConverted`, a `converted_lead` skip also inserts one `Lead_Log_Detail__c` row; a failed insert adds "Lead Log (Skipped Converted) insert failed" to `problems[]` | `sf_lead_status = 'skipped'`; `reason` and `matchedConvertedId` are stored in the job result; the job succeeds |
 | `duplicate` | 200 | Salesforce rejected an insert as a duplicate. `leadId` is the matched Lead when the match is a Lead; `matchedRecordId` is the first matched record of any type | Stores the matched Lead Id if any, `sf_lead_status = 'duplicate'`, job ends without retry |
-| `error`, `retryable: true` | 503 | Transient (5xx, `UNABLE_TO_LOCK_ROW`, `REQUEST_LIMIT_EXCEEDED`, `SERVER_UNAVAILABLE`, `INVALID_SESSION_ID`, network), a failed Lead lookup, or the shared writer failing outright | Retries with backoff |
+| `error`, `retryable: true` | 503 | Transient (5xx, `UNABLE_TO_LOCK_ROW`, `REQUEST_LIMIT_EXCEEDED`, `SERVER_UNAVAILABLE`, `INVALID_SESSION_ID`, network), a failed Lead lookup, a transient failure of the partner duplicate check (answered before any write, `partnerCheck: null`), or the shared writer failing outright | Retries with backoff |
 | `error`, `retryable: false` | 422 | Permanent rejection (validation, bad payload, malformed lookup), or the shared writer skipping the update (missing required input) or returning an unexpected result | `sf_lead_status = 'failed'`, no retry |
 | `error` (unauthorized) | 401 | Missing raw body, stale timestamp or bad signature | Retries on the lead schedule, even though the body says `retryable: false`: the secrets or clocks are configuration that gets fixed. Then `failed` |
+
+`partnerCheck` is the result of the partner duplicate check (`options.partnerDuplicateCheck`), also on a Redis replay, and `null` when the option is off: `{ "kind": "lead_stale", "recordType": "lead", "recordId": "00Q...", "noteDays": 21, "matchedBy": "email" }`. `kind` is `lead_recent`, `lead_stale`, `opp_recent`, `opp_stale`, `none` or `unavailable` (the check failed permanently; `problems[]` then has "Partner duplicate check unavailable: ..."). The app enqueues the partner emails from it ([`docs/partner-extras.md`](partner-extras.md)) and stores it in the job result; a malformed value is ignored.
 
 `problems[]` lists follow-up writes that failed after the Lead was created or matched. They do not change `status` and are stored in the job's `result`. Insert path: owner not found, campaign member, note, note link, task, Redis. Update path: every entry of the shared writer's `problems[]`, plus "Lead update (status and Meeting Booked fields) failed", "Note create failed", "Task create failed" and "Assigned host is not an active Salesforce user; Lead owner not changed" when the writer reports `patch_ok`, `note_ok`, `task_ok` or `rep_resolved` as false.
 
@@ -180,19 +195,23 @@ The handler skips the send (job succeeds with `result.skipped`) when a first boo
 ### Workflow steps
 
 1. **Lead Webhook** (POST `btc-scheduler/lead`, respond with the Respond node, Raw Body on).
-2. **Verify Signature** (Code): reads the raw body from the binary property, checks the timestamp window and HMAC in constant time, then validates the payload (field names, owner Id formats, `Idempotency-Key` equals `bookingId`, `mode`, `isReschedule` and the text fields; in `match_or_create` and `update_only` also `lead.Email` and `meeting.hostEmail`). Fails closed. It lowercases the invitee's email and escapes it for SOQL exactly like the Calendly lead flow: backslash first (`\` becomes `\\`), then single quote (`'` becomes `\'`).
-3. **Idempotency Lookup** (Redis GET `btc-scheduler:lead:<bookingId>`). A hit is answered by **Replay Stored Result**: `existing` for a stored created result, `updated` for a stored update, `duplicate` for a stored duplicate. Salesforce is not called.
+2. **Verify Signature** (Code): reads the raw body from the binary property, checks the timestamp window and HMAC in constant time, then validates the payload (field names, owner Id formats, `Idempotency-Key` equals `bookingId`, `mode`, `isReschedule` and the text fields; in `match_or_create` and `update_only` also `lead.Email` and `meeting.hostEmail`; `options.logSkippedConverted` and `options.partnerDuplicateCheck` must be booleans when present, and the duplicate check needs `lead.Email` in every mode). Fails closed. It lowercases the invitee's email and escapes it for SOQL exactly like the Calendly lead flow: backslash first (`\` becomes `\\`), then single quote (`'` becomes `\'`). With the duplicate check on it also builds the two partner queries (the phone condition is left out for a blank, short or placeholder phone) and the partner Redis keys.
+3. **Idempotency Lookup** (Redis GET `btc-scheduler:lead:<bookingId>`). A hit goes through **Replay Partner Check** (Redis GET `btc-scheduler:partner-check:<bookingId>`) to **Replay Stored Result**, which reads the record from **Idempotency Lookup** and answers `existing` for a stored created result, `updated` for a stored update, `duplicate` for a stored duplicate, with the stored `partnerCheck` when the option is on. Salesforce is not called.
 4. **Get SF Token** (Execute Workflow "SF Token Broker", `7wen5ULQg7DBlCvC`).
+
+   4a. **Partner duplicate check** (only with `options.partnerDuplicateCheck`, in every mode, before any write): **Partner Check?**, **Partner Check Lookup** (Redis GET `btc-scheduler:partner-check:<bookingId>`; a stored classified result skips the queries), **Partner Check Needed?**, **Find Partner Lead** and **Find Partner Opportunity** (read-only queries built by Verify Signature, up to 3 tries), **Classify Partner Check** (`lead_recent`, `lead_stale`, `opp_recent`, `opp_stale`, `none` or `unavailable`), **Partner Check Retry?** (a transient failure goes straight to **Final Result**, which answers 503 retryable) and **Remember Partner Check** (Redis SET, 30 day TTL). Then step 5. Details: [`docs/partner-extras.md`](partner-extras.md).
 5. **Match Existing Lead?**: `create` mode continues at step 9 (the original path, unchanged).
 6. **Find Existing Lead**: `SELECT Id, Email, IsConverted, Status, OwnerId, csbs__ISO__c, CreatedDate FROM Lead WHERE Email = '<escaped>' ORDER BY CreatedDate DESC LIMIT 5` (full response, never errors, up to 3 tries on network failures).
 7. **Decide Action** (Code), the Calendly rules: effective mode is `update` for a reschedule, otherwise `update` for `update_only` and `create` for `match_or_create`. The newest open (`IsConverted = false`) Lead is updated (`created = false`). Otherwise a converted Lead means skip ("Existing CONVERTED lead found - not creating a duplicate"). Otherwise effective mode `create` creates the Lead (`created = true`), and effective mode `update` skips. A failed lookup is an error (retryable for 5xx, 429, network and session errors).
-8. **Use Existing Lead?** goes to step 13; **Create New Lead?** goes to step 9; anything else (skip or error) goes to **Final Result**.
+8. **Use Existing Lead?** goes to step 13; **Create New Lead?** goes to step 9; anything else (skip or error) goes to step 8a.
+
+   8a. **Skipped Converted log**: **Log Skipped Converted?** is true only for a `converted_lead` skip with `options.logSkippedConverted`; everything else (other skips, lookup errors) goes to **Final Result**. **Lead Log Lookup** (Redis GET `btc-scheduler:lead-log:<bookingId>`) and **Lead Log Needed?** skip the insert when a successful row is stored. **Log Skipped Converted** (`POST /sobjects/Lead_Log_Detail__c`, `Sforce-Auto-Assign: FALSE`, never retried inside n8n) and **Remember Lead Log** (Redis SET `{ ok, id }`, 30 day TTL), then **Final Result**. Field mapping: [`docs/partner-extras.md`](partner-extras.md).
 9. **Owner By Email?** / **Resolve Owner** (assigned_host only): `SELECT Id, Name FROM User WHERE Email = '<escaped>' AND IsActive = true LIMIT 1`. Not found is reported in `problems[]` and the Lead is created with the integration user as owner.
 10. **Build Lead Body**: adds `OwnerId` (resolved or fixed) and, when `options.setMeetingBookedFields`, the Meeting Booked fields.
 11. **Create Lead**: `POST /sobjects/Lead` with full response and never-error so every error body can be inspected. This node is never retried inside n8n; a retry after an ambiguous failure could insert twice. The app retries the whole request instead, and a second insert is then caught by duplicate detection (or, in `match_or_create`, by the email lookup). **Classify Lead Response** (see duplicate handling) and **Remember Result** (Redis SET, 30 day TTL) for `created` and `duplicate`, immediately after the insert.
 12. Only when the Lead was created: **Add Campaign Member** (`campaignId`); in `create` mode **Encode Note** / **Create ContentNote** / **Link Note To Lead** (`options.createNote`) and **Create Task** (`options.createTask`). In the other modes **Write Meeting Booked?** sends the new Lead to step 13.
-13. **Build Writer Input** (Code) maps the payload to the shared writer's input (table below), **Write Meeting Booked** (Execute Workflow `yVjvBOx5E3Zc36rX`, mode each, waits for the result, passthrough input, continues on error), then for a matched Lead **Remember Update** (Redis SET `{"status":"updated"}`, 30 day TTL) so a repeated request does not add a second note and task.
-14. **Final Result** inspects every write and builds the response; **Respond** returns it.
+13. **Build Writer Input** (Code) maps the payload to the shared writer's input (table below; a matched Lead that the partner duplicate check found with a note within 3 days keeps its owner and ISO), **Write Meeting Booked** (Execute Workflow `yVjvBOx5E3Zc36rX`, mode each, waits for the result, passthrough input, continues on error), then for a matched Lead **Remember Update** (Redis SET `{"status":"updated"}`, 30 day TTL) so a repeated request does not add a second note and task.
+14. **Final Result** inspects every write (including the Skipped Converted row) and builds the response with `partnerCheck`; **Respond** returns it.
 
 Shared writer input (Calendly contract, built by **Build Writer Input**; absent values are empty strings):
 
@@ -200,9 +219,9 @@ Shared writer input (Calendly contract, built by **Build Writer Input**; absent 
 |---|---|
 | `lead_id` | Matched Lead, or the Lead just created |
 | `rep_email`, `rep_name` | `meeting.hostEmail` (lowercased), `meeting.hostName` |
-| `iso_id`, `iso_name` | `lead.csbs__ISO__c`, `isoName` |
+| `iso_id`, `iso_name` | `lead.csbs__ISO__c` (empty for a protected recent Lead), `isoName` |
 | `source_label` | `sourceLabel` |
-| `set_owner` | `true` only for owner mode `assigned_host` |
+| `set_owner` | `true` only for owner mode `assigned_host`, and `false` for a recent Lead protected by the partner duplicate check |
 | `start_time`, `end_time` | `meeting.startUtc`, `meeting.endUtc` |
 | `event_type` | `meeting.eventTypeName` (the event type name) |
 | `calendly_uri` | `btc-scheduler:<bookingId>` |
@@ -211,7 +230,7 @@ Shared writer input (Calendly contract, built by **Build Writer Input**; absent 
 | `mobile_phone`, `note_text` | `mobilePhone`, `noteText` |
 | `write_calendar_event`, `unmapped` | `false`, `false` (BTC Scheduler writes Outlook itself, and every page is configured) |
 | `effective_mode`, `is_reschedule`, `created` | From **Decide Action** |
-| `existing_iso` | The matched Lead's `csbs__ISO__c` (empty for a created Lead) |
+| `existing_iso` | The matched Lead's `csbs__ISO__c` (empty for a created Lead and for a protected recent Lead) |
 
 ### Sforce-Auto-Assign
 
@@ -229,7 +248,9 @@ In `match_or_create` the email lookup runs first, so a duplicate on email is nor
 
 ### Idempotency
 
-Three layers: the app (`bookings.sf_lead_id` checked before every first-booking send; one job per booking via the unique `(kind, idempotency_key)`, and a reschedule job is keyed by the new booking's id), Redis in n8n (30 days, created, updated and duplicate results), and Salesforce duplicate detection on email. No Lead field holds the booking id today. `External_Lead_ID__c` and `sfleadcaphfprod__External_Lead_ID__c` exist but belong to other integrations and are not reused. **Recommended addition:** a unique, external-id text field `External_Booking_Id__c` on Lead. With it the workflow can add a SOQL lookup before the insert (and the app can map `booking_id` to it).
+Three layers: the app (`bookings.sf_lead_id` checked before every first-booking send; one job per booking via the unique `(kind, idempotency_key)`, and a reschedule job is keyed by the new booking's id), Redis in n8n (30 days, created, updated and duplicate results), and Salesforce duplicate detection on email. Redis keys in n8n (all 30 days): `btc-scheduler:lead:<bookingId>` (the created, updated or duplicate result; a hit is replayed without calling Salesforce), `btc-scheduler:partner-check:<bookingId>` (the classified partner duplicate check; a retry or replay reuses it) and `btc-scheduler:lead-log:<bookingId>` (`{ ok, id }` of the Skipped Converted row; `ok: true` prevents a second row).
+
+No Lead field holds the booking id today. `External_Lead_ID__c` and `sfleadcaphfprod__External_Lead_ID__c` exist but belong to other integrations and are not reused. **Recommended addition:** a unique, external-id text field `External_Booking_Id__c` on Lead. With it the workflow can add a SOQL lookup before the insert (and the app can map `booking_id` to it).
 
 ### Relationship to the Calendly lead flow
 
@@ -252,6 +273,7 @@ The two flows must not act on the same booking. BTC Scheduler bookings never go 
 
 - Environment variable: `BTC_SCHEDULER_N8N_SIGNING_SECRET` (same value as the app's `N8N_SIGNING_SECRET`). The Code nodes use `require('crypto')`, which the token broker already relies on (`NODE_FUNCTION_ALLOW_BUILTIN` must include `crypto`).
 - Credentials: Redis "api n8n redis" (`4i3m00SkLAc8SzwE`). Salesforce access comes from the "SF Token Broker" sub-workflow; no Salesforce credential is stored on any node of this workflow.
+- Field access for the partner extras: the integration user behind the token broker needs read access to `Lead.Last_Note__c`, `OpportunityContactRole`, `Contact.Email` and `Contact.Phone`, and `Opportunity.Last_Note_Days__c` (partner duplicate check), and create access on `Lead_Log_Detail__c` (Skipped Converted row). Verify at import.
 - **Caller policies.** Both sub-workflows must accept calls from this workflow's owner:
   - SF Token Broker (`7wen5ULQg7DBlCvC`): its caller policy is `workflowsFromSameOwner`, so this workflow must be owned by the same n8n project as the broker.
   - Calendly — SF Meeting Booked (shared) (`yVjvBOx5E3Zc36rX`): in its workflow settings, "This workflow can be called by" must allow this workflow (workflows from the same owner, with this workflow in the same project, or a list of workflow ids that includes this workflow's id after import). Otherwise **Write Meeting Booked** fails and matched Leads come back as a retryable `error`.
@@ -261,7 +283,7 @@ App environment: `N8N_BASE_URL`, `N8N_LEAD_WEBHOOK_PATH`, `N8N_SIGNING_SECRET`, 
 
 ### Import and test
 
-1. In n8n, Workflows, Import from File, select `n8n/sf-lead-create.json`, into the project that owns the SF Token Broker. Confirm the Redis credential bindings (**Idempotency Lookup**, **Remember Result**, **Remember Update**), that **Get SF Token** points at `7wen5ULQg7DBlCvC` and that **Write Meeting Booked** points at `yVjvBOx5E3Zc36rX`.
+1. In n8n, Workflows, Import from File, select `n8n/sf-lead-create.json`, into the project that owns the SF Token Broker. Confirm the Redis credential bindings (**Idempotency Lookup**, **Remember Result**, **Remember Update**, **Replay Partner Check**, **Partner Check Lookup**, **Remember Partner Check**, **Lead Log Lookup**, **Remember Lead Log**), that **Get SF Token** points at `7wen5ULQg7DBlCvC` and that **Write Meeting Booked** points at `yVjvBOx5E3Zc36rX`.
 2. Allow this workflow to call the shared writer (see Caller policies).
 3. Set `BTC_SCHEDULER_N8N_SIGNING_SECRET` in the n8n environment and restart n8n if required.
 4. Test with the webhook's test URL (`/webhook-test/btc-scheduler/lead`) before activating. Sign a body locally:
@@ -278,8 +300,11 @@ App environment: `N8N_BASE_URL`, `N8N_LEAD_WEBHOOK_PATH`, `N8N_SIGNING_SECRET`, 
 
    Expected for `create`: `created` with a Lead Id. Sending the same body again returns `existing` with the same Id. A changed body or old timestamp returns 401. A second booking id with the same email returns `duplicate`.
 5. Test `match_or_create` with a new booking id, `"mode":"match_or_create"`, the same test email and a real `meeting.hostEmail` (an active Salesforce user): expect `updated` with the test Lead's Id, a "Meeting Booked" note and task on the Lead and a `Lead_Log_Detail__c` row. Repeating the body returns `updated` from Redis without new writes. A new booking id with `"isReschedule":true` adds a "Meeting Booked - Rescheduled" note. With an email that has no Lead, `update_only` returns `skipped` (`no_open_lead`) and `match_or_create` returns `created`.
-6. Run the first live tests in a sandbox, or in production only with approval, using `Testing__c = true` and a recognisable test email, then delete the test Leads, their notes, tasks and `Lead_Log_Detail__c` rows, and the Redis keys (`btc-scheduler:lead:<uuid>`).
-7. Activate the workflow, then turn on Salesforce for one event type and choose its lead handling.
+6. Partner extras, with `Testing__c` Leads only:
+   - Duplicate check: send `"options":{..., "partnerDuplicateCheck":true}` with a new booking id and the email of a test Lead. Expect `partnerCheck.kind` `lead_recent` or `lead_stale` with that Lead's Id and `matchedBy: "email"`; with the test Lead's phone in `mobilePhone` and another email, `matchedBy: "phone"`; with an unknown email and phone, `none`. Sending the same body again returns the same `partnerCheck` from Redis. For a recent Lead in `match_or_create`, check that the Lead kept its owner and ISO.
+   - Skipped Converted: with `"options":{..., "logSkippedConverted":true}`, a `match_or_create` body and the email of a converted test Lead, expect `skipped` (`converted_lead`), `problems: []` and one `Lead_Log_Detail__c` row with Outcome `Skipped Converted`, the page ISO and the converted Lead's Id in `Lead_Id_Text__c`. Sending the same body again adds no second row.
+7. Run the first live tests in a sandbox, or in production only with approval, using `Testing__c = true` and a recognisable test email, then delete the test Leads, their notes, tasks and `Lead_Log_Detail__c` rows (including `Skipped Converted` rows), and the Redis keys (`btc-scheduler:lead:<uuid>`, `btc-scheduler:partner-check:<uuid>`, `btc-scheduler:lead-log:<uuid>`).
+8. Activate the workflow, then turn on Salesforce for one event type and choose its lead handling.
 
 ## Queue snapshot poller
 
@@ -389,7 +414,7 @@ App environment: `N8N_BASE_URL`, `N8N_LOOKUP_WEBHOOK_PATH` (default `/webhook/bt
 - **Lead create timeout race.** The lead workflow writes its Redis idempotency record only after the Lead insert succeeds. If a request takes longer than the app's 20-second timeout, the app retries while the first execution may still be running, and a second Lead can be inserted (Salesforce duplicate rules and `DuplicateCheckHandler` usually catch it). Recommended change at import time: as the first step after signature verification, set an "in-flight" key `btc-scheduler:lead-inflight:<bookingId>` with a short TTL (for example 120 seconds) only if it does not already exist (Redis `SET ... NX EX`, available through the Redis node's custom command or a Code node), and respond `{status: "error", retryable: true}` when it already exists. A booking-ID custom field on Lead (for example `External_Booking_Id__c`, unique, external ID) would also allow a SOQL idempotency check and is recommended.
 - **Lead update timeout race.** The same window applies to the update path: **Remember Update** runs after the shared writer returns. If the app times out and retries while the first execution is still in the writer, the Lead can receive a second Meeting Booked note and task. The in-flight key above covers this path too. A shared writer that fails outright is reported as a retryable `error`, and a retry can repeat the writes that had already succeeded.
 - **Shared writer contract.** The shared writer's output fields (`ok`, `skipped`, `problems`, `patch_ok`, `note_ok`, `task_ok`, `rep_resolved`) are read as described above. If its contract changes, update **Final Result** and **Build Writer Input** in this workflow.
-- **Converted and skipped invitees.** A booking whose invitee only has a converted Lead, or that has no open Lead in update-only mode, is skipped without any Salesforce write; the job result names the converted Lead. Calendly flags unmapped bookings for review; BTC Scheduler has no such queue, so admins review skipped jobs on Admin > Salesforce lead jobs.
+- **Converted and skipped invitees.** A booking whose invitee only has a converted Lead, or that has no open Lead in update-only mode, is skipped without any write to the Lead; the job result names the converted Lead. A page with **Log skipped converted Leads in Salesforce** on also gets a `Lead_Log_Detail__c` row (Outcome `Skipped Converted`) for a converted-Lead skip ([`docs/partner-extras.md`](partner-extras.md)). Calendly flags unmapped bookings for review; BTC Scheduler has no such queue, so admins review skipped jobs on Admin > Salesforce lead jobs.
 - **Queue IDs.** The app normalizes queue IDs to 18 characters when an admin links them. The poller only accepts 18-character IDs.
 - **Not yet imported.** Neither workflow has been imported or run on api.bigthinkcapital.com. Confirm the Webhook node's raw-body option and the HTTP Request pagination settings on the live instance during import. Both workflows must live in the same n8n project as the SF Token Broker, which only accepts calls from workflows with the same owner, and the lead workflow must also be allowed to call the shared Meeting Booked writer.
 - **Offline tests.** `tests/unit/n8n-sf-lead-workflow.test.ts` checks the node graph and runs the Code nodes of the lead workflow with stand-ins for the n8n globals (decision rules, SOQL escaping, writer input, response contract). `tests/unit/n8n-lookup-workflow.test.ts` does the same for the account-manager lookup (email validation, SOQL escaping, response shape, no Ids leaked). `tests/unit/n8n-queue-poller-workflow.test.ts` checks the poller workflow against the app's signing code and the queue-snapshot route handler (Sync now requests from the app are verified, and the signed snapshot is accepted once). Edits to any of the three workflow files must keep these tests green. They do not replace a test run on the n8n instance.

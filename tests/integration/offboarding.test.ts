@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectTestDb, makeUser, truncateAll } from "../helpers/db";
 import { withUser, type Sql } from "@/server/db/client";
@@ -26,7 +27,7 @@ const { setUserActiveAction } = await import("@/app/(app)/admin/_actions/users")
 const { createApiKeyAction } = await import("@/app/(app)/settings/_actions");
 const { requireUser, requireCapability, requireAdmin } = await import("@/server/auth/session");
 const { REQUEST_PATH_HEADER } = await import("@/server/auth/request-path");
-const { createApiKey, resolveBearer, API_KEY_MAX_DAYS, OAuthError } = await import("@/server/oauth/server");
+const { createApiKey, resolveBearer, refreshTokens, exchangeAuthCode, API_KEY_MAX_DAYS, OAuthError } = await import("@/server/oauth/server");
 const { PATCH: userPATCH } = await import("@/app/api/v1/users/[id]/route");
 const { getGraphAccessToken } = await import("@/server/graph/tokens");
 const { TokenError } = await import("@/server/auth/entra");
@@ -265,16 +266,147 @@ describe("deactivating a user through PATCH /api/v1/users/{id} (updateUser, also
     const { key: adminKey } = await createApiKey(admin.id, "admin", { expiresInDays: 30 });
     await sql`insert into app.sessions (id, user_id, expires_at) values (${`s-${admin.id}`}, ${admin.id}, now() + interval '1 day')`;
 
-    // The last active admin cannot be deactivated; the transaction rolls back as a whole.
-    expect(await patchUser(adminKey, admin.id, { isActive: false })).toMatchObject({ status: 409, body: { error: { code: "last_admin" } } });
+    // The last active admin cannot be demoted, or deactivate themselves; the transaction rolls back as a whole.
+    expect(await patchUser(adminKey, admin.id, { role: "user" })).toMatchObject({ status: 409, body: { error: { code: "last_admin" } } });
+    expect(await patchUser(adminKey, admin.id, { isActive: false })).toMatchObject({ status: 409, body: { error: { code: "self_deactivation" } } });
     expect(await liveCredentials(admin.id)).toEqual({ sessions: 1, tokens: 1, codes: 0 });
     expect(await resolveBearer(adminKey)).not.toBeNull();
+
+    // Another admin exists, but an admin cannot deactivate themselves (as in Admin > Users).
+    const other = await makeUser(sql, { role: "admin" });
+    expect(await patchUser(adminKey, admin.id, { isActive: false })).toMatchObject({
+      status: 409,
+      body: { error: { code: "self_deactivation", message: "You cannot deactivate yourself." } },
+    });
+    expect(await liveCredentials(admin.id)).toEqual({ sessions: 1, tokens: 1, codes: 0 });
+    expect((await patchUser(adminKey, other.id, { isActive: false })).status).toBe(200);
 
     const u = await makeUser(sql);
     await credentials(u.id);
     expect((await patchUser(adminKey, u.id, { name: "Renamed" })).status).toBe(200);
     expect(await liveCredentials(u.id)).toEqual({ sessions: 1, tokens: 3, codes: 1 });
-    expect(await sql`select 1 from app.audit_log where action = 'user.update'`).toHaveLength(1);
+    expect(await sql`select 1 from app.audit_log where action = 'user.update' and entity_id = ${u.id}`).toHaveLength(1);
+  });
+});
+
+describe("deactivation racing a request that issues credentials", () => {
+  /**
+   * A Db for refreshTokens and exchangeAuthCode whose transaction pauses before it inserts the
+   * new token pair until release() is called. `reached` resolves once it is paused there.
+   */
+  function pausedBeforeIssue() {
+    let release!: () => void;
+    let arrive!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const reached = new Promise<void>((r) => (arrive = r));
+    const db = {
+      begin: (fn: (tx: unknown) => unknown) =>
+        sql.begin((tx) => {
+          const paused = (strings: TemplateStringsArray, ...values: unknown[]) => {
+            if (strings.join("").includes("insert into app.api_tokens")) {
+              arrive();
+              return gate.then(() => tx(strings, ...(values as never[])));
+            }
+            return tx(strings, ...(values as never[]));
+          };
+          return fn(paused);
+        }),
+    };
+    return { db: db as never, release, reached };
+  }
+
+  async function oauthClient() {
+    await sql`insert into app.oauth_clients (client_id, name, redirect_uris, registered_via)
+              values ('claude', 'Claude', ${["https://claude.ai/api/mcp/auth_callback"]}, 'admin') on conflict (client_id) do nothing`;
+  }
+
+  /** Runs `issue` up to the insert of the new pair, deactivates the user meanwhile, then lets it finish. */
+  async function race(issue: (db: never) => Promise<unknown>, admin: { id: string }, userId: string) {
+    const paused = pausedBeforeIssue();
+    const issued = issue(paused.db);
+    await paused.reached;
+    const deactivated = setUserActive(admin, userId, false);
+    // Give the deactivation time to reach the lock it waits for.
+    await new Promise((r) => setTimeout(r, 300));
+    paused.release();
+    return Promise.allSettled([issued, deactivated]);
+  }
+
+  it("an OAuth refresh in flight neither deadlocks the deactivation nor leaves a live token pair", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const u = await makeUser(sql);
+    await oauthClient();
+    await sql`insert into app.api_tokens (user_id, kind, token_hash, prefix, client_id, scopes, family_id, expires_at)
+              values (${u.id}, 'oauth_refresh', ${sha256Hex("refresh-in-flight")}, 'btc_rt_x', 'claude', ${["scheduler"]}, gen_random_uuid(), now() + interval '30 days')`;
+
+    const [refresh, deactivate] = await race((db) => refreshTokens({ refreshToken: "refresh-in-flight", clientId: "claude" }, db), admin, u.id);
+    expect(deactivate.status, String((deactivate as PromiseRejectedResult).reason)).toBe("fulfilled");
+    expect(refresh.status, String((refresh as PromiseRejectedResult).reason)).toBe("fulfilled");
+    const [row] = await sql<{ is_active: boolean }[]>`select is_active from app.users where id = ${u.id}`;
+    expect(row.is_active).toBe(false);
+    // The pair issued just before the deactivation was revoked with everything else.
+    expect(await liveCredentials(u.id)).toEqual({ sessions: 0, tokens: 0, codes: 0 });
+  });
+
+  it("an authorization code exchange in flight neither deadlocks the deactivation nor leaves a live token pair", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const u = await makeUser(sql);
+    await oauthClient();
+    const verifier = "v".repeat(43);
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    await sql`insert into app.oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, scope, resource, expires_at)
+              values (${sha256Hex("code-in-flight")}, 'claude', ${u.id}, 'https://claude.ai/api/mcp/auth_callback', ${challenge}, 'scheduler',
+                      null, now() + interval '5 minutes')`;
+
+    const [exchange, deactivate] = await race(
+      (db) => exchangeAuthCode({ code: "code-in-flight", clientId: "claude", redirectUri: null, codeVerifier: verifier }, db),
+      admin,
+      u.id,
+    );
+    expect(deactivate.status, String((deactivate as PromiseRejectedResult).reason)).toBe("fulfilled");
+    expect(exchange.status, String((exchange as PromiseRejectedResult).reason)).toBe("fulfilled");
+    // The redeemed code stays, marked used.
+    expect(await liveCredentials(u.id)).toEqual({ sessions: 0, tokens: 0, codes: 1 });
+  });
+
+  it("a refresh that waited for the deactivation is refused", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const u = await makeUser(sql);
+    await oauthClient();
+    await sql`insert into app.api_tokens (user_id, kind, token_hash, prefix, client_id, scopes, family_id, expires_at)
+              values (${u.id}, 'oauth_refresh', ${sha256Hex("refresh-late")}, 'btc_rt_x', 'claude', ${["scheduler"]}, gen_random_uuid(), now() + interval '30 days')`;
+    await setUserActive(admin, u.id, false);
+    await expect(refreshTokens({ refreshToken: "refresh-late", clientId: "claude" })).rejects.toBeInstanceOf(OAuthError);
+    expect(await liveCredentials(u.id)).toEqual({ sessions: 0, tokens: 0, codes: 0 });
+  });
+
+  it("reactivation ends an API key or session created by a request already in flight during the deactivation", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const { key: adminKey } = await createApiKey(admin.id, "admin", { expiresInDays: 30 });
+    for (const via of ["admin-users", "api"] as const) {
+      const u = await makeUser(sql);
+      await setUserActive(admin, u.id, false);
+      // createApiKeyAction passed requireUser, and the Microsoft callback committed completeLogin,
+      // before the deactivation; their inserts land after it.
+      const { key } = await createApiKey(u.id, "late", { expiresInDays: 30 });
+      await sql`insert into app.sessions (id, user_id, expires_at) values (${`late-${u.id}`}, ${u.id}, now() + interval '1 day')`;
+
+      if (via === "admin-users") {
+        expect(await setUserActive(admin, u.id, true)).toMatchObject({ changed: true });
+      } else {
+        const res = await userPATCH(
+          new Request(`http://localhost:3000/api/v1/users/${u.id}`, {
+            method: "PATCH",
+            headers: { authorization: `Bearer ${adminKey}`, "content-type": "application/json" },
+            body: JSON.stringify({ isActive: true }),
+          }),
+          { params: Promise.resolve({ id: u.id }) } as never,
+        );
+        expect(res.status).toBe(200);
+      }
+      expect(await resolveBearer(key), via).toBeNull();
+      expect(await liveCredentials(u.id), via).toEqual({ sessions: 0, tokens: 0, codes: 0 });
+    }
   });
 });
 

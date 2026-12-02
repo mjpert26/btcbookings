@@ -39,7 +39,10 @@ export async function upcomingHostedBookings(tx: Tx, userIds: string[]): Promise
  * refresh tokens in that transaction. An inactive user cannot sign in, round-robin skips
  * them and their personal pages stop taking bookings. Bookings they already host stay as
  * they are; the result reports how many are upcoming so an admin can reassign them.
- * Reactivation does not restore revoked keys or tokens.
+ * Reactivation does not restore revoked keys or tokens. It also revokes whatever exists at
+ * that point: nothing can be issued to an inactive user, so anything left was created by a
+ * request already in flight when the user was deactivated (an API key or a sign-in), and it
+ * must not start working again.
  */
 export async function setUserActive(actor: { id: string }, userId: string, active: boolean): Promise<SetUserActiveResult> {
   return withUser(actor.id, async (tx) => {
@@ -58,15 +61,17 @@ export async function setUserActive(actor: { id: string }, userId: string, activ
     const changed = before.is_active !== active;
     if (changed) {
       await tx`update app.users set is_active = ${active} where id = ${userId}`;
-      if (!active) revoked = await revokeUserAccessAsAdmin(tx, userId);
+      const ended = await revokeUserAccessAsAdmin(tx, userId);
+      if (!active) revoked = ended;
+      const counted = !active || ended.sessions + ended.apiKeys + ended.oauthTokens > 0;
       await writeAudit(tx, {
         actorUserId: actor.id,
         action: active ? "user.reactivate" : "user.deactivate",
         entityType: "user",
         entityId: userId,
         before: { isActive: before.is_active },
-        after: revoked
-          ? { isActive: active, sessionsEnded: revoked.sessions, apiKeysRevoked: revoked.apiKeys, oauthTokensRevoked: revoked.oauthTokens }
+        after: counted
+          ? { isActive: active, sessionsEnded: ended.sessions, apiKeysRevoked: ended.apiKeys, oauthTokensRevoked: ended.oauthTokens }
           : { isActive: active },
       });
     }

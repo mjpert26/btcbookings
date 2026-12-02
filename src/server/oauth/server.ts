@@ -187,11 +187,24 @@ async function issuePair(db: Db, p: { userId: string; clientId: string; scope: s
   return { access_token: access.token, token_type: "Bearer", expires_in: ACCESS_TOKEN_TTL_SECONDS, refresh_token: refresh.token, scope: p.scope };
 }
 
+/**
+ * Takes a share lock on the users row of the code or token being redeemed, before the code or
+ * token row is locked. Deactivation (setUserActive, updateUser) locks the users row first and
+ * then revokes tokens and deletes codes, so both sides lock in the same order: they cannot
+ * deadlock, a deactivation waits for a redemption in flight and then revokes the pair it
+ * issued, and a redemption that waited for a deactivation sees the user inactive.
+ */
+async function lockUserFirst(tx: Db, owner: Promise<{ user_id: string }[]>): Promise<void> {
+  const [row] = await owner;
+  if (row) await tx`select 1 from app.users where id = ${row.user_id} for share`;
+}
+
 export async function exchangeAuthCode(
   p: { code: string; clientId: string; redirectUri: string | null; codeVerifier: string; resource?: string | null },
   db: Db = service(),
 ): Promise<TokenResponse> {
   return (await (db as ReturnType<typeof service>).begin(async (tx) => {
+    await lockUserFirst(tx, tx<{ user_id: string }[]>`select user_id from app.oauth_codes where code_hash = ${sha256Hex(p.code)}`);
     const [row] = await tx<{ client_id: string; user_id: string; redirect_uri: string; code_challenge: string; scope: string; resource: string | null; expired: boolean; used_at: Date | null }[]>`
       select client_id, user_id, redirect_uri, code_challenge, scope, resource, expires_at < now() as expired, used_at
       from app.oauth_codes where code_hash = ${sha256Hex(p.code)} for update
@@ -210,6 +223,10 @@ export async function exchangeAuthCode(
 
 export async function refreshTokens(p: { refreshToken: string; clientId: string }, db: Db = service()): Promise<TokenResponse> {
   const result = (await (db as ReturnType<typeof service>).begin(async (tx) => {
+    await lockUserFirst(
+      tx,
+      tx<{ user_id: string }[]>`select user_id from app.api_tokens where token_hash = ${sha256Hex(p.refreshToken)} and kind = 'oauth_refresh'`,
+    );
     const [row] = await tx<{ id: string; user_id: string; client_id: string; scopes: string[]; resource: string | null; family_id: string; revoked: boolean; expired: boolean }[]>`
       select id, user_id, client_id, scopes, resource, family_id, revoked_at is not null as revoked, expires_at < now() as expired
       from app.api_tokens where token_hash = ${sha256Hex(p.refreshToken)} and kind = 'oauth_refresh' for update

@@ -230,9 +230,11 @@ export const updateUserSchema = z
 
 /**
  * Changes a user's name, role or active state (admins only). The last active admin cannot be
- * demoted or deactivated. Deactivating ends the user's access in the same transaction, as
- * Admin > Users does: web sessions and unused OAuth codes are deleted, and unexpired API keys
- * and OAuth tokens are revoked. Reactivating restores none of them.
+ * demoted or deactivated, and an admin cannot deactivate themselves (409, as in Admin >
+ * Users). Deactivating ends the user's access in the same transaction, as Admin > Users does:
+ * web sessions and unused OAuth codes are deleted, and unexpired API keys and OAuth tokens are
+ * revoked. Reactivating restores none of them and revokes anything a request in flight
+ * created during the deactivation.
  */
 export async function updateUser(caller: Caller, id: string, raw: unknown): Promise<UserSummary> {
   requireCapability(caller, "users.manage");
@@ -240,6 +242,8 @@ export async function updateUser(caller: Caller, id: string, raw: unknown): Prom
   const parsed = updateUserSchema.safeParse(raw);
   if (!parsed.success) throw invalid(parsed.error);
   const v = parsed.data;
+  // Checked before the change: app.admin_revoke_user_access would see the caller as inactive and refuse.
+  if (id === caller.user.id && v.isActive === false) throw new ApiError(409, "self_deactivation", "You cannot deactivate yourself.");
   try {
     await asCaller(caller, async (tx) => {
       const admins = await tx<{ id: string }[]>`select id from app.users where role = 'admin' and is_active for update`;
@@ -254,10 +258,14 @@ export async function updateUser(caller: Caller, id: string, raw: unknown): Prom
         where id = ${id}
       `;
       if (losesAdmin) await tx`delete from app.admin_seeds where email = ${before.email}`;
-      const revoked = v.isActive === false ? await revokeUserAccessAsAdmin(tx, id) : null;
+      const reactivated = v.isActive === true && !before.is_active;
+      const revoked = v.isActive === false || reactivated ? await revokeUserAccessAsAdmin(tx, id) : null;
       const diff = changedFields({ name: before.name, role: before.role, isActive: before.is_active }, { name: v.name, role: v.role, isActive: v.isActive });
+      const endedAny = !!revoked && revoked.sessions + revoked.apiKeys + revoked.oauthTokens > 0;
+      // Counts are recorded for every deactivation, and for a reactivation that ended something.
+      const counts = revoked && (v.isActive === false || endedAny) ? revoked : null;
       // Also audited when the user was already inactive but some access was still open.
-      if (diff || (revoked && revoked.sessions + revoked.apiKeys + revoked.oauthTokens > 0)) {
+      if (diff || endedAny) {
         await writeAudit(tx, {
           actorUserId: caller.user.id,
           action: "user.update",
@@ -266,7 +274,7 @@ export async function updateUser(caller: Caller, id: string, raw: unknown): Prom
           before: diff?.before ?? {},
           after: {
             ...diff?.after,
-            ...(revoked && { sessionsEnded: revoked.sessions, apiKeysRevoked: revoked.apiKeys, oauthTokensRevoked: revoked.oauthTokens }),
+            ...(counts && { sessionsEnded: counts.sessions, apiKeysRevoked: counts.apiKeys, oauthTokensRevoked: counts.oauthTokens }),
           },
         });
       }

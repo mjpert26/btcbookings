@@ -11,6 +11,7 @@ import { POST as managePOST } from "@/app/api/public/manage/route";
 import { POST as lookupPOST } from "@/app/api/public/lookup/route";
 import { GET as slotsGET } from "@/app/api/public/slots/route";
 import { GET as icsGET } from "@/app/(public)/b/[token]/ics/route";
+import { loadPublicEventType, toPublicEventType } from "@/server/booking/load";
 
 /**
  * Route-level tests for the public booking API: /api/public/book, /manage, /slots, /lookup
@@ -600,3 +601,52 @@ describe("POST /api/public/lookup", () => {
     expect(logged[0]).toMatchObject({ route: "/api/public/lookup", error_name: "DailyCapReached", occurrences: 1, context: { cap: "lookup:global", max: 1000 } });
   });
 });
+
+describe("partner extras stay private", () => {
+  const PARTNER = ["partner.inbox@example.com", "bcc.inbox@example.com", "reply.inbox@example.com"];
+  const KEYS = /partner_?email|partner_?notify|partner_?duplicate|log_?skipped|logSkippedConverted|partnerDuplicateCheck|partnerNotify/i;
+
+  async function partnerPage() {
+    const page = await bookingPage();
+    await sql`
+      insert into app.event_type_sf_settings
+        (event_type_id, create_sf_lead, static_values, log_skipped_converted, partner_notify_lead_created, partner_duplicate_check,
+         partner_email_to, partner_email_bcc, partner_email_reply_to)
+      values (${page.ev.id}, true, ${sql.json({ csbs__ISO__c: "001Hp00002abcdeIAA" })}, true, true, true,
+              ${[PARTNER[0]]}::text[], ${[PARTNER[1]]}::text[], ${PARTNER[2]})`;
+    return page;
+  }
+
+  function expectNothingPartner(value: unknown) {
+    const text = JSON.stringify(value);
+    for (const address of PARTNER) expect(text).not.toContain(address);
+    expect(text).not.toMatch(KEYS);
+  }
+
+  it("keeps the new settings out of the public event type and the booking engine's bundle", async () => {
+    const { host } = await partnerPage();
+    const loaded = await loadPublicEventType(sql, { kind: "user", slug: host.slug }, "intro", "en");
+    expect(loaded).not.toBeNull();
+    // The engine reads explicit columns of the settings row; the partner extras are not among them.
+    expect(Object.keys(loaded!.resolved.sfSettings ?? {}).sort()).toEqual(
+      ["campaign_id", "create_sf_lead", "event_type_id", "field_mapping", "lead_mode", "owner_fixed_id", "owner_mode", "static_values"].sort(),
+    );
+    expectNothingPartner(loaded!.resolved.sfSettings);
+    expectNothingPartner(await toPublicEventType(sql, loaded!));
+  });
+
+  it("keeps them out of the slots and booking responses", async () => {
+    const { ref } = await partnerPage();
+    const slots = await slotsGET(
+      new NextRequest(`${ORIGIN}/api/public/slots?${new URLSearchParams({ ref, event: "intro", lang: "en", from: futureSlot(2, 0), to: futureSlot(3, 0), duration: "30" })}`, {
+        headers: { "x-forwarded-for": nextIp() },
+      }),
+    );
+    expect(slots.status).toBe(200);
+    expectNothingPartner(await slots.json());
+    const res = await book(bookBody(ref, "intro"));
+    expect(res.status).toBe(201);
+    expectNothingPartner(await res.json());
+  });
+});
+

@@ -12,7 +12,7 @@ import { POST as mcpPOST } from "@/app/api/mcp/route";
 import { GET as meGET } from "@/app/api/v1/me/route";
 import { GET as bookingsGET, POST as bookingsPOST } from "@/app/api/v1/bookings/route";
 import { GET as eventTypesGET, POST as eventTypesPOST } from "@/app/api/v1/event-types/route";
-import { PATCH as eventTypePATCH } from "@/app/api/v1/event-types/[id]/route";
+import { GET as eventTypeGET, PATCH as eventTypePATCH } from "@/app/api/v1/event-types/[id]/route";
 import { POST as questionsPOST } from "@/app/api/v1/event-types/[id]/questions/route";
 import { DELETE as questionDELETE } from "@/app/api/v1/event-types/[id]/questions/[key]/route";
 import { POST as usersPOST } from "@/app/api/v1/users/route";
@@ -386,3 +386,43 @@ describe("request log", () => {
     await expect(withUser(agent.id, (tx) => tx`delete from app.api_request_log`)).rejects.toMatchObject({ code: "42501" });
   });
 });
+
+describe("partner extras", () => {
+  it("are not exposed by the REST event type endpoints or the MCP booking page tools", async () => {
+    const PARTNER = ["partner.inbox@example.com", "bcc.inbox@example.com", "reply.inbox@example.com"];
+    const KEYS = /partner_?email|partner_?notify|partner_?duplicate|log_?skipped|logSkippedConverted|partnerDuplicateCheck|partnerNotify/i;
+    const host = await makeHost(sql);
+    const admin = await makeUser(sql, { role: "admin", name: "Admin" });
+    const ev = await makeEvent(sql, { userId: host.id }, { slug: "intro" });
+    await sql`
+      insert into app.event_type_sf_settings
+        (event_type_id, create_sf_lead, static_values, log_skipped_converted, partner_notify_lead_created, partner_duplicate_check,
+         partner_email_to, partner_email_bcc, partner_email_reply_to)
+      values (${ev.id}, true, ${sql.json({ csbs__ISO__c: "001Hp00002abcdeIAA" })}, true, true, true,
+              ${[PARTNER[0]]}::text[], ${[PARTNER[1]]}::text[], ${PARTNER[2]})`;
+    const expectNothingPartner = (value: unknown) => {
+      const text = JSON.stringify(value);
+      for (const address of PARTNER) expect(text).not.toContain(address);
+      expect(text).not.toMatch(KEYS);
+    };
+
+    for (const userId of [admin.id, host.id]) {
+      const { key } = await createApiKey(userId, "px", { expiresInDays: 30 });
+      const list = await eventTypesGET(req("/api/v1/event-types", { token: key }), ctx({}));
+      expect(list.status).toBe(200);
+      expectNothingPartner(await list.json());
+      const one = await eventTypeGET(req(`/api/v1/event-types/${ev.id}`, { token: key }), ctx({ id: ev.id }));
+      expect(one.status).toBe(200);
+      expectNothingPartner(await one.json());
+
+      const tok = (await oauthTokens(userId)).access_token;
+      const pages = await rpc(tok, "tools/call", { name: "list_booking_pages", arguments: {} });
+      expect((pages.body as { result: { isError: boolean } }).result.isError).toBe(false);
+      expectNothingPartner(pages.body);
+      const page = await rpc(tok, "tools/call", { name: "get_booking_page", arguments: { eventTypeId: ev.id } });
+      expect((page.body as { result: { isError: boolean } }).result.isError).toBe(false);
+      expectNothingPartner(page.body);
+    }
+  });
+});
+

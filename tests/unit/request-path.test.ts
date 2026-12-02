@@ -2,6 +2,7 @@ import { readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { NextRequest } from "next/server";
+import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 import { config, proxy } from "@/proxy";
 import { loginUrl, REQUEST_PATH_HEADER, requestPath } from "@/server/auth/request-path";
 
@@ -29,11 +30,20 @@ describe("proxy", () => {
     expect(res.headers.get("x-middleware-override-headers")).toContain(REQUEST_PATH_HEADER);
   });
 
-  it("runs on every internal section and nowhere else", () => {
+  // Checked with Next.js's own matcher semantics, so the matcher may be widened (for example
+  // when another feature needs the proxy on public pages) without breaking this test.
+  it("runs on every internal section, but not on API routes or build assets", () => {
+    const matches = (url: string) => unstable_doesMiddlewareMatch({ config, url });
     const sections = readdirSync(path.resolve(import.meta.dirname, "../../src/app/(app)"), { withFileTypes: true })
       .filter((d) => d.isDirectory() && !d.name.startsWith("_"))
-      .map((d) => `/${d.name}/:path*`)
-      .sort();
-    expect([...config.matcher].sort()).toEqual(sections);
+      .map((d) => d.name);
+    expect(sections.length).toBeGreaterThan(5);
+    for (const s of sections) {
+      expect(matches(`/${s}`), `/${s}`).toBe(true);
+      expect(matches(`/${s}/x/y?z=1`), `/${s}/x/y`).toBe(true);
+    }
+    for (const url of ["/api/v1/users", "/api/auth/login", "/_next/static/chunks/app.js"]) {
+      expect(matches(url), url).toBe(false);
+    }
   });
 });

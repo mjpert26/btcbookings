@@ -11,6 +11,7 @@ import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/Table";
 import { Notice } from "@/components/ui/Toast";
 import { ActionForm } from "@/components/ui/Form";
 import { Input } from "@/components/ui/Input";
+import { Select } from "@/components/ui/Select";
 import { SubmitButton } from "@/components/ui/SubmitButton";
 import { ActionButton } from "@/components/app/ActionButton";
 import { ConfirmAction } from "@/components/app/ConfirmAction";
@@ -71,6 +72,10 @@ function currentValue(s: SettingView): ReactNode {
     if (s.source !== "unset") return <span className="text-muted">Set (shorter than {LAST4_MIN_LENGTH} characters, so no characters are shown)</span>;
     return <span className="text-muted">None</span>;
   }
+  if (s.value && s.options) {
+    const chosen = s.value.toLowerCase();
+    return <span>{s.options.find((o) => o.value === chosen)?.label ?? s.value}</span>;
+  }
   return s.value ? <code className="break-all font-mono text-xs">{s.value}</code> : <span className="text-muted">None</span>;
 }
 
@@ -114,17 +119,28 @@ function SettingItem({ s, zone }: { s: SettingView; zone: string }) {
         <ActionForm key={`${s.key}:${s.updatedAt?.toISOString() ?? s.source}`} action={saveSettingAction} aria-label={`Set ${s.key}`} className="space-y-2">
           <input type="hidden" name="key" value={s.key} />
           <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-            <Input
-              name="value"
-              label={inPanel ? "New value" : "Value"}
-              type={s.isSecret ? "password" : "text"}
-              autoComplete={s.isSecret ? "new-password" : "off"}
-              spellCheck={false}
-              maxLength={MAX_VALUE_LENGTH}
-              placeholder={s.placeholder ?? undefined}
-              required
-              wrapperClassName="flex-1"
-            />
+            {s.options ? (
+              <Select
+                name="value"
+                label={inPanel ? "New value" : "Value"}
+                options={[...s.options]}
+                defaultValue={s.value?.toLowerCase() ?? s.options[0]?.value}
+                required
+                wrapperClassName="flex-1"
+              />
+            ) : (
+              <Input
+                name="value"
+                label={inPanel ? "New value" : "Value"}
+                type={s.isSecret ? "password" : "text"}
+                autoComplete={s.isSecret ? "new-password" : "off"}
+                spellCheck={false}
+                maxLength={MAX_VALUE_LENGTH}
+                placeholder={s.placeholder ?? undefined}
+                required
+                wrapperClassName="flex-1"
+              />
+            )}
             <SubmitButton pendingLabel="Saving…">{inPanel ? "Replace" : "Set here"}</SubmitButton>
           </div>
         </ActionForm>

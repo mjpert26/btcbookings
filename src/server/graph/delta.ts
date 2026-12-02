@@ -5,6 +5,7 @@ import { decryptSecret, encryptSecret } from "@/server/crypto/aes";
 import { writeBookingAudit } from "@/server/booking/audit";
 import { enqueue } from "@/server/jobs/queue";
 import { cancelPendingReminders } from "@/server/booking/side-effects";
+import { enqueueBookingSlackNotices } from "@/server/slack/booking-notices";
 import { GraphError, graphQuery, type GraphEvent } from "@/server/graph/client";
 import { CalendarConnectionBroken } from "@/server/graph/tokens";
 import {
@@ -318,6 +319,7 @@ export async function applyConflictPolicy(
     await tx`update app.booking_hosts set active = false where booking_id = ${bookingId}`;
     // Like every other cancel path, drop the reminders still queued for the booking.
     if (changed.length) await cancelPendingReminders(tx, bookingId);
+    if (changed.length) await enqueueBookingSlackNotices(tx, { bookingId, event: "cancelled" });
     await enqueue(tx, {
       kind: "email_send",
       payload: { template: "booking_cancelled", bookingId, recipient: "invitee" },

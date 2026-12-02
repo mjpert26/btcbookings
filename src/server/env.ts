@@ -4,6 +4,12 @@ import { z } from "zod";
 /** E.164 phone number, for example +15551234567. */
 export const E164_RE = /^\+[1-9]\d{7,14}$/;
 
+/** A Slack conversation id, for example C0123456789 (public or private channel). */
+export const SLACK_CHANNEL_ID_RE = /^[CG][A-Z0-9]{6,20}$/;
+
+/** An on/off switch value. Case is ignored. */
+export const ON_OFF_RE = /^(on|off)$/i;
+
 export const DEFAULT_EMAIL_FROM = "BTC Scheduling <scheduling@bigthinkcapital.com>";
 
 /**
@@ -18,6 +24,8 @@ export const integrationValueRules = {
   EMAIL_FROM: z.string(),
   SLACK_BOT_TOKEN: z.string(),
   SLACK_ADMIN_NOTIFY_CHANNEL: z.string(),
+  SLACK_BOOKINGS_CHANNEL: z.string().regex(SLACK_CHANNEL_ID_RE),
+  SLACK_HOST_DMS: z.string().regex(ON_OFF_RE),
   SENDBLUE_API_KEY: z.string(),
   SENDBLUE_API_SECRET: z.string(),
   SENDBLUE_FROM_NUMBER: z.string().regex(E164_RE),
@@ -89,6 +97,10 @@ const schema = z.object({
 
   SLACK_BOT_TOKEN: rules.SLACK_BOT_TOKEN.optional(),
   SLACK_ADMIN_NOTIFY_CHANNEL: rules.SLACK_ADMIN_NOTIFY_CHANNEL.optional(),
+  // Booking notifications in Slack (src/server/slack/booking-notices.ts). Both unset by default:
+  // the channel that receives a post per booking change, and "on" to message the assigned host.
+  SLACK_BOOKINGS_CHANNEL: z.preprocess(trimmedOrUndefined, rules.SLACK_BOOKINGS_CHANNEL.optional()),
+  SLACK_HOST_DMS: z.preprocess(trimmedOrUndefined, rules.SLACK_HOST_DMS.optional()),
 
   // SendBlue SMS. Without the key, secret and sending number, text messages are logged and not sent.
   SENDBLUE_API_KEY: rules.SENDBLUE_API_KEY.optional(),

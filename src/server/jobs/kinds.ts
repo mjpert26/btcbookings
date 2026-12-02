@@ -15,6 +15,7 @@
  * | booking_reassign          | booking              | queue sync (removal_policy=reassign)|
  * | sms_send                  | sms                  | booking (reminders, if enabled)     |
  * | slack_dm_send             | slack                | booking (agent reminders, if enabled)|
+ * | slack_channel_post        | slack                | booking (SLACK_BOOKINGS_CHANNEL set)|
  * | webhook_dispatch          | webhooks             | bookings triggers (booking events)  |
  * | webhook_deliver           | webhooks             | webhook_dispatch, admin test        |
  * | slack_admin_alert         | alerts               | alerts cron                         |
@@ -48,8 +49,12 @@ export type JobPayloads = {
   booking_reassign: { bookingId: string; fromUserId: string; reason: string };
   /** Text message through SendBlue. "invitee" texts the merchant; a user id texts that host. */
   sms_send: { template: "booking_reminder"; bookingId: string; recipient: "invitee" | { userId: string }; offsetMin: number };
-  /** Slack direct message to a host. */
-  slack_dm_send: { template: "booking_reminder"; bookingId: string; userId: string; offsetMin: number };
+  /** Slack direct message to a host: a reminder, or a notice that a booking changed. */
+  slack_dm_send:
+    | { template: "booking_reminder"; bookingId: string; userId: string; offsetMin: number }
+    | { template: "booking_notice"; bookingId: string; userId: string; event: BookingNoticeEvent };
+  /** Post to the Slack bookings channel (SLACK_BOOKINGS_CHANNEL) that a booking changed. */
+  slack_channel_post: { template: "booking_notice"; bookingId: string; event: BookingNoticeEvent };
   /** One booking event; inserted by the app.bookings and app.booking_hosts triggers. */
   webhook_dispatch: { bookingId: string; event: string; eventId: string; occurredAt: string };
   /** One delivery to one endpoint (app.webhook_deliveries). bookingId is absent for test deliveries. */
@@ -63,6 +68,9 @@ export type JobPayloads = {
   /** Email asking a host to reconnect Outlook after their connection turned broken. */
   outlook_reconnect_email: { userId: string };
 };
+
+/** Booking changes that Slack booking notices report (slack_dm_send and slack_channel_post). */
+export type BookingNoticeEvent = "created" | "rescheduled" | "cancelled" | "reassigned";
 
 /**
  * Job kinds that carry booking reminders (all channels). email_send also carries the

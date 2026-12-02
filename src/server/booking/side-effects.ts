@@ -7,6 +7,7 @@ import { encryptSecret } from "@/server/crypto/aes";
 import { randomToken, sha256Hex } from "@/server/crypto/random";
 import type { ResolvedEventType } from "@/server/scheduling";
 import { enqueueSfLeadOnReschedule } from "@/server/salesforce/jobs";
+import { enqueueBookingSlackNotices } from "@/server/slack/booking-notices";
 
 /**
  * Outbox writes for booking changes. Every function here must run inside the transaction
@@ -22,6 +23,7 @@ import { enqueueSfLeadOnReschedule } from "@/server/salesforce/jobs";
  *   sms_send            <bookingId>:sms:invitee:<offsetMin> | <bookingId>:sms:<userId>:<offsetMin>[:<suffix>]
  *   slack_dm_send       <bookingId>:slack_dm:<userId>:<offsetMin>[:<suffix>]
  *   sf_lead_create      <bookingId> (a new booking, or the new booking of a reschedule)
+ *   slack_channel_post and Slack booking notices: see src/server/slack/booking-notices.ts
  *
  * A host reassignment (booking/jobs.ts) adds its booking_reassign job id as the suffix to
  * every key it enqueues (and to the host_notice event), so a booking that returns to a
@@ -299,6 +301,7 @@ export async function enqueueBookingCreated(
   });
   await enqueueHostNotices(db, bookingId, input.hostUserIds, "created");
   await enqueueSfLeadIfEnabled(db, bookingId, input.resolved);
+  await enqueueBookingSlackNotices(db, { bookingId, event: "created", startMs: input.startMs, now: input.now });
 }
 
 /**
@@ -337,6 +340,7 @@ export async function enqueueBookingRescheduled(
     now: input.now,
   });
   await enqueueHostNotices(db, input.newBookingId, input.hostUserIds, "rescheduled");
+  await enqueueBookingSlackNotices(db, { bookingId: input.newBookingId, event: "rescheduled", startMs: input.newStartMs, now: input.now });
   await enqueueSfLeadOnReschedule(db, {
     oldBookingId: input.oldBookingId,
     newBookingId: input.newBookingId,
@@ -357,5 +361,6 @@ export async function enqueueBookingCancelled(
     `${input.bookingId}:cancelled`,
   );
   await enqueueHostNotices(db, input.bookingId, input.hosts.map((h) => h.userId), "cancelled");
+  await enqueueBookingSlackNotices(db, { bookingId: input.bookingId, event: "cancelled" });
 }
 

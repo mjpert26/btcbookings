@@ -38,6 +38,8 @@ export type SettingView = {
   label: string;
   hint: string;
   placeholder: string | null;
+  /** Fixed choices for switch-like keys; null for free text. */
+  options: readonly { value: string; label: string }[] | null;
   isSecret: boolean;
   /** Where the value shown comes from: "panel" whenever a value is saved here. */
   source: SettingSource;
@@ -101,7 +103,7 @@ export async function listIntegrationSettings(user: SessionUser): Promise<Settin
     const info = KEY_INFO[key];
     const secret = isSecretKey(key);
     const row = byKey.get(key);
-    const base = { key, label: info.label, hint: info.hint, placeholder: info.placeholder ?? null, isSecret: secret };
+    const base = { key, label: info.label, hint: info.hint, placeholder: info.placeholder ?? null, options: info.options ?? null, isSecret: secret };
     if (row) {
       const problem: SettingProblem | null = !status.known ? "unavailable" : status.unreadable.includes(key) ? "undecryptable" : null;
       return {

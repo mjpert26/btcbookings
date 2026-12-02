@@ -2,7 +2,7 @@ import { OwnerListingPage } from "@/components/public/pages";
 
 export const dynamic = "force-dynamic";
 
-/** A user's listed event types. Unknown or inactive users get the shared 404. */
+/** A user's listed event types. Unknown or inactive users, and users who list nothing, get the shared 404. */
 export default async function UserPage(props: PageProps<"/[userSlug]">) {
   const { userSlug } = await props.params;
   const { lang } = await props.searchParams;

@@ -16,7 +16,6 @@
     "notFoundAltTitle": "Página no encontrada",
     "notFoundAltBody": "Es posible que este enlace sea incorrecto o ya no esté activo.",
     "eventsHeading": "Choose a meeting",
-    "noEvents": "There are no meetings available to book right now.",
     "minutes": "{count} min",
     "location": {
       "teams": "Microsoft Teams meeting",

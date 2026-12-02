@@ -128,5 +128,9 @@ test.describe("not found", () => {
     await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
     const res2 = await page.goto("/b/" + "x".repeat(43));
     expect(res2?.status()).toBe(404);
+    // An active user with nothing listed has no listing page.
+    const res3 = await page.goto("/alex-morgan");
+    expect(res3?.status()).toBe(404);
+    await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
   });
 });

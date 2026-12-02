@@ -282,7 +282,8 @@ export async function toPublicEventType(db: Db, loaded: LoadedEventType): Promis
 
 /**
  * Listed, active event types for a user or team page. Each family (parent and variants)
- * appears once, in the requested language when that variant exists and is active.
+ * appears once, in the requested language when that variant exists and is active. Null when
+ * the owner is unknown or inactive or lists nothing, so an empty page gets the shared 404.
  */
 export async function listPublicEventTypes(
   db: Db,
@@ -335,6 +336,7 @@ export async function listPublicEventTypes(
       path: eventPath(owner.kind, owner.slug, pick.slug, pick.language),
     });
   }
+  if (!events.length) return null;
   const languages = [...new Set(rows.map((r) => r.language).filter(isLocale))] as Locale[];
   return { owner, events, languages };
 }

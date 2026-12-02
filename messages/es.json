@@ -16,7 +16,6 @@
     "notFoundAltTitle": "Page not found",
     "notFoundAltBody": "This link may be incorrect or no longer active.",
     "eventsHeading": "Elija una reunión",
-    "noEvents": "En este momento no hay reuniones disponibles para agendar.",
     "minutes": "{count} min",
     "location": {
       "teams": "Reunión de Microsoft Teams",

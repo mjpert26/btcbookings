@@ -8,8 +8,29 @@ import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/Table";
 import StatCard from "@/components/reactbits/StatCard";
 import { ButtonLink } from "@/components/ui/Button";
-import { loadAdminCounts } from "@/server/ui/overview";
+import { ActionButton } from "@/components/app/ActionButton";
+import { DEAD_JOB_DAYS, listRetryableDeadJobs, loadAdminCounts, loadDeadJobCounts, type RetryableDeadJob } from "@/server/ui/overview";
 import { formatRelative } from "@/lib/format";
+import { retryDeadJobAction } from "../_actions/jobs";
+
+/** Readable names for the job kinds an admin is most likely to see dead. */
+const KIND_LABELS: Record<string, string> = {
+  graph_event_upsert: "Outlook event write",
+  graph_event_delete: "Outlook event delete",
+  graph_delta_sync: "Outlook calendar sync",
+  graph_subscription_ensure: "Outlook subscription",
+  email_send: "Email",
+  sms_send: "Text message",
+  slack_dm_send: "Slack direct message",
+  slack_admin_alert: "Slack admin alert",
+  outlook_reconnect_email: "Reconnect email",
+  sf_lead_create: "Salesforce lead",
+};
+
+function jobLabel(j: Pick<RetryableDeadJob, "kind" | "template">): string {
+  const base = KIND_LABELS[j.kind] ?? j.kind;
+  return j.kind === "email_send" && j.template ? `${base} (${j.template.replace(/_/g, " ")})` : base;
+}
 
 export const metadata: Metadata = { title: "Admin" };
 
@@ -32,9 +53,12 @@ export default async function AdminPage() {
       order by (cc.status = 'broken') desc, since desc nulls last
       limit 20
     `;
-    return { c, teams, broken };
+    const deadCounts = await loadDeadJobCounts(tx);
+    const deadJobs = await listRetryableDeadJobs(tx);
+    return { c, teams, broken, deadCounts, deadJobs };
   });
   const { c } = data;
+  const deadTotal = data.deadCounts.reduce((n, k) => n + k.dead, 0);
 
   return (
     <>
@@ -52,6 +76,72 @@ export default async function AdminPage() {
         <StatCard index={2} label="Slack channel issues" value={c.slackChannelIssues} tone={c.slackChannelIssues ? "warning" : "default"} hint="Health not ok: unchecked, bot missing or errors" />
         <StatCard index={3} label="Broken Outlook connections" value={c.brokenOutlookConnections} tone={c.brokenOutlookConnections ? "warning" : "default"} hint="Revoked or expired; users must reconnect" />
       </div>
+
+      <Card className="mt-6" aria-labelledby="dead-h">
+        <CardHeader
+          id="dead-h"
+          title={`Dead jobs, last ${DEAD_JOB_DAYS} days`}
+          description="Background work that ran out of retries. Reminders cancelled with their booking are not counted. Outlook event and email jobs can be retried here; Salesforce lead jobs have their own page."
+        />
+        {deadTotal === 0 ? (
+          <p className="px-5 py-4 text-sm text-muted">No jobs went dead in the last {DEAD_JOB_DAYS} days.</p>
+        ) : (
+          <>
+            <ul className="flex flex-wrap gap-2 px-5 py-4" aria-label="Dead jobs by kind">
+              {data.deadCounts.map((k) => (
+                <li key={k.kind}>
+                  <Badge tone="danger" title={k.kind}>
+                    {KIND_LABELS[k.kind] ?? k.kind}: {k.dead}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+            {data.deadJobs.length ? (
+              <Table caption="Dead Outlook event and email jobs">
+                <THead>
+                  <TR>
+                    <TH>Job</TH>
+                    <TH>Booking</TH>
+                    <TH>Died</TH>
+                    <TH>Last error</TH>
+                    <TH>
+                      <span className="sr-only">Actions</span>
+                    </TH>
+                  </TR>
+                </THead>
+                <TBody>
+                  {data.deadJobs.map((j) => (
+                    <TR key={j.id}>
+                      <TD>
+                        <div className="font-medium text-navy">{jobLabel(j)}</div>
+                        <div className="text-xs text-muted">{j.attempts} attempts</div>
+                      </TD>
+                      <TD>
+                        {j.bookingId ? (
+                          <Link href={`/bookings/${j.bookingId}`} className="font-medium text-primary hover:underline">
+                            {j.inviteeName ?? "Booking"}
+                          </Link>
+                        ) : (
+                          <span className="text-muted">None</span>
+                        )}
+                      </TD>
+                      <TD className="whitespace-nowrap">{formatRelative(j.deadAt)}</TD>
+                      <TD className="max-w-sm">
+                        {j.lastError ? <p className="break-words text-xs text-danger">{j.lastError}</p> : <span className="text-muted">None</span>}
+                      </TD>
+                      <TD>
+                        <ActionButton action={retryDeadJobAction} hidden={{ jobId: j.id }} size="sm" pendingLabel="Retrying…">
+                          Retry
+                        </ActionButton>
+                      </TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+            ) : null}
+          </>
+        )}
+      </Card>
 
       <Card className="mt-6" aria-labelledby="teams-h">
         <CardHeader id="teams-h" title="Teams" description="Queue sync and Slack configuration per team." actions={<ButtonLink href="/admin/teams/new" variant="secondary" size="sm">New team</ButtonLink>} />

@@ -13,9 +13,13 @@ import { pickLocalized } from "@/i18n/locales";
 import { loadBookingHistory } from "@/server/audit-log";
 import { AuditChanges } from "@/components/app/AuditChanges";
 import { actionLabel, viaLabel } from "@/lib/audit-diff";
+import { ActionButton } from "@/components/app/ActionButton";
+import { retryDeadJobAction } from "../../admin/_actions/jobs";
 import { CancelBooking } from "./CancelBooking";
 
 export const metadata: Metadata = { title: "Booking" };
+
+type OutlookUpsertJob = { id: string; status: string; last_error: string | null };
 
 type Booking = {
   id: string;
@@ -83,10 +87,15 @@ export default async function BookingDetailPage({ params }: { params: Promise<{ 
     `;
     // Read under RLS: the same people who can read the booking can read its history.
     const history = await loadBookingHistory(tx, id);
-    return { b, hosts, answers, history };
+    // Latest Outlook event write for the primary host. app.jobs is admin-only, so this goes
+    // through a function that returns it to anyone who can read the booking.
+    const [upsert] = await tx<OutlookUpsertJob[]>`select id, status, last_error from app.booking_outlook_upsert_job(${id})`;
+    return { b, hosts, answers, history, upsert: upsert ?? null };
   });
   if (!data) notFound();
-  const { b, hosts, answers, history } = data;
+  const { b, hosts, answers, history, upsert } = data;
+  // A dead upsert means the event is missing from the primary host's calendar.
+  const failedUpsert = upsert?.status === "dead" ? upsert : null;
   const zone = user.timezone;
   const imported = b.import_source === "calendly";
   const cancellable = !imported && (b.status === "confirmed" || b.status === "flagged") && new Date(b.end_at) > new Date();
@@ -166,9 +175,23 @@ export default async function BookingDetailPage({ params }: { params: Promise<{ 
                       <span className="font-medium text-navy">{h.name}</span>
                       {h.role === "collective" ? <Badge>Collective</Badge> : <Badge tone="primary">Primary</Badge>}
                     </div>
-                    <p className="mt-1 text-muted">
-                      {!h.active ? "Removed from this booking" : h.has_event ? "Outlook event created" : "Outlook event pending"}
-                    </p>
+                    {h.active && !h.has_event && h.role === "primary" && failedUpsert ? (
+                      <div className="mt-1 space-y-2">
+                        <p className="font-medium text-danger">Outlook event failed</p>
+                        {failedUpsert.last_error ? <p className="break-words text-xs text-muted">{failedUpsert.last_error}</p> : null}
+                        {isAdmin ? (
+                          <ActionButton action={retryDeadJobAction} hidden={{ jobId: failedUpsert.id }} size="sm" pendingLabel="Retrying…">
+                            Retry Outlook event
+                          </ActionButton>
+                        ) : (
+                          <p className="text-xs text-muted">The meeting is not on this calendar. An admin can retry it from the Admin overview.</p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="mt-1 text-muted">
+                        {!h.active ? "Removed from this booking" : h.has_event ? "Outlook event created" : "Outlook event pending"}
+                      </p>
+                    )}
                   </li>
                 ))}
               </ul>

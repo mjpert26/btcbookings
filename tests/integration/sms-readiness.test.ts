@@ -3,6 +3,8 @@ import { connectTestDb, makeUser, truncateAll } from "../helpers/db";
 import { futureSlot, invitee, makeEvent, makeHost } from "../helpers/booking-flow-fixtures";
 import type { Sql } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
+import { encryptWith, parseKeyRing } from "@/server/crypto/aes";
+import { settingAad } from "@/server/settings/keys";
 
 // Server actions read the signed-in user, request headers and the cache; stand those in.
 const current = vi.hoisted(() => ({ user: null as SessionUser | null }));
@@ -80,6 +82,22 @@ function sendblueEnvReady() {
   vi.stubEnv("SENDBLUE_WEBHOOK_SECRET", WEBHOOK_SECRET);
   resetEnvCache();
   resetIntegrationSettingsCache();
+}
+
+/**
+ * SendBlue credentials and sending number in the environment, and a reply webhook secret
+ * saved in Admin > Settings that no longer decrypts, so readiness cannot be determined.
+ */
+async function sendblueWebhookSecretUnreadable() {
+  sendblueEnvWithoutWebhookSecret();
+  const admin = await makeUser(sql, { role: "admin" });
+  const removedRing = parseKeyRing(`k9:${Buffer.alloc(32, 9).toString("base64")}`, "k9");
+  await sql`
+    insert into app.integration_settings (key, is_secret, value_enc, last4, updated_by)
+    values ('SENDBLUE_WEBHOOK_SECRET', true, ${encryptWith(removedRing, WEBHOOK_SECRET, settingAad("SENDBLUE_WEBHOOK_SECRET"))}, '0000', ${admin.id})
+  `;
+  resetIntegrationSettingsCache();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
 }
 
 async function adminSession(): Promise<SessionUser> {
@@ -213,6 +231,18 @@ describe("event type editor while the SMS provider is not ready", () => {
     expect(res).toMatchObject({ status: "success" });
     expect(await channels(ev.id)).toEqual({ merchant_reminder_channels: ["email", "sms"], agent_reminder_channels: ["sms"] });
   });
+
+  it("treats settings that cannot be read as not ready", async () => {
+    await sendblueWebhookSecretUnreadable();
+    expect(await smsChannelsAvailable()).toBe(false);
+    const host = await makeHost(sql);
+    const ev = await makeEvent(sql, { userId: host.id }, { slug: "intro", name: "Intro call" });
+    signIn(host);
+
+    const res = await updateEventTypeAction(ev.id, IDLE, eventForm({ merchantReminderChannels: ["email", "sms"] }));
+    expect(res).toMatchObject({ status: "error", fieldErrors: { merchantReminderChannels: SMS_UNAVAILABLE_MESSAGE } });
+    expect(await channels(ev.id)).toEqual({ merchant_reminder_channels: ["email"], agent_reminder_channels: [] });
+  });
 });
 
 describe("sms_send while the SMS provider is not ready", () => {
@@ -285,5 +315,47 @@ describe("sms_send while the SMS provider is not ready", () => {
     expect(await handleSmsSend(job, ctx, { sql, now })).toEqual({ result: { sent: true, providerId: "mh_1", status: "QUEUED" } });
     expect(http).toHaveLength(1);
     expect(JSON.parse(String(http[0].init.body))).toMatchObject({ number: "+12125550142", from_number: "+12125550100" });
+  });
+
+  it("holds back host texts as well", async () => {
+    sendblueEnvWithoutWebhookSecret();
+    const http = fakeSendblue();
+    const host = await makeHost(sql);
+    const ev = await makeEvent(sql, { userId: host.id }, { name: "Funding consultation" });
+    await sql`update app.event_types set agent_reminder_channels = '{sms}', agent_reminder_offsets_min = '{15}' where id = ${ev.id}`;
+    await sql`update app.user_settings set sms_phone = '+13105550199' where user_id = ${host.id}`;
+    const start = futureSlot(3);
+    const res = await createBooking({
+      owner: { kind: "user", slug: host.slug },
+      eventSlug: ev.slug,
+      language: "en",
+      start,
+      durationMin: 30,
+      ...invitee({ name: "Pat Smith" }),
+    });
+    const [job] = await sql<{ id: string; payload: Record<string, unknown> }[]>`
+      select id, payload from app.jobs where kind = 'sms_send' and idempotency_key = ${`${res.bookingId}:sms:${host.id}:15`}
+    `;
+    expect(job).toBeDefined();
+
+    expect(await handleSmsSend(job, ctx, { sql, now: Date.parse(start) - 15 * 60_000 })).toEqual({
+      result: { skipped: "sms_not_configured", provider: "sendblue", missing: ["SENDBLUE_WEBHOOK_SECRET"] },
+    });
+    expect(http).toHaveLength(0);
+    expect(await errorLog()).toHaveLength(1);
+  });
+
+  it("fails the job so it is retried while a setting cannot be read", async () => {
+    const { job, now } = await merchantTextJob();
+    await sendblueWebhookSecretUnreadable();
+    const http = fakeSendblue();
+
+    await expect(handleSmsSend(job, ctx, { sql, now })).rejects.toMatchObject({
+      name: "IntegrationSettingUnavailableError",
+      key: "SENDBLUE_WEBHOOK_SECRET",
+    });
+    expect(http).toHaveLength(0);
+    // Not reported as missing configuration: the secret may be set and only unreadable here.
+    expect(await errorLog()).toHaveLength(0);
   });
 });

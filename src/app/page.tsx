@@ -14,6 +14,7 @@ import AuroraBackground from "@/components/reactbits/AuroraBackground";
 import StaggeredText from "@/components/reactbits/StaggeredText";
 import { clientMessages } from "@/components/public/PublicShell";
 import { HomeLanguageSwitch, HomeLookup } from "@/components/public/HomeLookup";
+import { DocumentLang } from "@/components/public/DocumentLang";
 
 export const metadata: Metadata = { title: brand.name };
 export const dynamic = "force-dynamic";
@@ -46,6 +47,7 @@ export default async function Home() {
 
   return (
     <NextIntlClientProvider locale={locale} messages={clientMessages(locale)}>
+      <DocumentLang locale={locale} />
       <main
         id="main"
         lang={locale}

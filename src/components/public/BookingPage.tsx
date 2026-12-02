@@ -1,9 +1,9 @@
 import { notFound } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 import { turnstileSiteKey } from "@/server/settings/integrations";
-import { getBookingByToken } from "@/server/booking/manage";
 import { googleCalendarUrl, outlookCalendarUrl } from "@/server/booking/ics";
 import { formatWhen } from "@/server/email/format";
+import { loadBookingView } from "./booking-view";
 import { PublicShell } from "./PublicShell";
 import { ManageBooking } from "./ManageBooking";
 import { Avatar, Card, IconClock, IconLocation } from "./bits";
@@ -15,7 +15,7 @@ const STATUS_HEADING_ID = "booking-status";
 /** /b/[token]: confirmation, status and self-service for one booking. */
 export async function BookingPage(props: { token: string; isNew: boolean; updated: boolean }) {
   const [view, partner, siteKey] = await Promise.all([
-    getBookingByToken(props.token),
+    loadBookingView(props.token),
     getPartnerBrandingForManageToken(props.token),
     turnstileSiteKey(),
   ]);

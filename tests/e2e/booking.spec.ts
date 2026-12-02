@@ -105,17 +105,35 @@ test("books a round-robin team event with one assigned host", async ({ page }) =
 });
 
 test("the Spanish variant renders in Spanish and routes to its own pool", async ({ page }) => {
+  const html = page.locator("html");
+  const skipLink = page.locator('a[href="#main"]');
   await page.goto("/t/sales/consultation");
+  await expect(html).toHaveAttribute("lang", "en");
+  await expect(skipLink).toHaveText("Skip to content");
+  // The language switcher is a client navigation; the document language follows it.
   await page.getByRole("link", { name: "Español" }).click();
   await expect(page).toHaveURL(/\/t\/sales\/consultation\/es$/);
   await expect(page.getByRole("heading", { level: 1, name: "Consulta de financiamiento" })).toBeVisible();
-  await expect(page.locator('div[lang="es"]').first()).toBeVisible();
+  await expect(html).toHaveAttribute("lang", "es");
+  await expect(skipLink).toHaveText("Saltar al contenido");
   await pickFirstSlot(page, /^Horarios para el /);
   await page.getByLabel("Nombre completo").fill("Ana Ejemplo");
   await page.getByLabel("Correo electrónico").fill("ana.ejemplo@example.com");
   await page.getByRole("button", { name: "Agendar reunión" }).click();
   await expect(page.getByRole("heading", { name: "Su reunión está agendada" })).toBeVisible();
   await expect(page.getByText("Carlos Mendez")).toBeVisible();
+  await expect(html).toHaveAttribute("lang", "es");
+  await expect(page).toHaveTitle(/^Cita · /);
+
+  // Server-rendered pages already carry the language before any script runs.
+  const manage = await page.request.get(page.url());
+  expect(await manage.text()).toMatch(/<html[^>]* lang="es"/);
+  const event = await page.request.get("/dana-rivera/intro-call/es");
+  expect(await event.text()).toMatch(/<html[^>]* lang="es"/);
+  const listing = await page.request.get("/dana-rivera?lang=es");
+  expect(await listing.text()).toMatch(/<html[^>]* lang="es"/);
+  const home = await page.request.get("/", { headers: { cookie: "btc_locale=es" } });
+  expect(await home.text()).toMatch(/<html[^>]* lang="es"/);
 });
 
 test("mixed-case and Calendly-style addresses move to the booking page", async ({ page }) => {

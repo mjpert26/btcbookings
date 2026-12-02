@@ -8,7 +8,9 @@
     "continue": "Continuar",
     "required": "Obligatorio",
     "optional": "Opcional",
-    "errorGeneric": "Algo salió mal. Por favor, inténtelo de nuevo."
+    "errorGeneric": "Algo salió mal. Por favor, inténtelo de nuevo.",
+    "skipToContent": "Saltar al contenido",
+    "metaDescription": "Agende una reunión con {name}."
   },
   "public": {
     "notFoundTitle": "Página no encontrada",
@@ -26,7 +28,8 @@
     "languageSwitcher": "Idioma",
     "bookWith": "Agende una reunión con {name}",
     "teamMeeting": "{team}",
-    "hostPhotoAlt": "Foto de {name}"
+    "hostPhotoAlt": "Foto de {name}",
+    "bookingTitle": "Cita"
   },
   "booking": {
     "durationLabel": "Duración",

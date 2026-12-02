@@ -8,7 +8,9 @@
     "continue": "Continue",
     "required": "Required",
     "optional": "Optional",
-    "errorGeneric": "Something went wrong. Please try again."
+    "errorGeneric": "Something went wrong. Please try again.",
+    "skipToContent": "Skip to content",
+    "metaDescription": "Book time with {name}."
   },
   "public": {
     "notFoundTitle": "Page not found",
@@ -26,7 +28,8 @@
     "languageSwitcher": "Language",
     "bookWith": "Book a meeting with {name}",
     "teamMeeting": "{team}",
-    "hostPhotoAlt": "Photo of {name}"
+    "hostPhotoAlt": "Photo of {name}",
+    "bookingTitle": "Booking"
   },
   "booking": {
     "durationLabel": "Duration",

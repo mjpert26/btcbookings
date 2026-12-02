@@ -26,8 +26,11 @@ const KINDS = {
   booking_reassign: true,
   sms_send: true,
   slack_dm_send: true,
+  slack_channel_post: true,
   webhook_dispatch: true,
   webhook_deliver: true,
+  slack_admin_alert: true,
+  outlook_reconnect_email: true,
 } as const satisfies Record<JobKind, true>;
 
 const ALL_KINDS = Object.keys(KINDS).sort();

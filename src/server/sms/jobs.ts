@@ -60,10 +60,8 @@ export async function handleSmsSend(
     body = merchantReminderSms({
       locale: (isLocale(booking.language) ? booking.language : "en") as Locale,
       eventName: data.eventName,
-      partnerName: data.partnerName ?? null,
       start: booking.start_at,
       timezone: booking.invitee_timezone,
-      joinUrl: booking.location_type === "teams" ? booking.online_meeting_url : null,
       manageUrl: data.manageUrl,
     });
     return send(ctx, phone, body, booking.language);

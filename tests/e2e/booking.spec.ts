@@ -46,7 +46,7 @@ test("books an individual event and shows the confirmation", async ({ page }) =>
   await expect(page.getByText("Dana Rivera")).toBeVisible();
   await expect(page.getByText("Intro call")).toBeVisible();
   await expect(page.getByText(/America\/Chicago|Central/).first()).toBeVisible();
-  await expect(page.getByText(/Microsoft Teams link will be in your confirmation email|Preparing your Microsoft Teams link/)).toBeVisible();
+  await expect(page.getByText(/calendar invitation from your host will include the Microsoft Teams link|Preparing your Microsoft Teams link/)).toBeVisible();
   await expect(page.getByRole("link", { name: "Download calendar file (.ics)" })).toHaveAttribute("href", /\/b\/.+\/ics$/);
   const meta = await page.locator('meta[name="robots"]').getAttribute("content");
   expect(meta).toContain("noindex");

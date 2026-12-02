@@ -265,25 +265,22 @@ describe("reminderDisabledReason", () => {
 describe("SMS bodies", () => {
   const base = {
     eventName: "Funding consultation",
-    partnerName: "Acme ISO",
     start: START,
     timezone: "America/New_York",
-    joinUrl: "https://teams.example/join",
     manageUrl: "http://localhost:3000/b/tok",
   };
-  it("renders the English merchant reminder with the partner and opt-out line", () => {
+  it("renders the English merchant reminder with the manage link and opt-out line", () => {
     const text = merchantReminderSms({ ...base, locale: "en" });
-    expect(text).toContain("Reminder from Big Think Capital: Funding consultation on Tue, Nov 3 at 10:00 AM EST.");
-    expect(text).toContain("Partner: Acme ISO.");
-    expect(text).toContain("Join: https://teams.example/join");
-    expect(text).toContain("Reschedule or cancel: http://localhost:3000/b/tok");
-    expect(text.endsWith("Reply STOP to opt out.")).toBe(true);
+    expect(text).toBe(
+      "Reminder from Big Think Capital: Funding consultation on Tue, Nov 3 at 10:00 AM EST. " +
+        "Reschedule or cancel: http://localhost:3000/b/tok Reply STOP to opt out.",
+    );
   });
   it("renders the Spanish merchant reminder", () => {
-    const text = merchantReminderSms({ ...base, locale: "es", partnerName: null });
-    expect(text).toMatch(/^Recordatorio de Big Think Capital: Funding consultation el /);
-    expect(text).not.toContain("Socio comercial");
-    expect(text).toContain("Responda STOP");
+    const text = merchantReminderSms({ ...base, locale: "es" });
+    expect(text).toMatch(/^Recordatorio de Big Think Capital: Funding consultation el mar, 3 de nov a las 10:00 a\.m\. EST\. /);
+    expect(text).toContain("Reprogramar o cancelar: http://localhost:3000/b/tok");
+    expect(text.endsWith("Responda STOP para darse de baja.")).toBe(true);
   });
 });
 
@@ -336,7 +333,7 @@ describe("agent reminder messages", () => {
 
   it("renders the agent reminder email", async () => {
     const r = await renderHostReminder({ ...agent, logoUrl: "http://localhost:3000/brand/btc-logo.png" });
-    expect(r.subject).toBe("Reminder: Funding consultation with Pat Smith (Acme <ISO>) at 7:00 AM");
+    expect(r.subject).toBe("Reminder: Funding consultation with Pat Smith (Acme <ISO>) at 7:00 AM PST");
     expect(r.html).toContain("Your meeting starts in 15 minutes");
     expect(r.text).toContain("Acme <ISO>");
     expect(r.text).toContain("Pat's Pizza & Co");

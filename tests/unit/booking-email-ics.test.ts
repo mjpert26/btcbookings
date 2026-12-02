@@ -87,7 +87,7 @@ describe("email rendering", () => {
 
   it("renders Spanish with formal copy", async () => {
     const r = await renderInviteeEmail("reminder", data({ locale: "es" }));
-    expect(r.subject).toBe("Recordatorio: Funding consultation el martes, 6 de octubre de 2026 a las 10:00 a.m.");
+    expect(r.subject).toBe("Recordatorio: Funding consultation el martes, 6 de octubre de 2026 a las 10:00 a.m. EDT");
     expect(r.html).toContain("Su reunión se acerca");
     expect(r.html).toContain("Reprogramar o cancelar");
     expect(r.html).toContain('lang="es"');

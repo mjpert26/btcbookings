@@ -1,4 +1,6 @@
 import { DateTime } from "luxon";
+import { brand } from "@/theme/brand";
+import { translator } from "@/server/email/i18n";
 
 /**
  * Builds the Outlook event body for a booking. Pure: no I/O, so it is unit-tested directly.
@@ -20,6 +22,11 @@ export type EventPayloadInput = {
   answers: { label: string; value: string }[];
   /** Partner (ISO) name for team booking pages. */
   partnerName?: string | null;
+  /**
+   * Booking language (bookings.language). The invitation Outlook sends the invitee carries
+   * this body, so its text follows the booking's language. Unknown values fall back to English.
+   */
+  locale?: string;
 };
 
 export function escapeHtml(s: string): string {
@@ -44,23 +51,24 @@ function locationDisplay(i: EventPayloadInput): string {
 
 
 export function buildEventBody(i: EventPayloadInput): string {
+  const t = translator(i.locale ?? "en", "calendarEvent");
   const rows = [
-    ...(i.partnerName ? [["Partner", i.partnerName]] : []),
-    ["Invitee", i.invitee.name],
-    ["Email", i.invitee.email],
-    ...(i.invitee.phone ? [["Phone", i.invitee.phone]] : []),
-    ["Invitee time zone", i.invitee.timezone],
+    ...(i.partnerName ? [[t("partner"), i.partnerName]] : []),
+    [t("invitee"), i.invitee.name],
+    [t("email"), i.invitee.email],
+    ...(i.invitee.phone ? [[t("phone"), i.invitee.phone]] : []),
+    [t("inviteeTimezone"), i.invitee.timezone],
     ...i.answers.map((a) => [a.label, a.value]),
   ];
   const table = rows
     .map(([k, v]) => `<tr><td style="padding:2px 12px 2px 0"><strong>${escapeHtml(k)}</strong></td><td>${escapeHtml(v)}</td></tr>`)
     .join("");
   return [
-    `<p>${escapeHtml(i.eventTypeName)} booked through BTC Scheduler.</p>`,
+    `<p>${escapeHtml(t("intro", { event: i.eventTypeName, brand: brand.name }))}</p>`,
     `<table>${table}</table>`,
     // The invitee's manage link is deliberately not included: this event lives in the host's
     // mailbox, where delegates, shared calendars and retention could expose it.
-    `<p>Need to make a change? Use the reschedule or cancel link in the confirmation email.</p>`,
+    `<p>${escapeHtml(t("manage"))}</p>`,
   ].join("\n");
 }
 

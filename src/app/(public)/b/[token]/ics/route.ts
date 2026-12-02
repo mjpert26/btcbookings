@@ -6,6 +6,7 @@ import { locationText } from "@/server/email/templates/invitee";
 import { service } from "@/server/db/client";
 import { NO_STORE } from "@/server/booking/http";
 import { chainRoot } from "@/server/booking/view";
+import { integrationSettings } from "@/server/settings/integrations";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +17,12 @@ export async function GET(_req: Request, ctx: RouteContext<"/b/[token]/ics">) {
   if (!booking || (booking.status !== "confirmed" && booking.status !== "flagged")) {
     return new NextResponse("Not found", { status: 404, headers: NO_STORE });
   }
-  const [data, chain] = await Promise.all([buildInviteeData(service(), booking), chainRoot(service(), booking.id)]);
+  const [data, chain, emailFrom] = await Promise.all([
+    buildInviteeData(service(), booking),
+    chainRoot(service(), booking.id),
+    // Only the sender address is kept; it is public (the From line of every invitee email).
+    integrationSettings().then((s) => s.EMAIL_FROM),
+  ]);
   const loc = locationText(data);
   const ics = buildIcs({
     uid: `${chain.rootId}@btc-scheduler`,
@@ -27,6 +33,7 @@ export async function GET(_req: Request, ctx: RouteContext<"/b/[token]/ics">) {
     description: data.hostNames.join(", "),
     location: loc.url ?? loc.text,
     organizerName: data.hostNames[0],
+    organizerEmail: emailFrom,
   });
   return new NextResponse(ics, {
     headers: {

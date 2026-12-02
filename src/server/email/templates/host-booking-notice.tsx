@@ -31,7 +31,7 @@ export function hostNoticeSubject(d: HostNoticeData): { subject: string; preview
   const verb = d.kind === "created" ? "New booking" : d.kind === "rescheduled" ? "Updated" : "Cancelled";
   return {
     subject: `${verb}: ${d.eventName} with ${d.inviteeName} on ${when.date}`,
-    preview: `${d.inviteeName}, ${when.date} at ${when.time}`,
+    preview: `${d.inviteeName}, ${when.date} at ${when.time} ${when.zoneShort}`,
   };
 }
 

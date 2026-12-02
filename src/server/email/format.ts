@@ -10,6 +10,8 @@ export type FormattedWhen = {
   range: string;
   /** "Eastern Daylight Time" style label for the zone at that instant. */
   zoneName: string;
+  /** "EDT" style label for the zone at that instant ("GMT-5" where no abbreviation exists). */
+  zoneShort: string;
 };
 
 /** Formats a meeting time in the reader's zone and locale. */
@@ -23,5 +25,6 @@ export function formatWhen(start: Date, end: Date, zone: string, locale: string)
     time: time(s),
     range: `${time(s)} – ${time(e)}`,
     zoneName: s.offsetNameLong ?? zone,
+    zoneShort: s.offsetNameShort ?? zone,
   };
 }

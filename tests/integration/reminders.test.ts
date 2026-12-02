@@ -257,16 +257,19 @@ async function job(bookingId: string, kind: string, key: string) {
 }
 
 describe("sms_send", () => {
-  it("texts the merchant in their language with the partner name and opt-out line", async () => {
+  it("texts the merchant in their language with the manage link and opt-out line only", async () => {
     const { team, ev } = await teamSetup();
     const start = futureSlot(3);
     const res = await book(team, ev, { start });
+    await sql`update app.bookings set online_meeting_url = 'https://teams.example/join' where id = ${res.bookingId}`;
     const now = Date.parse(start) - 60 * 60_000;
     const out = await handleSmsSend(await job(res.bookingId, "sms_send", `${res.bookingId}:sms:invitee:60`), ctx, { now });
     expect(out).toEqual({ result: { sent: true, providerId: "mh_test", status: "QUEUED" } });
     expect(texts[0].to).toBe("+12125550142");
     expect(texts[0].content).toContain("Funding consultation");
-    expect(texts[0].content).toContain("Partner: Acme ISO.");
+    // The partner name and the Teams join link are left out to keep the text within two segments.
+    expect(texts[0].content).not.toContain("Acme ISO");
+    expect(texts[0].content).not.toContain("teams.example/join");
     expect(texts[0].content).toContain(`http://localhost:3000/b/${res.token}`);
     expect(texts[0].content).toMatch(/Reply STOP to opt out\.$/);
   });

@@ -10,6 +10,7 @@ import { syncHandlers } from "@/server/sync/jobs";
 import { smsHandlers } from "@/server/sms/jobs";
 import { slackDmHandlers } from "@/server/slack/dm-jobs";
 import { webhookHandlers } from "@/server/webhooks/jobs";
+import { alertHandlers } from "@/server/alerts/jobs";
 
 export const jobHandlers: Record<string, JobHandler> = {
   ...graphHandlers,
@@ -21,6 +22,7 @@ export const jobHandlers: Record<string, JobHandler> = {
   ...smsHandlers,
   ...slackDmHandlers,
   ...webhookHandlers,
+  ...alertHandlers,
 };
 
 /** Kinds run by the main /api/cron/jobs worker: every registered kind except DELTA_JOB_KINDS. */

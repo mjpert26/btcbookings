@@ -307,6 +307,26 @@ export async function reconcileMissingEvents(db: Db = service(), now = Date.now(
   return n;
 }
 
+/**
+ * The host whose Outlook calendar a graph_event_upsert or graph_event_delete job writes:
+ * the booking's active primary host for an upsert (the event is created on that calendar),
+ * the payload's user for a delete. Null for other kinds or when there is no such host.
+ */
+export async function outlookJobHostId(
+  db: Db,
+  job: { kind: string; booking_id: string | null; payload: Record<string, unknown> },
+): Promise<string | null> {
+  if (job.kind === "graph_event_delete") {
+    const parsed = deletePayload.safeParse(job.payload);
+    return parsed.success ? parsed.data.userId : null;
+  }
+  if (job.kind !== "graph_event_upsert" || !job.booking_id) return null;
+  const [host] = await db<{ user_id: string }[]>`
+    select user_id from app.booking_hosts where booking_id = ${job.booking_id} and role = 'primary' and active limit 1
+  `;
+  return host?.user_id ?? null;
+}
+
 /** Job handlers owned by the graph module. Keys are job kinds. */
 export const graphHandlers: Record<string, JobHandler> = {
   graph_event_upsert: wrap(upsertEvent),

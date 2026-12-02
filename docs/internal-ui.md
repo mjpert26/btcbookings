@@ -6,16 +6,16 @@ English-only pages under `src/app/(app)` plus the sign-in page. Server component
 
 | Route | Access | Purpose |
 |---|---|---|
-| `/login` | public | Microsoft sign-in, `?error=` codes, `?signedOut=1` notice |
+| `/login` | public | Microsoft sign-in, `?error=` codes, `?signedOut=1` notice, `?returnTo=<path>` (set when a signed-out visitor opens an internal page; see [Sign-in return path](#sign-in-return-path)) |
 | `/` | public | Signed-in users are redirected to `/dashboard`; everyone else sees the public home page (email lookup and "New here?", see `docs/home-page.md`). Staff sign in at `/login`. |
 | `/dashboard` | user | Next 7 days, calendar status (reconnect or disconnect Outlook), booking link, teams |
-| `/bookings`, `/bookings/[id]` | user (RLS) | Upcoming/past, filters, detail, history timeline, host cancel |
+| `/bookings`, `/bookings/[id]` | user (RLS) | Upcoming/past, filters, detail, history timeline, host cancel, Outlook failures per host with **Retry Outlook change** for admins |
 | `/event-types`, `/new`, `/[id]`, `/[id]/variants` | owner or team admin | Editor, questions, host pool, public links (English and `/es`), Spanish variants and inheritance |
 | `/availability` | user | Weekly hours, time off (add, list current and upcoming blocks with the bookings inside them, delete), date overrides, booking preferences |
 | `/teams`, `/teams/[id]` | user; roster for team admins | Members (add, pause, unpause, remove manual members), settings, team admins (admins), distribution, membership log |
 | `/admin/audit` | admin, manager (read-only) | Audit log with filters, keyset pagination and field-level diffs (see `docs/audit-log.md`) |
 | `/admin/time-off` | admin; manager (read-only, notes hidden) | Everyone's current and upcoming time off, filterable by person (`?user=<id>`, linked from Admin > Users). Admins add time off for the chosen person, in that person's time zone, and delete any block |
-| `/admin/**` (other pages) | admin | Overview, sync status (`/admin/sync`, see `docs/queue-slack-sync.md`), new team, queue sync (with per-team sync status and bookings to review), Slack channels and user group, Salesforce settings and jobs, users (with sign-ins waiting for confirmation, see `docs/calendly-import.md`), integrations, webhooks (`/admin/webhooks`, see `docs/webhooks.md`), integration settings (`/admin/settings`, see `docs/settings.md`), home page routing (`/admin/home-routing`, see `docs/home-page.md`), import, errors (`/admin/errors`, see `docs/error-log.md`) |
+| `/admin/**` (other pages) | admin | Overview, sync status (`/admin/sync`, see `docs/queue-slack-sync.md`), new team, queue sync (with per-team sync status and bookings to review), Slack channels and user group, Salesforce settings, bulk settings (`/admin/salesforce/bulk`) and jobs (`/admin/salesforce/jobs`, `?status=problem`, `?booking=<id>`), users (deactivate and reactivate; sign-ins waiting for confirmation, see `docs/calendly-import.md`), integrations, webhooks (`/admin/webhooks`, see `docs/webhooks.md`), integration settings (`/admin/settings`, see `docs/settings.md`), home page routing (`/admin/home-routing`, see `docs/home-page.md`), import, errors (`/admin/errors`, see `docs/error-log.md`) |
 
 Authorization is checked on the server in every page and action (`requireUser` / `requireAdmin` / `requireCapability`, then RLS through `withUser`). Hidden UI is never the control. `src/app/(app)/admin/layout.tsx` requires `audit.read`; every admin page other than the audit log and time off lives in the `(admin-only)` route group, whose layout requires a global admin. The time-off page also requires `time_off.read_all` and shows add and delete controls only with `time_off.manage_all` (admins); its actions call `requireAdmin()`. The admin navigation shows managers only the audit log and time off.
 
@@ -50,6 +50,31 @@ All membership changes from the UI go through `src/server/sync/admin.ts`, which 
 
 `/admin` counts come from `loadAdminCounts()` (`src/server/ui/overview.ts`): open `sync_alerts` (`resolved_at is null`), dead `sf_lead_create` jobs (`sf_lead_jobs.status = 'dead'`, with failed jobs in the hint), `team_slack_channels` whose `health` is not `ok`, and active users whose `calendar_connections.status` is `broken`.
 
+The **Dead jobs, last 7 days** card shows dead jobs per kind (`loadDeadJobCounts()`; reminders cancelled with their booking or host are not counted) and lists up to 25 dead Outlook event and email jobs (`listRetryableDeadJobs()`): an Outlook upsert is left out once a newer upsert exists for its booking, and an Outlook removal once its host is an active host of the live booking again. **Retry** (`retryDeadJobAction` in `src/app/(app)/admin/_actions/jobs.ts`, `retryDeadJob()` in `src/server/alerts/retry.ts`) calls `app.retry_dead_job()`, which checks the admin role and re-queues the job to run now with a full new set of attempts (`attempts` plus the kind's usual `max_attempts`). It refuses other kinds, jobs that are not dead, cancelled reminders and superseded removals. Audited as `job.retry`.
+
+## Outlook failures on a booking
+
+The booking detail page shows a dead Outlook job next to the host whose calendar it left wrong: **Outlook event failed** (dead upsert, primary host without an event), **Outlook update failed** (dead upsert, primary host with an event) or **Outlook could not remove the event** (dead delete for a host who left the booking). The data comes from `app.booking_outlook_upsert_job()` and `app.booking_outlook_delete_failures()`, security-definer functions that return the job to anyone who can read the booking, because `app.jobs` is admin-only. Admins get **Retry Outlook change** (the same action as the Admin overview); others see a note that an admin can retry it. The host also gets an email about the failure (see `docs/runbook.md`, "Outlook event job dead").
+
+## Users: deactivate and reactivate
+
+`/admin/users` lists each user's upcoming hosted bookings (`upcomingHostedBookings()` in `src/server/auth/admin.ts`) and marks an inactive user who still hosts bookings with **Reassign**. **Deactivate** opens a confirmation that states what ends and how many upcoming bookings the user hosts; `setUserActiveAction` calls `setUserActive()`, which, in one `withUser` transaction, checks the admin role, locks the active admins (two admins cannot deactivate each other), sets `is_active`, calls `app.admin_revoke_user_access()` (sessions, unused OAuth codes, API keys and OAuth tokens) and writes `user.deactivate` with the counts. **Reactivate** does the reverse (`user.reactivate`); revoked keys stay revoked. An admin cannot deactivate themselves, and the last active admin has neither button. Bookings are not moved; see `docs/runbook.md` ("Offboarding").
+
+## Salesforce admin pages
+
+- **Lead routing** (`/admin/salesforce/lead-routing`) counts pages "without Salesforce settings" (no own or inherited row; their bookings never reach Salesforce) and links to **Apply settings in bulk**.
+- **Bulk settings** (`/admin/salesforce/bulk`): choose the settings and the target pages, preview, then apply (`previewSfSettingsBulk()`, `applySfSettingsBulk()`). Its count of pages without settings includes only pages that need a row of their own, so it can differ from the Lead routing count while inheriting variants' parents have none. Details: `docs/n8n-workflows.md` ("Bulk settings").
+- **Salesforce jobs** (`/admin/salesforce/jobs`): **Retry** per job; **Retry all N failed jobs** (`requeueSfJobsAction`, `requeueSfLeadJobs()`), confirmed first, re-queues up to 500 failed or dead jobs 10 seconds apart; **Jobs of this booking** filters to one booking (`?booking=<id>`), and the button then retries only that booking's jobs.
+- Each of these pages and a page's own Salesforce settings show **Bookings cannot be sent to Salesforce yet** (`N8nLeadNotice`, `src/server/salesforce/readiness.ts`) while the n8n signing secret is missing or unreadable or the lead webhook URL is unusable.
+
+## Calendly go-live
+
+Admin > Import counts ready pages **waiting for Outlook** (no connected host could take them; for a collective page, a required host is not connected). **Take everything live** skips them and reports how many; **Go live** on a rep or team row asks before taking such pages live (`GoLiveWithoutOutlook`). `goLiveImportedPages()` returns a `GoLiveResult` (`live`, `skipped`, `liveWithoutCalendar`). See `docs/calendly-import.md`, section 4.
+
+## Sign-in return path
+
+`src/proxy.ts` runs before every page request (its matcher excludes `/api/`, `/_next/` and `/.well-known/`). It redirects GET and HEAD requests for page paths with capitals to the lowercase path (308; manage links, APIs, MCP and OAuth keep their case), passes the path to the root layout for `<html lang>` (`x-btc-url`), and records the path and query in `x-btc-request-path`, replacing any client value. `requireUser()` sends a signed-out visitor to `/login?returnTo=<path>`, and the path is checked with `safeReturnTo()` before sign-in returns there, so deep links such as reminder links to a booking survive sign-in. The proxy does no authentication. Next.js allows one proxy file: add any new internal section inside its matcher (`tests/unit/request-path.test.ts` checks every internal section).
+
 ## Outlook disconnect
 
 The dashboard calendar card has **Disconnect Outlook** (with confirmation). `disconnectCalendar()` (`src/server/graph/disconnect.ts`) deletes the Graph subscription (best effort), sets the connection to `disconnected`, clears the access and refresh tokens, the delta link and the subscription fields, and writes a `calendar.disconnect` audit entry. Signing in again with "Reconnect Outlook" restores it.
@@ -79,3 +104,7 @@ E2E_USER_TOKEN=user-smoke-token E2E_ADMIN_TOKEN=admin-smoke-token E2E_SHOT_DIR=/
 ```
 
 The interaction tests change data (they remove a member, approve an alert, create a team and disconnect the admin's Outlook), so recreate the database before each run. Slack, n8n and Graph are not configured in this setup; the tests accept the "not configured" messages for the Slack preview, health check and Sync now.
+
+For an app on another port, set `E2E_BASE_URL` (where Playwright opens pages, default `http://localhost:3100`) and `E2E_APP_BASE_URL` (the app's `APP_BASE_URL`, which the public link check expects) to the same origin. Stop the dev server after the run.
+
+Both e2e suites fail a test when a page logs a browser console error or throws an uncaught exception, such as a hydration mismatch (`tests/e2e/fixtures.ts`). A test that expects an error lists it with `test.use({ allowedConsoleErrors: [/pattern/] })`.

@@ -198,6 +198,20 @@ describe("deactivating a user", () => {
     expect(await setUserActiveAction(IDLE, form({ userId: admin.id, active: "false" }))).toMatchObject({ status: "error", message: "You cannot deactivate yourself." });
     expect(await setUserActiveAction(IDLE, form({ userId: "nope", active: "false" }))).toMatchObject({ status: "error", message: "Invalid request." });
   });
+
+  it("lets the remaining admin reactivate a deactivated admin from Admin > Users", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { default: UsersPage } = await import("@/app/(app)/admin/(admin-only)/users/page");
+    const admin = await makeUser(sql, { role: "admin", name: "Admin Stays" });
+    const other = await makeUser(sql, { role: "admin", name: "Admin Leaves" });
+    await setUserActive({ id: admin.id }, other.id, false);
+    await signIn(admin.id);
+
+    const html = renderToStaticMarkup(await UsersPage({ searchParams: Promise.resolve({}) }));
+    // Only the signed-in admin is the last active admin; the inactive admin can be reactivated.
+    expect(html.match(/Last admin/g)).toHaveLength(1);
+    expect(html).toContain("Reactivate<span class=\"sr-only\"> Admin Leaves</span>");
+  });
 });
 
 describe("Entra reports the account gone", () => {

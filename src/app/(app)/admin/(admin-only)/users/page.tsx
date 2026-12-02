@@ -116,7 +116,8 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
           </THead>
           <TBody>
             {users.map((u) => {
-              const lastAdmin = u.role === "admin" && adminCount <= 1;
+              // adminCount counts active admins only; an inactive admin is never the last one.
+              const lastAdmin = u.role === "admin" && u.is_active && adminCount <= 1;
               const hosting = upcoming.get(u.id) ?? 0;
               return (
                 <TR key={u.id}>

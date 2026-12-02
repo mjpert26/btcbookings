@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { service, type Sql } from "@/server/db/client";
+import { service, type Db, type Sql } from "@/server/db/client";
 import { PermanentJobError, type JobHandler, type JobResult } from "@/server/jobs/types";
 import { loadEventTypeById } from "@/server/booking/load";
 import {
@@ -60,6 +60,15 @@ const MAX_CANDIDATE_TRIES = 5;
  *
  * Salesforce is not updated: the Lead keeps its owner (docs/n8n-workflows.md).
  */
+/**
+ * Forgets the Teams link of the previous primary host's event, which the graph_event_delete
+ * job is removing. Until the new host's upsert stores the new link, emails and the manage page
+ * say the link is in the host's Outlook invitation instead of offering a dead one.
+ */
+async function clearOldTeamsLink(tx: Db, bookingId: string): Promise<void> {
+  await tx`update app.bookings set online_meeting_url = null where id = ${bookingId} and location_type = 'teams'`;
+}
+
 export async function reassignBooking(
   payload: z.infer<typeof reassignPayload>,
   opts: { sql?: Sql; now?: number; reassignId?: string } = {},
@@ -124,6 +133,7 @@ export async function reassignBooking(
       await tx`update app.booking_hosts set active = false, reassigned_at = now() where booking_id = ${booking.id} and user_id = ${from.user_id}`;
       if (from.role === "primary") {
         await tx`update app.booking_hosts set role = 'primary' where booking_id = ${booking.id} and user_id = ${remaining[0].user_id}`;
+        await clearOldTeamsLink(tx, booking.id);
       }
       await enqueueGraphDelete(tx, booking.id, { userId: from.user_id, graphEventId: from.graph_event_id }, reassignId);
       await enqueueGraphUpsert(tx, booking.id, `reassign:${from.user_id}:${reassignId}`);
@@ -169,6 +179,7 @@ export async function reassignBooking(
       }
       const to = chosen[0];
       await tx`update app.booking_hosts set reassigned_at = now() where booking_id = ${booking.id} and user_id = ${from.user_id}`;
+      await clearOldTeamsLink(tx, booking.id);
       await recordRoundRobin(tx, to.teamMemberId);
       await enqueueGraphDelete(tx, booking.id, { userId: from.user_id, graphEventId: from.graph_event_id }, reassignId);
       await enqueueGraphUpsert(tx, booking.id, `reassign:${to.userId}:${reassignId}`);

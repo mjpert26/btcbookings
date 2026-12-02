@@ -311,6 +311,9 @@ describe("Teams confirmation waits for the meeting link", () => {
     expect(await reassignBooking({ bookingId: res.bookingId, fromUserId: from, reason: "removed from queue" })).toMatchObject({
       result: { reassignedTo: from === a.id ? b.id : a.id },
     });
+    // The old host's meeting is being deleted: its link is no longer offered (email or manage page).
+    const [moved] = await sql<{ online_meeting_url: string | null }[]>`select online_meeting_url from app.bookings where id = ${res.bookingId}`;
+    expect(moved.online_meeting_url).toBeNull();
 
     // The reminders cron reaches the email while the main worker has not written the new event.
     const report = await (await remindersCron(cronReq("/api/cron/reminders"))).json();

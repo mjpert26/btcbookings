@@ -3,7 +3,7 @@ import { loadActiveUser } from "@/server/auth/session";
 import { resolveBearer } from "@/server/oauth/server";
 import { acceptedResources, protectedResourceMetadataUrl } from "@/server/oauth/config";
 import { CORS_HEADERS, corsJson, preflight, requestOrigin } from "@/server/oauth/http";
-import { handleBody, PARSE_ERROR, rpcError } from "@/server/mcp/server";
+import { BATCH_NOT_SUPPORTED, handleBody, INVALID_REQUEST, PARSE_ERROR, rpcError } from "@/server/mcp/server";
 import { rateLimit } from "@/server/http/rate-limit";
 import type { Caller } from "@/server/api/context";
 import { reportMcpError } from "@/server/mcp/report";
@@ -53,6 +53,9 @@ export async function POST(req: Request) {
     } catch {
       return corsJson(rpcError(null, PARSE_ERROR, "Parse error"), 400);
     }
+    // One request is one call against the rate limit above, so a batch is refused rather than
+    // run as many calls.
+    if (Array.isArray(body)) return corsJson(rpcError(null, INVALID_REQUEST, BATCH_NOT_SUPPORTED), 400);
     rpcMethods = rpcMethodsOf(body);
     const result = await handleBody(caller, body, (err, tool) => reportMcpError(err, tool));
     if (result === null) return new Response(null, { status: 202, headers: CORS_HEADERS });

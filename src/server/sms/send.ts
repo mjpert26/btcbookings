@@ -2,6 +2,7 @@ import "server-only";
 import { IntegrationSettingUnavailableError, integrationSettings, settingUnavailable, type IntegrationConfig } from "@/server/settings/integrations";
 import type { ManagedKey } from "@/server/settings/keys";
 import { redactPhone } from "@/server/sms/phone";
+import { smsProvider, smsReadiness, type SmsProvider } from "@/server/sms/readiness";
 import { createSendblueClient, type SmsMessage, type SmsSendResult } from "@/server/sms/sendblue";
 import { createTwilioClient } from "@/server/sms/twilio";
 
@@ -19,9 +20,12 @@ export type { SmsMessage, SmsSendResult } from "@/server/sms/sendblue";
  * logged with a redacted number and reported as skipped, so jobs complete normally. When a
  * setting may be set in Admin > Settings but could not be read, it throws
  * IntegrationSettingUnavailableError so the job is retried.
+ *
+ * Reminder jobs check smsSetupGap() before sending, which also requires the provider's
+ * reply webhook verification (see SMS_REQUIRED_SETTINGS in readiness.ts).
  */
 
-export type SmsProvider = "twilio" | "sendblue";
+export { smsProvider, type SmsProvider } from "@/server/sms/readiness";
 
 export type SmsTransport = (msg: SmsMessage) => Promise<SmsSendResult>;
 
@@ -32,11 +36,16 @@ export function setSmsTransport(transport: SmsTransport | null): void {
   override = transport;
 }
 
-/** The provider texts go through. Throws when that cannot be determined because the settings could not be read. */
-export function smsProvider(config: IntegrationConfig): SmsProvider {
-  if (config.TWILIO_ACCOUNT_SID) return "twilio";
-  if (settingUnavailable(config, "TWILIO_ACCOUNT_SID")) throw new IntegrationSettingUnavailableError("TWILIO_ACCOUNT_SID");
-  return "sendblue";
+/**
+ * What keeps texts from going out, or null when the active provider is ready (see
+ * smsReadiness). A transport set with setSmsTransport replaces the provider, so it is always
+ * ready. Throws IntegrationSettingUnavailableError when a setting could not be read, so jobs
+ * are retried.
+ */
+export async function smsSetupGap(): Promise<{ provider: SmsProvider; missing: ManagedKey[] } | null> {
+  if (override) return null;
+  const readiness = smsReadiness(await integrationSettings());
+  return readiness.ready ? null : { provider: readiness.provider, missing: readiness.missing };
 }
 
 /** The first of `keys` that has no value, after checking that a missing value is not an unreadable one. */

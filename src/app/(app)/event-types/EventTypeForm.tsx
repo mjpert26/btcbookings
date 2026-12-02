@@ -7,10 +7,11 @@ import { Checkbox, Fieldset, Input, Select, Textarea, type SelectOption } from "
 import { Switch } from "@/components/ui/Switch";
 import { SubmitButton } from "@/components/ui/SubmitButton";
 import { Badge } from "@/components/ui/Badge";
+import { Notice } from "@/components/ui/Toast";
 import { DURATION_CHOICES, LOCATION_TYPES, REMINDER_CHOICES, RR_STRATEGIES, type VariantGroupKey } from "@/lib/event-types";
 import type { FormAction } from "@/lib/form-state";
 import { formatMinutes } from "@/lib/format";
-import { AGENT_REMINDER_CHANNELS, AGENT_REMINDER_CHOICES, MERCHANT_REMINDER_CHANNELS } from "@/lib/reminders";
+import { AGENT_REMINDER_CHANNELS, AGENT_REMINDER_CHOICES, MERCHANT_REMINDER_CHANNELS, SMS_CHANNEL, SMS_UNAVAILABLE_MESSAGE } from "@/lib/reminders";
 import { QuestionsEditor, type EditorQuestion } from "./QuestionsEditor";
 import { HostsEditor, type HostValue, type MemberOption } from "./HostsEditor";
 
@@ -153,6 +154,7 @@ export function EventTypeForm({
   isChild = false,
   variantsHref,
   submitLabel,
+  smsAvailable,
 }: {
   action: FormAction;
   values: EventTypeValues;
@@ -166,6 +168,11 @@ export function EventTypeForm({
   isChild?: boolean;
   variantsHref?: string;
   submitLabel?: string;
+  /**
+   * Whether the SMS provider is ready (see smsChannelsAvailable). When false, text message
+   * channels can be turned off but not on, matching the save action.
+   */
+  smsAvailable: boolean;
 }) {
   const [owner, setOwner] = useState(defaultOwner);
   const team = mode === "create" ? owner !== "me" : isTeam;
@@ -173,6 +180,9 @@ export function EventTypeForm({
   const [locationType, setLocationType] = useState(values.locationType);
   const inh = (g: VariantGroupKey) => inherited.includes(g);
   const inhBadge = (g: VariantGroupKey) => (isChild ? inh(g) ? <Badge tone="primary">Inherited</Badge> : <Badge tone="warning">Overridden</Badge> : null);
+  const smsSaved = values.merchantReminderChannels.includes(SMS_CHANNEL) || values.agentReminderChannels.includes(SMS_CHANNEL);
+  /** Text message channels that are off stay off while the SMS provider is not ready. */
+  const smsLocked = (value: string, saved: string[]) => value === SMS_CHANNEL && !smsAvailable && !saved.includes(SMS_CHANNEL);
 
   return (
     <ActionForm action={action} className="space-y-6" aria-label={mode === "create" ? "Create event type" : "Edit event type"}>
@@ -310,6 +320,12 @@ export function EventTypeForm({
       </Section>
 
       <Section title="Reminders" description="Reminders sent before the meeting. Nothing is sent on a channel that is turned off.">
+        {!smsAvailable ? (
+          <Notice tone="warning">
+            {SMS_UNAVAILABLE_MESSAGE}
+            {smsSaved ? " Texts already turned on here are not sent until then." : ""}
+          </Notice>
+        ) : null}
         <Fieldset legend="Merchant reminders" description="Sent to the person who booked. With text messages on, the booking form asks for consent; texts go only to people who enter a phone number and check the consent box, and include opt-out instructions. Turning a channel or time off also stops reminders already scheduled." errorKey="merchantReminderChannels">
           <div className="flex flex-wrap gap-x-6 gap-y-2">
             {MERCHANT_REMINDER_CHANNELS.map((c) => (
@@ -319,6 +335,8 @@ export function EventTypeForm({
                 value={c.value}
                 label={<><span className="sr-only">Merchant reminder by </span>{c.label}</>}
                 defaultChecked={values.merchantReminderChannels.includes(c.value)}
+                disabled={smsLocked(c.value, values.merchantReminderChannels)}
+                hint={smsLocked(c.value, values.merchantReminderChannels) ? "Unavailable until SMS is set up." : undefined}
                 errorKey="merchantReminderChannels"
               />
             ))}
@@ -344,6 +362,8 @@ export function EventTypeForm({
                 value={c.value}
                 label={<><span className="sr-only">Agent reminder by </span>{c.label}</>}
                 defaultChecked={values.agentReminderChannels.includes(c.value)}
+                disabled={smsLocked(c.value, values.agentReminderChannels)}
+                hint={smsLocked(c.value, values.agentReminderChannels) ? "Unavailable until SMS is set up." : undefined}
                 errorKey="agentReminderChannels"
               />
             ))}

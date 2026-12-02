@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { requireUser } from "@/server/auth/session";
 import { withUser } from "@/server/db/client";
 import { PageHeader } from "@/components/ui/PageHeader";
+import { smsChannelsAvailable } from "@/server/sms/readiness";
 import { EventTypeForm } from "../EventTypeForm";
 import { createEventTypeAction } from "../_actions";
 import { manageableTeams, scheduleOptions } from "../_data";
@@ -18,6 +19,7 @@ export default async function NewEventTypePage({ searchParams }: { searchParams:
   }));
   const ownerOptions = [{ value: "me", label: `Me (${user.name})` }, ...teams.map((t) => ({ value: t.id, label: `Team: ${t.name}` }))];
   const defaultOwner = sp.team && teams.some((t) => t.id === sp.team) ? sp.team : "me";
+  const smsAvailable = await smsChannelsAvailable();
 
   return (
     <>
@@ -30,6 +32,7 @@ export default async function NewEventTypePage({ searchParams }: { searchParams:
         defaultOwner={defaultOwner}
         isTeam={false}
         schedules={schedules.map((s) => ({ value: s.id, label: s.owner ? `${s.name} (${s.owner})` : s.name }))}
+        smsAvailable={smsAvailable}
       />
     </>
   );

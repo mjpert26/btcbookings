@@ -29,3 +29,17 @@ export type AgentChannelValue = (typeof AGENT_REMINDER_CHANNELS)[number]["value"
 export const DEFAULT_MERCHANT_CHANNELS: MerchantChannelValue[] = ["email"];
 export const DEFAULT_AGENT_CHANNELS: AgentChannelValue[] = [];
 export const DEFAULT_AGENT_OFFSETS: number[] = [15];
+
+/** The text message channel value, shared by merchant and agent reminders. */
+export const SMS_CHANNEL = "sms";
+
+/**
+ * Shown in the editor, and returned by the save action, while the SMS provider is not ready
+ * (credentials, sending number and reply webhook verification in Admin > Settings).
+ */
+export const SMS_UNAVAILABLE_MESSAGE = "Text message reminders are unavailable until an admin finishes the SMS provider setup in Admin > Settings.";
+
+/** True when `next` turns on text messages that `saved` does not have. */
+export function turnsOnSms(saved: readonly string[], next: readonly string[]): boolean {
+  return next.includes(SMS_CHANNEL) && !saved.includes(SMS_CHANNEL);
+}

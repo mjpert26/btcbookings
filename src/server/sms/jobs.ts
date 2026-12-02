@@ -7,9 +7,11 @@ import { bookingById } from "@/server/booking/view";
 import { buildInviteeData } from "@/server/email/jobs";
 import { loadAgentReminderData, reminderDisabledReason, reminderSkipReason } from "@/server/email/reminders";
 import { loadReminderSettings } from "@/server/booking/side-effects";
+import { logError } from "@/server/errors/log";
+import type { ManagedKey } from "@/server/settings/keys";
 import { isOptedOut } from "@/server/sms/opt-out";
 import { normalizeE164, redactPhone } from "@/server/sms/phone";
-import { sendSms } from "@/server/sms/send";
+import { sendSms, smsSetupGap, type SmsProvider } from "@/server/sms/send";
 import { agentReminderSms, merchantReminderSms } from "@/server/sms/templates";
 
 const payloadSchema = z.object({
@@ -23,12 +25,28 @@ function skip(reason: string): JobResult {
   return { result: { skipped: reason } };
 }
 
+/** Result of a reminder text held back because the active SMS provider is not ready. */
+export const SMS_NOT_CONFIGURED = "sms_not_configured";
+
+/**
+ * Recorded in app.error_log when a reminder text is held back because the active provider
+ * is missing settings. The message is fixed so every occurrence shares one fingerprint.
+ */
+export class SmsNotConfiguredError extends Error {
+  constructor() {
+    super("Reminder text not sent: the SMS provider is missing required settings in Admin > Settings.");
+    this.name = "SmsNotConfiguredError";
+  }
+}
+
 /**
  * sms_send: one reminder text to the merchant (invitee_phone) or to a host
  * (user_settings.sms_phone). Loads fresh booking state and the event type's current
  * reminder settings, normalizes the number to E.164, and never sends to an invalid or
  * opted-out number. Merchant texts also require the consent recorded at booking time
- * (bookings.sms_consent_at).
+ * (bookings.sms_consent_at). When the active provider is missing settings (see
+ * smsReadiness), the job finishes as skipped with SMS_NOT_CONFIGURED and records one
+ * fingerprinted app.error_log entry instead of sending.
  */
 export async function handleSmsSend(
   job: Pick<JobRow, "id" | "payload">,
@@ -66,7 +84,7 @@ export async function handleSmsSend(
       joinUrl: booking.location_type === "teams" ? booking.online_meeting_url : null,
       manageUrl: data.manageUrl,
     });
-    return send(ctx, phone, body, booking.language);
+    return send(sql, ctx, phone, body, booking.language);
   }
 
   const data = await loadAgentReminderData(sql, booking, p.recipient.userId, p.offsetMin, now);
@@ -79,10 +97,23 @@ export async function handleSmsSend(
   if (!phone) return skip(rawPhone ? "invalid_phone" : "no_phone");
   if (await isOptedOut(sql, phone)) return skip("opted_out");
   body = agentReminderSms(data);
-  return send(ctx, phone, body, "en");
+  return send(sql, ctx, phone, body, "en");
 }
 
-async function send(ctx: Pick<JobContext, "log">, phone: string, body: string, locale: string): Promise<JobResult> {
+async function notConfigured(sql: Sql, provider: SmsProvider, missing: ManagedKey[]): Promise<JobResult> {
+  console.info(`[sms] ${provider} is missing ${missing.join(", ")}; reminder text not sent`);
+  await logError(new SmsNotConfiguredError(), {
+    source: "job",
+    route: "sms_send",
+    db: sql,
+    context: { jobKind: "sms_send", provider, missingSettings: missing },
+  });
+  return { result: { skipped: SMS_NOT_CONFIGURED, provider, missing } };
+}
+
+async function send(sql: Sql, ctx: Pick<JobContext, "log">, phone: string, body: string, locale: string): Promise<JobResult> {
+  const gap = await smsSetupGap();
+  if (gap) return notConfigured(sql, gap.provider, gap.missing);
   ctx.log({ request: { channel: "sms", to: redactPhone(phone), locale, length: body.length } });
   const sent = await sendSms({ to: phone, content: body }, "booking_reminder");
   ctx.log({ responseCode: sent.skipped ? 0 : 200 });

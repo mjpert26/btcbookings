@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { connectTestDb, makeUser, truncateAll } from "../helpers/db";
 import { graphError, installGraphMock, json, resetGraph, type GraphMock } from "../helpers/graph-mock";
 import { makeBooking, makeIndividualEventType } from "../helpers/booking-fixtures";
-import { futureSlot, invitee, makeEvent, makeHost } from "../helpers/booking-flow-fixtures";
+import { futureSlot, invitee, makeEvent, makeHost, makeTeam } from "../helpers/booking-flow-fixtures";
 import type { Sql } from "@/server/db/client";
 import { backoffSeconds, enqueue, KIND_MAX_ATTEMPTS } from "@/server/jobs/queue";
 import { runJobs } from "@/server/jobs/worker";
@@ -12,9 +12,11 @@ import { jobHandlers, mainWorkerKinds } from "@/server/jobs/registry";
 import { graphHandlers, MIN_THROTTLED_RETRY_SECONDS, reconcileMissingEvents } from "@/server/graph/jobs";
 import { createBooking } from "@/server/booking/create";
 import { rescheduleByInvitee } from "@/server/booking/manage";
+import { reassignBooking } from "@/server/booking/jobs";
 import { emailHandlers, handleEmailSend, TEAMS_LINK_WAIT_MS } from "@/server/email/jobs";
 import { setEmailTransport, type OutgoingEmail } from "@/server/email/send";
 import { GET as deltaCron } from "@/app/api/cron/graph-delta/route";
+import { GET as remindersCron } from "@/app/api/cron/reminders/route";
 
 let sql: Sql;
 let mock: GraphMock;
@@ -191,15 +193,20 @@ describe("Teams confirmation waits for the meeting link", () => {
     expect(row.delay).toBeLessThanOrEqual(30);
     expect(sent).toHaveLength(0);
 
-    // Sent with the link once the upsert has stored it.
-    await sql`update app.bookings set online_meeting_url = ${JOIN} where id = ${booking.id}`;
+    // Sent with the link once the upsert has stored the event and the link (one transaction).
+    await sql.begin(async (tx) => {
+      await tx`update app.booking_hosts set graph_event_id = 'evt-1' where booking_id = ${booking.id} and role = 'primary'`;
+      await tx`update app.bookings set online_meeting_url = ${JOIN} where id = ${booking.id}`;
+    });
     expect(await handleEmailSend(job, ctx)).toMatchObject({ result: { sent: true } });
     expect(sent[0].html).toContain(JOIN);
   });
 
   it("sends without the link after five minutes, or at once when the upsert has ended", async () => {
     const { booking, job } = await teamsBooking();
-    const later = booking.created_at.getTime() + TEAMS_LINK_WAIT_MS;
+    // The upsert job is created with the booking. One extra millisecond covers the
+    // microseconds that the JavaScript Date drops from created_at.
+    const later = booking.created_at.getTime() + TEAMS_LINK_WAIT_MS + 1;
     expect(await handleEmailSend(job, ctx, { now: later })).toMatchObject({ result: { sent: true } });
 
     await sql`update app.jobs set status = 'dead' where kind = 'graph_event_upsert' and booking_id = ${booking.id}`;
@@ -222,6 +229,43 @@ describe("Teams confirmation waits for the meeting link", () => {
       select id, payload, idempotency_key from app.jobs where kind = 'email_send' and idempotency_key = ${`${newBooking.id}:rescheduled`}
     `;
     await expect(handleEmailSend(job, ctx)).rejects.toBeInstanceOf(DeferJobError);
+  });
+
+  it("round-robin reassignment: the rescheduled email waits for the new host's link, not the old one", async () => {
+    const OLD = "https://teams.microsoft.com/l/meetup-join/old-host";
+    const a = await makeHost(sql);
+    const b = await makeHost(sql);
+    const team = await makeTeam(sql, [a.id, b.id]);
+    const ev = await makeEvent(sql, { teamId: team.id });
+    const res = await createBooking({ owner: { kind: "team", slug: team.slug }, eventSlug: ev.slug, language: "en", start: futureSlot(2, 13), durationMin: 30, ...invitee() });
+    // The booking is an hour old and its first Outlook write is done: the old host's event and link are stored.
+    await sql`update app.booking_hosts set graph_event_id = 'evt-old' where booking_id = ${res.bookingId} and role = 'primary'`;
+    await sql`update app.bookings set online_meeting_url = ${OLD}, created_at = now() - interval '1 hour' where id = ${res.bookingId}`;
+    await sql`update app.jobs set status = 'succeeded', created_at = now() - interval '1 hour' where booking_id = ${res.bookingId}`;
+    const [{ user_id: from }] = await sql<{ user_id: string }[]>`
+      select user_id from app.booking_hosts where booking_id = ${res.bookingId} and role = 'primary' and active
+    `;
+    await sql`update app.team_members set status = 'paused' where user_id = ${from}`;
+    expect(await reassignBooking({ bookingId: res.bookingId, fromUserId: from, reason: "removed from queue" })).toMatchObject({
+      result: { reassignedTo: from === a.id ? b.id : a.id },
+    });
+
+    // The reminders cron reaches the email while the main worker has not written the new event.
+    const report = await (await remindersCron(cronReq("/api/cron/reminders"))).json();
+    expect(report).toMatchObject({ retried: 1, succeeded: 0 });
+    expect(sent.filter((e) => e.tag === "booking_rescheduled")).toHaveLength(0);
+
+    // The main worker deletes the old event, creates the new one, then sends the email with the new link.
+    mock.on("DELETE", /\/me\/events\/evt-old$/, new Response(null, { status: 204 }));
+    mock.on("GET", /\/me\/events\?/, json(200, { value: [] }));
+    mock.on("POST", /\/me\/events$/, json(201, { id: "evt-new", iCalUId: "ical-new", onlineMeeting: { joinUrl: JOIN } }));
+    await sql`update app.jobs set run_at = now() where kind = 'email_send' and booking_id = ${res.bookingId} and status = 'pending' and run_at > now()
+      and payload ->> 'template' = 'booking_rescheduled'`;
+    await runJobs(jobHandlers, { sql, kinds: mainWorkerKinds, deadlineMs: 10_000 });
+    const emails = sent.filter((e) => e.tag === "booking_rescheduled");
+    expect(emails).toHaveLength(1);
+    expect(emails[0].html).toContain(JOIN);
+    expect(emails[0].html).not.toContain(OLD);
   });
 
   it("main worker: the confirmation goes out after the Outlook event, with the Teams link", async () => {

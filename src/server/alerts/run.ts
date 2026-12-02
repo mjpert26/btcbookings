@@ -16,6 +16,7 @@ import {
 import {
   ALERT_LOOKBACK_HOURS,
   ALERT_STATE_RETENTION_DAYS,
+  DELTA_KIND,
   DELTA_STALE_MS,
   UNALERTED_DEAD_KINDS,
   notCancelledReminder,
@@ -34,6 +35,9 @@ import {
  *    token are set), a reconnect email to each host whose connection broke, and, for dead
  *    Outlook event jobs, the host_booking_notice email to the host regardless of their
  *    notification setting (FB-08).
+ *
+ * Dead delta syncs are reported once per mailbox and failure streak (see deadJobKey), and
+ * not at all once a later sync of the mailbox has succeeded.
  *
  * A stale-sync entry is removed once the sync succeeds again, so a later stall is reported
  * again. Other entries are deleted after ALERT_STATE_RETENTION_DAYS.
@@ -97,44 +101,68 @@ type DeadRow = {
   payload: Record<string, unknown>;
   user_id: string | null;
   user_name: string | null;
+  /** Last successful sync of the mailbox of a graph_delta_sync job. */
+  last_synced_at: Date | null;
 };
 
+/**
+ * Alert key of a dead job. A dead delta sync is keyed by mailbox and by the mailbox's last
+ * successful sync, so a mailbox whose syncs keep dying (a new job every 15 minutes) is
+ * reported once per failure streak instead of once per job. Other jobs are keyed by id and
+ * attempts, so a retried job that dies again is reported again.
+ */
+function deadJobKey(r: DeadRow): string {
+  if (r.kind === DELTA_KIND && r.user_id) return `job_dead:delta:${r.user_id}:${r.last_synced_at?.getTime() ?? "never"}`;
+  return `job_dead:${r.id}:${r.attempts}`;
+}
+
+/**
+ * Dead jobs not reported before. A delta sync that died before a later sync of the same
+ * mailbox succeeded has recovered and is left out.
+ */
 async function newDeadJobs(tx: Tx): Promise<DeadRow[]> {
   const rows = await tx<DeadRow[]>`
-    select j.id, j.kind, j.attempts, j.last_error, j.booking_id, j.payload, u.id as user_id, u.name as user_name
+    select j.id, j.kind, j.attempts, j.last_error, j.booking_id, j.payload, u.id as user_id, u.name as user_name,
+           cc.last_synced_at
     from app.jobs j
-    left join app.users u on j.kind = 'graph_delta_sync' and u.id::text = j.payload ->> 'userId'
+    left join app.users u on j.kind = ${DELTA_KIND} and u.id::text = j.payload ->> 'userId'
+    left join app.calendar_connections cc on cc.user_id = u.id
     where j.status = 'dead' and j.updated_at > now() - make_interval(hours => ${ALERT_LOOKBACK_HOURS})
       and not (j.kind = any(${[...UNALERTED_DEAD_KINDS]}::text[]))
       and ${notCancelledReminder(tx)}
+      and not (j.kind = ${DELTA_KIND} and cc.last_synced_at is not null and cc.last_synced_at > j.updated_at)
     order by j.updated_at, j.id
     limit 1000
   `;
-  const key = (r: DeadRow) => `job_dead:${r.id}:${r.attempts}`;
-  const fresh = await claim(tx, "job_dead", rows.map(key));
-  return rows.filter((r) => fresh.has(key(r)));
+  const fresh = await claim(tx, "job_dead", [...new Set(rows.map(deadJobKey))]);
+  return rows.filter((r) => fresh.has(deadJobKey(r)));
 }
 
 /**
  * FB-08: emails the host of a dead Outlook event job the host_booking_notice, whatever their
  * notification setting, so they know their calendar is wrong. An upsert notice goes out while
- * the booking is live (the meeting is missing from the calendar); a delete notice only when
- * the booking was cancelled (the meeting is still on the calendar). Nothing is sent for
- * bookings that have ended or hosts who are no longer active. One notice per booking, kind
- * and host. Returns whether a notice was enqueued.
+ * the booking is live and the meeting is missing from the host's calendar (no Outlook event
+ * stored for them; a failed update of an existing event, such as a co-host change, sends
+ * none); a delete notice only when the booking was cancelled (the meeting is still on the
+ * calendar). Nothing is sent for bookings that have ended or hosts who are no longer active.
+ * One notice per booking, kind and host. Returns whether a notice was enqueued.
  */
 async function notifyHost(tx: Tx, job: DeadRow): Promise<boolean> {
   if (!job.booking_id || (job.kind !== "graph_event_upsert" && job.kind !== "graph_event_delete")) return false;
   const hostId = await outlookJobHostId(tx, job);
   if (!hostId) return false;
-  const [b] = await tx<{ status: string; upcoming: boolean; host_active: boolean }[]>`
-    select b.status, b.end_at > now() as upcoming, u.is_active as host_active
+  const [b] = await tx<{ status: string; upcoming: boolean; host_active: boolean; has_event: boolean }[]>`
+    select b.status, b.end_at > now() as upcoming, u.is_active as host_active,
+           exists (
+             select 1 from app.booking_hosts bh
+             where bh.booking_id = b.id and bh.user_id = u.id and bh.graph_event_id is not null
+           ) as has_event
     from app.bookings b join app.users u on u.id = ${hostId}
     where b.id = ${job.booking_id}
   `;
   if (!b || !b.upcoming || !b.host_active) return false;
   const upsert = job.kind === "graph_event_upsert";
-  if (upsert ? !["confirmed", "flagged"].includes(b.status) : b.status !== "cancelled") return false;
+  if (upsert ? !["confirmed", "flagged"].includes(b.status) || b.has_event : b.status !== "cancelled") return false;
   const payload: JobPayloads["email_send"] = { template: "host_booking_notice", bookingId: job.booking_id, recipient: { userId: hostId } };
   const id = await enqueue(tx, {
     kind: "email_send",

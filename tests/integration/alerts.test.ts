@@ -119,6 +119,8 @@ describe("alert selection", () => {
     await sql`update app.calendar_connections set last_synced_at = ${hoursAgo(0.25)}, status_changed_at = ${hoursAgo(5)} where user_id = ${fresh.id}`;
     // Every other user above has a healthy connection created just now, so none is stale.
     await sql`update app.calendar_connections set last_synced_at = now() where user_id not in (${stale.id}, ${reconnected.id}, ${fresh.id}) and status = 'healthy'`;
+    // The delta mailboxes last synced before their jobs died (a sync after a death means it recovered).
+    await sql`update app.calendar_connections set last_synced_at = ${hoursAgo(0.5)} where user_id in (${deltaA.id}, ${deltaB.id})`;
 
     const report = await runAlerts({ target: SLACK });
     expect(report).toEqual({
@@ -206,6 +208,36 @@ describe("alert selection", () => {
     expect(await sql`select key from app.alert_state where category = 'delta_stale'`).toHaveLength(0);
     await sql`update app.calendar_connections set last_synced_at = ${hoursAgo(1.5)} where user_id = ${u.id}`;
     expect((await runAlerts({ target: SLACK })).staleSyncs).toBe(1);
+  });
+
+  it("reports a mailbox whose delta syncs keep dying once per failure streak, and not after it recovered", async () => {
+    const u = await makeUser(sql, { name: "Failing Mailbox" });
+    // Last synced 30 minutes ago, so the connection is not reported as stale yet.
+    await sql`update app.calendar_connections set last_synced_at = ${hoursAgo(0.5)}, status_changed_at = ${hoursAgo(9)} where user_id = ${u.id}`;
+    const delta = (diedAt = new Date()) => deadJob({ kind: "graph_delta_sync", payload: { userId: u.id }, attempts: 3, lastError: "timed out", diedAt });
+
+    await delta();
+    expect(await runAlerts({ target: SLACK })).toMatchObject({ deadJobs: 1, queued: true });
+    // The 15-minute cron starts a new job, which dies the same way: not reported again.
+    await delta();
+    expect(await runAlerts({ target: SLACK })).toMatchObject({ deadJobs: 0, queued: false });
+    await delta();
+    expect(await runAlerts({ target: SLACK })).toMatchObject({ deadJobs: 0, queued: false });
+
+    // A sync succeeds, then a later one dies: a new streak, reported again. The deaths
+    // before the successful sync are not counted in it.
+    await sql`update app.calendar_connections set last_synced_at = now() where user_id = ${u.id}`;
+    await delta(new Date(Date.now() + 1000));
+    expect(await runAlerts({ target: SLACK })).toMatchObject({ deadJobs: 1, queued: true });
+
+    // A job that died before the mailbox synced again has recovered and is not reported.
+    const other = await makeUser(sql, { name: "Recovered Mailbox" });
+    await deadJob({ kind: "graph_delta_sync", payload: { userId: other.id }, attempts: 3, diedAt: hoursAgo(0.5) });
+    await sql`update app.calendar_connections set last_synced_at = now() where user_id = ${other.id}`;
+    expect(await runAlerts({ target: SLACK })).toMatchObject({ deadJobs: 0, queued: false });
+    const texts = (await alertJobs()).map((j) => j.payload.text);
+    expect(texts).toHaveLength(2);
+    for (const text of texts) expect(text).toContain("Outlook calendar sync (graph_delta_sync): 1 job dead for 1 mailbox (Failing Mailbox).");
   });
 
   it("reports a connection that breaks again after a reconnect", async () => {
@@ -315,6 +347,24 @@ describe("FB-08: hosts are told when their Outlook event job dies", () => {
     await deadJob({ kind: "graph_event_upsert", bookingId: again, payload: { bookingId: again }, attempts: 3 });
     expect(await runAlerts({ target: SLACK })).toMatchObject({ deadJobs: 1, hostNotices: 0 });
     expect(await emailJobs("host_booking_notice")).toHaveLength(1);
+  });
+
+  it("does not email the host when the failed upsert was an update of an event already on their calendar", async () => {
+    const h = await host();
+    const et = await makeIndividualEventType(sql, h.id);
+    const start = inDays(3);
+    const booking = await makeBooking(sql, {
+      eventTypeId: et,
+      start,
+      end: new Date(start.getTime() + 1800_000),
+      hosts: [{ userId: h.id, graphEventId: "AAMk-existing" }],
+    });
+    await deadJob({ kind: "graph_event_upsert", bookingId: booking, payload: { bookingId: booking } });
+    expect(await runAlerts({ target: SLACK })).toMatchObject({ deadJobs: 1, hostNotices: 0, queued: true });
+    expect(await emailJobs("host_booking_notice")).toHaveLength(0);
+    const [alert] = await alertJobs();
+    expect(alert.payload.text).toContain("graph_event_upsert: 1 job dead");
+    expect(alert.payload.text).not.toContain("emailed");
   });
 });
 

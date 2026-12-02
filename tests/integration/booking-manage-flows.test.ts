@@ -254,7 +254,8 @@ describe("collective bookings", () => {
     ).toEqual(
       [a.id, b.id].sort().map((userId) => ({ bookingId: oldId, userId, graphEventId: `evt-${userId}` })),
     );
-    expect(oldJobs.filter((j) => j.payload.template === "booking_reminder").every((j) => j.status === "dead")).toBe(true);
+    // Both merchant reminders (24 hours and 1 hour before) of the old booking are cancelled.
+    expect(oldJobs.filter((j) => j.payload.template === "booking_reminder").map((j) => j.status)).toEqual(["dead", "dead"]);
     const newKeys = (await jobsOf(newId)).map((j) => j.idempotency_key);
     expect(newKeys).toEqual(expect.arrayContaining([`${newId}:upsert`, `${newId}:rescheduled`, `${newId}:reminder:60`]));
 
@@ -274,7 +275,7 @@ describe("collective bookings", () => {
         .map((j) => j.payload.graphEventId)
         .sort(),
     ).toEqual([`evt2-${a.id}`, `evt2-${b.id}`].sort());
-    expect(cancelJobs.filter((j) => j.payload.template === "booking_reminder").every((j) => j.status === "dead")).toBe(true);
+    expect(cancelJobs.filter((j) => j.payload.template === "booking_reminder").map((j) => j.status)).toEqual(["dead", "dead"]);
     expect(cancelJobs.some((j) => j.idempotency_key === `${newId}:cancelled`)).toBe(true);
     await expect(createBooking(input(ref, ev.slug, t2))).resolves.toMatchObject({ replayed: false });
 

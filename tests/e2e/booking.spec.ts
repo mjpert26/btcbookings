@@ -20,7 +20,16 @@ test("books an individual event and shows the confirmation", async ({ page }) =>
 
   await page.getByText("60 minutes").click();
   await pickFirstSlot(page, /^Times for /);
-  await expect(page.getByRole("heading", { name: "Enter your details" })).toBeVisible();
+  // Focus follows each view change: the form heading, then the picker after "Change time".
+  await expect(page.getByRole("heading", { name: "Enter your details" })).toBeFocused();
+  await page.getByRole("button", { name: "Change time", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Select a date" })).toBeFocused();
+  // The time zone panel returns focus to its button when it closes.
+  await page.getByRole("button", { name: "Change time zone", exact: true }).click();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Change time zone", exact: true })).toBeFocused();
+  await pickFirstSlot(page, /^Times for /);
+  await expect(page.getByRole("heading", { name: "Enter your details" })).toBeFocused();
 
   // A required custom question blocks submission (the server validates again).
   await page.getByLabel("Full name").fill("Pat Example");
@@ -42,11 +51,18 @@ test("books an individual event and shows the confirmation", async ({ page }) =>
   const meta = await page.locator('meta[name="robots"]').getAttribute("content");
   expect(meta).toContain("noindex");
 
-  // Invitee cancels.
-  await page.getByRole("button", { name: "Cancel meeting" }).click();
+  // Invitee opens the cancel view, keeps the meeting, then cancels. Focus moves to the view
+  // heading, back to the trigger, and finally to the updated status heading.
+  const cancelTrigger = page.getByRole("button", { name: "Cancel meeting", exact: true });
+  await cancelTrigger.click();
+  await expect(page.getByRole("heading", { name: "Cancel this meeting" })).toBeFocused();
+  await page.getByRole("button", { name: "Keep meeting", exact: true }).click();
+  await expect(cancelTrigger).toBeFocused();
+  await cancelTrigger.click();
   await page.getByLabel(/Reason for cancelling/).fill("Testing");
   await page.getByRole("button", { name: "Yes, cancel meeting" }).click();
   await expect(page.getByRole("heading", { name: "This meeting was cancelled" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "This meeting was cancelled" })).toBeFocused();
 });
 
 test("books a round-robin team event with one assigned host", async ({ page }) => {
@@ -65,9 +81,19 @@ test("books a round-robin team event with one assigned host", async ({ page }) =
   const firstUrl = page.url();
 
   // Invitee reschedules: a new link replaces the old one, and the old one says so.
-  await page.getByRole("button", { name: "Reschedule" }).click();
-  await expect(page.getByRole("heading", { name: "Pick a new time" })).toBeVisible();
+  const rescheduleTrigger = page.getByRole("button", { name: "Reschedule", exact: true });
+  await rescheduleTrigger.click();
+  await expect(page.getByRole("heading", { name: "Pick a new time" })).toBeFocused();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(rescheduleTrigger).toBeFocused();
+  await rescheduleTrigger.click();
   const available = page.getByRole("button", { name: /\d{4}, times available$/ });
+  await expect(available.nth(1)).toBeVisible({ timeout: 30_000 });
+  await available.nth(1).click();
+  await page.getByRole("region", { name: /^Times for / }).getByRole("button").first().click();
+  await expect(page.getByText(/^New time: /)).toBeFocused();
+  await page.getByRole("button", { name: "Change time", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Select a date" })).toBeFocused();
   await expect(available.nth(1)).toBeVisible({ timeout: 30_000 });
   await available.nth(1).click();
   await page.getByRole("region", { name: /^Times for / }).getByRole("button").first().click();

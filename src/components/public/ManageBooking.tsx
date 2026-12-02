@@ -21,7 +21,12 @@ type Props = {
   windowEnd: string | null;
   turnstileSiteKey: string | null;
   links: { ics: string; google: string; outlook: string } | null;
+  /** id of the page's status heading, focused after the invitee cancels. */
+  statusHeadingId: string;
 };
+
+/** Where focus goes after the next render: a view's heading when it opens, its trigger when it closes. */
+type FocusTarget = "viewHeading" | "picked" | "cancelTrigger" | "rescheduleTrigger" | "status";
 
 async function manage(body: Record<string, unknown>): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
   const res = await fetch("/api/public/manage", {
@@ -50,6 +55,45 @@ export function ManageBooking(props: Props) {
   const [error, setError] = useState<string | null>(null);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const turnstile = useRef<TurnstileHandle>(null);
+  const focusNext = useRef<FocusTarget | null>(null);
+  // Set when the invitee returns to the slot picker from a picked time, so the picker takes focus.
+  const [focusPicker, setFocusPicker] = useState(false);
+  const viewHeading = useRef<HTMLHeadingElement>(null);
+  const pickedSummary = useRef<HTMLParagraphElement>(null);
+  const cancelTrigger = useRef<HTMLButtonElement>(null);
+  const rescheduleTrigger = useRef<HTMLButtonElement>(null);
+
+  // Views replace the control that opened or closed them, so move focus explicitly. After a
+  // cancellation the trigger is gone; the status heading is focused once the refreshed booking
+  // arrives.
+  useEffect(() => {
+    const target = focusNext.current;
+    if (!target || (target === "status" && props.status !== "cancelled")) return;
+    focusNext.current = null;
+    const el =
+      target === "status"
+        ? document.getElementById(props.statusHeadingId)
+        : { viewHeading, picked: pickedSummary, cancelTrigger, rescheduleTrigger }[target].current;
+    el?.focus();
+  });
+
+  function openView(next: "cancel" | "reschedule") {
+    setError(null);
+    setFocusPicker(false);
+    focusNext.current = "viewHeading";
+    setMode(next);
+  }
+
+  function closeView() {
+    focusNext.current = mode === "cancel" ? "cancelTrigger" : "rescheduleTrigger";
+    setMode("view");
+    setPicked(null);
+  }
+
+  function backToPicker() {
+    setFocusPicker(true);
+    setPicked(null);
+  }
 
   // The Outlook event (and its Teams link) is created by a background job right after
   // booking. Poll briefly; otherwise the link arrives in the confirmation email.
@@ -98,6 +142,7 @@ export function ManageBooking(props: Props) {
     const r = await manage({ action: "cancel", token: props.token, reason: reason.trim() || undefined, turnstileToken }).catch(() => null);
     setBusy(false);
     if (r?.ok) {
+      focusNext.current = "status";
       setMode("view");
       router.refresh();
     } else failure(r?.data.error);
@@ -113,7 +158,7 @@ export function ManageBooking(props: Props) {
       router.replace(`/b/${r.data.token}?updated=1`);
     } else {
       failure(r?.data.error);
-      if (r?.data.error === "slot_taken") setPicked(null);
+      if (r?.data.error === "slot_taken") backToPicker();
     }
   }
 
@@ -142,7 +187,7 @@ export function ManageBooking(props: Props) {
   if (mode === "cancel") {
     return (
       <section aria-labelledby="cancel-heading" className="flex flex-col gap-4">
-        <h2 id="cancel-heading" className="text-lg font-semibold">
+        <h2 id="cancel-heading" ref={viewHeading} tabIndex={-1} className="text-lg font-semibold outline-none">
           {t("manage.cancelHeading")}
         </h2>
         <div>
@@ -164,7 +209,7 @@ export function ManageBooking(props: Props) {
           <button type="button" className={dangerBtn} disabled={busy} onClick={doCancel}>
             {busy ? t("manage.cancelling") : t("manage.cancelConfirm")}
           </button>
-          <button type="button" className={secondaryBtn} onClick={() => setMode("view")}>
+          <button type="button" className={secondaryBtn} onClick={closeView}>
             {t("manage.keep")}
           </button>
         </div>
@@ -176,16 +221,16 @@ export function ManageBooking(props: Props) {
     return (
       <section aria-labelledby="reschedule-heading" className="flex flex-col gap-4">
         <div className="flex items-center justify-between gap-3">
-          <h2 id="reschedule-heading" className="text-lg font-semibold">
+          <h2 id="reschedule-heading" ref={viewHeading} tabIndex={-1} className="text-lg font-semibold outline-none">
             {t("manage.rescheduleHeading")}
           </h2>
-          <button type="button" className="text-sm font-medium text-primary underline" onClick={() => { setMode("view"); setPicked(null); }}>
+          <button type="button" className="text-sm font-medium text-primary underline" onClick={closeView}>
             {t("manage.back")}
           </button>
         </div>
         {picked ? (
           <div className="flex flex-col gap-4">
-            <p className="rounded-brand border border-border bg-surface-alt p-4 text-sm font-semibold text-navy">
+            <p ref={pickedSummary} tabIndex={-1} className="rounded-brand border border-border bg-surface-alt p-4 text-sm font-semibold text-navy outline-none">
               {t("manage.newTime", { time: formatDateTime(Date.parse(picked.start), timezone, locale) })}
             </p>
             {turnstileBox}
@@ -194,7 +239,7 @@ export function ManageBooking(props: Props) {
               <button type="button" className={primaryBtn} disabled={busy} onClick={doReschedule}>
                 {busy ? t("manage.rescheduling") : t("manage.rescheduleConfirm")}
               </button>
-              <button type="button" className={secondaryBtn} onClick={() => setPicked(null)}>
+              <button type="button" className={secondaryBtn} onClick={backToPicker}>
                 {t("changeTime")}
               </button>
             </div>
@@ -211,8 +256,10 @@ export function ManageBooking(props: Props) {
               loadSlots={loadSlots}
               onPick={(s) => {
                 setError(null);
+                focusNext.current = "picked";
                 setPicked(s);
               }}
+              focusHeadingOnMount={focusPicker}
             />
           </>
         )}
@@ -260,12 +307,12 @@ export function ManageBooking(props: Props) {
       {props.canCancel || props.canReschedule ? (
         <div className="flex flex-wrap gap-3 border-t border-border pt-5">
           {props.canReschedule ? (
-            <button type="button" className={secondaryBtn} onClick={() => { setError(null); setMode("reschedule"); }}>
+            <button ref={rescheduleTrigger} type="button" className={secondaryBtn} onClick={() => openView("reschedule")}>
               {t("confirm.reschedule")}
             </button>
           ) : null}
           {props.canCancel ? (
-            <button type="button" className={`${secondaryBtn} text-danger hover:border-danger`} onClick={() => { setError(null); setMode("cancel"); }}>
+            <button ref={cancelTrigger} type="button" className={`${secondaryBtn} text-danger hover:border-danger`} onClick={() => openView("cancel")}>
               {t("confirm.cancel")}
             </button>
           ) : null}

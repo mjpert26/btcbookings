@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import type { PublicEventType } from "@/server/booking/types";
@@ -40,6 +40,8 @@ export function BookingFlow({ event, windowEnd, turnstileSiteKey }: Props) {
   const timezone = chosenZone ?? detected;
   const [duration, setDuration] = useState(event.defaultDuration);
   const [slot, setSlot] = useState<ClientSlot | null>(null);
+  // Set when the invitee leaves the form with "Change time", so the picker takes focus.
+  const [focusPicker, setFocusPicker] = useState(false);
   const ref = `${event.ownerKind}:${event.ownerSlug}`;
 
   const loadSlots = useCallback(
@@ -64,7 +66,10 @@ export function BookingFlow({ event, windowEnd, turnstileSiteKey }: Props) {
         duration={duration}
         timezone={timezone}
         turnstileSiteKey={turnstileSiteKey}
-        onBack={() => setSlot(null)}
+        onBack={() => {
+          setFocusPicker(true);
+          setSlot(null);
+        }}
       />
     );
   }
@@ -79,6 +84,7 @@ export function BookingFlow({ event, windowEnd, turnstileSiteKey }: Props) {
       windowEnd={windowEnd}
       loadSlots={loadSlots}
       onPick={setSlot}
+      focusHeadingOnMount={focusPicker}
     />
   );
 }
@@ -107,6 +113,12 @@ function IntakeForm(props: {
   const turnstile = useRef<TurnstileHandle>(null);
   const [idempotencyKey] = useState(newKey);
   const summaryRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
+  // The form replaces the slot button the invitee just pressed; move focus to its heading.
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
 
   const phoneQuestion = event.questions.find((q) => q.key === "phone");
   const phoneRequired = !!phoneQuestion?.required;
@@ -200,7 +212,9 @@ function IntakeForm(props: {
         </button>
       </div>
 
-      <h2 className="mb-4 text-lg font-semibold">{t("detailsHeading")}</h2>
+      <h2 ref={headingRef} tabIndex={-1} className="mb-4 text-lg font-semibold outline-none">
+        {t("detailsHeading")}
+      </h2>
       <div ref={summaryRef} tabIndex={-1} className="outline-none">
         {formError ? (
           <div role="alert" className="mb-4 rounded-md border border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger">

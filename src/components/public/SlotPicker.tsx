@@ -18,6 +18,8 @@ type Props = {
   windowEnd: string;
   loadSlots: (from: string, to: string, duration: number) => Promise<ClientSlot[]>;
   onPick: (slot: ClientSlot) => void;
+  /** Focus the date heading on mount (set when the invitee comes back to change the time). */
+  focusHeadingOnMount?: boolean;
 };
 
 const PAD_MS = 15 * 3_600_000; // covers every UTC offset when fetching a calendar month
@@ -41,6 +43,12 @@ export function SlotPicker(props: Props) {
   const [reload, setReload] = useState(0);
   const autoAdvance = useRef(2);
   const slotListRef = useRef<HTMLHeadingElement>(null);
+  const dateHeadingRef = useRef<HTMLHeadingElement>(null);
+  const { focusHeadingOnMount } = props;
+
+  useEffect(() => {
+    if (focusHeadingOnMount) dateHeadingRef.current?.focus();
+  }, [focusHeadingOnMount]);
 
   const windowEndKey = dateKey(Date.parse(props.windowEnd), timezone);
   const endMonth = parseKey(windowEndKey);
@@ -136,7 +144,7 @@ export function SlotPicker(props: Props) {
 
       <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,15rem)]">
         <section aria-labelledby="pick-date-heading">
-          <h2 id="pick-date-heading" className="mb-3 text-lg font-semibold">
+          <h2 id="pick-date-heading" ref={dateHeadingRef} tabIndex={-1} className="mb-3 text-lg font-semibold outline-none">
             {t("selectDate")}
           </h2>
           <MonthCalendar

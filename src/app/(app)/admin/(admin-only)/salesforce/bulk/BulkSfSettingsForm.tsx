@@ -95,7 +95,7 @@ function BulkFields({ values, sources, owners, teams }: Props) {
           <Checkbox
             name="replaceExisting"
             label="Replace existing settings"
-            hint="Off: pages that already have Salesforce settings keep them. On: their settings are replaced with the settings below."
+            hint="Off: pages that already have Salesforce settings keep them. On: their settings are replaced with the settings below, except mappings from booking questions, which each page keeps."
             checked={replace}
             onChange={(e) => setReplace(e.target.checked)}
           />
@@ -105,7 +105,7 @@ function BulkFields({ values, sources, owners, teams }: Props) {
       <Card>
         <CardHeader
           title="2. Settings"
-          description="The same settings as on a page's own Salesforce settings. Mappings from booking questions differ per page, so set those on each page."
+          description="The same settings as on a page's own Salesforce settings. Mappings from booking questions differ per page, so set those on each page; replacing settings keeps them."
         />
         <CardBody>
           <SfSettingsFields values={values} sources={sources} />
@@ -198,6 +198,11 @@ function PreviewPanel({ preview, replace }: { preview: SfBulkPreview; replace: b
                 </TD>
                 <TD>
                   {!p.hasSettings ? <Badge tone="primary">Set</Badge> : replace ? <Badge tone="warning">Replace</Badge> : <Badge>Keep</Badge>}
+                  {p.hasSettings && replace && p.questionMappings ? (
+                    <div className="text-xs text-muted">
+                      Keeps {p.questionMappings} question mapping{p.questionMappings === 1 ? "" : "s"}
+                    </div>
+                  ) : null}
                 </TD>
               </TR>
             ))}

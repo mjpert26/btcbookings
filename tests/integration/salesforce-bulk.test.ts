@@ -218,6 +218,35 @@ describe("bulk Salesforce settings: apply", () => {
     expect(await sql`select 1 from app.audit_log where action = 'sf_settings.bulk_apply'`).toHaveLength(2);
   });
 
+  it("keeps a page's question mappings when replacing its settings", async () => {
+    const w = await world();
+    // Set on the page itself: questions differ per page, so the bulk template cannot carry them.
+    await sql`
+      update app.event_type_sf_settings
+      set field_mapping = ${sql.json({ "q:what_is_your_phone_number": "Phone", "q:business_name": "Company", "q:budget": "LeadSource", invitee_name: "Title" })}
+      where event_type_id = ${w.anaIntro}`;
+    const target: SfBulkTarget = { kind: "list", pages: [w.anaIntro] };
+    const preview = await previewSfSettingsBulk(w.admin, target);
+    expect(preview.pages[0]).toMatchObject({ eventTypeId: w.anaIntro, hasSettings: true, questionMappings: 3 });
+
+    const res = await applySfSettingsBulk(w.admin, {
+      target,
+      // invitee_phone -> Phone collides with the page's phone question, which wins. The static
+      // LeadSource wins over the page's question mapping to the same field.
+      template: { ...template, fieldMapping: { invitee_phone: "Phone", invitee_email: "Email" } },
+      replaceExisting: true,
+      eventTypeIds: [w.anaIntro],
+    });
+    expect(res.replaced).toEqual([w.anaIntro]);
+    expect((await row(w.anaIntro))!.field_mapping).toEqual({
+      "q:what_is_your_phone_number": "Phone",
+      "q:business_name": "Company",
+      invitee_email: "Email",
+    });
+    const [update] = await sql`select before, after from app.audit_log where entity_id = ${w.anaIntro} and action = 'sf_settings.update'`;
+    expect(update.after.fieldMapping).toEqual({ "q:what_is_your_phone_number": "Phone", "q:business_name": "Company", invitee_email: "Email" });
+  });
+
   it("changes only the confirmed pages that still match the target", async () => {
     const w = await world();
     const target: SfBulkTarget = { kind: "without_settings" };

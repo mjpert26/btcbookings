@@ -7,7 +7,7 @@ import {
   sfLeadRetryWindowSeconds,
 } from "@/server/salesforce/retry";
 import { checkN8nLeadConfig, n8nLeadUrl } from "@/server/salesforce/readiness";
-import { parsePageRef } from "@/server/salesforce/admin";
+import { mergeQuestionMappings, parsePageRef } from "@/server/salesforce/admin";
 
 const DAY = 24 * 3600;
 
@@ -85,5 +85,19 @@ describe("parsePageRef", () => {
     for (const bad of ["", "   ", "jane-doe", "/t/rgrowth", "/a/b/c/d", "/jane/consult/spanish", "/jane/con sult", "/b/" + "x".repeat(70) + "/y"]) {
       expect(parsePageRef(bad)).toBeNull();
     }
+  });
+});
+
+describe("mergeQuestionMappings", () => {
+  it("keeps the page's question mappings when a bulk apply replaces its settings", () => {
+    expect(mergeQuestionMappings({ invitee_phone: "MobilePhone" }, ["csbs__ISO__c"], null)).toEqual({ invitee_phone: "MobilePhone" });
+    expect(
+      mergeQuestionMappings({ invitee_phone: "phone", invitee_name: "Title" }, ["csbs__ISO__c", "LeadSource"], {
+        "q:phone_number": "Phone",
+        "q:iso": "csbs__iso__c",
+        "q:source": "leadsource",
+        invitee_email: "Email",
+      }),
+    ).toEqual({ invitee_name: "Title", "q:phone_number": "Phone" });
   });
 });

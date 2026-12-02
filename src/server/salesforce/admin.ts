@@ -391,6 +391,8 @@ export type SfBulkPage = {
   hasSettings: boolean;
   createSfLead: boolean | null;
   leadMode: SfLeadMode | null;
+  /** Booking-question mappings in the page's own row. A replace keeps them (see mergeQuestionMappings). */
+  questionMappings: number;
 };
 
 export type SfBulkPreview = {
@@ -419,6 +421,7 @@ type BulkPageRow = {
   has_settings: boolean;
   create_sf_lead: boolean | null;
   lead_mode: SfLeadMode | null;
+  question_mappings: number;
 };
 
 /** SQL condition on et (event_types), t (teams), u (owner) and s (own settings row). */
@@ -463,7 +466,8 @@ async function resolveBulkTarget(tx: Tx, target: SfBulkTarget): Promise<{ rows: 
              || (case when et.language = 'en' then '' else '/' || et.language end) as path,
            (et.parent_event_type_id is not null and not (${SF_SETTINGS_OVERRIDE_KEY} = any (et.overrides))) as inherits,
            (s.event_type_id is not null) as has_settings,
-           s.create_sf_lead, s.lead_mode::text as lead_mode
+           s.create_sf_lead, s.lead_mode::text as lead_mode,
+           (select count(*)::int from jsonb_object_keys(coalesce(s.field_mapping, '{}'::jsonb)) k where k like 'q:%') as question_mappings
     from app.event_types et
     left join app.teams t on t.id = et.team_id
     left join app.users u on u.id = et.owner_user_id
@@ -498,6 +502,7 @@ function toBulkPage(r: BulkPageRow): SfBulkPage {
     hasSettings: r.has_settings,
     createSfLead: r.create_sf_lead,
     leadMode: r.lead_mode,
+    questionMappings: r.question_mappings,
   };
 }
 
@@ -556,6 +561,29 @@ function normalizeBulkTemplate(raw: SfSettingsInput) {
   return input;
 }
 
+/**
+ * Field mapping for a page whose settings a bulk apply replaces. The template cannot carry
+ * booking-question mappings, so the page's own question mappings are kept. A question mapping
+ * wins over a template mapping to the same Lead field, because the question is specific to the
+ * page. A question mapping to a field the template sets as a static value is dropped, because
+ * the static value would overwrite it.
+ */
+export function mergeQuestionMappings(
+  template: Record<string, string>,
+  staticFields: string[],
+  existing: Record<string, string> | null | undefined,
+): Record<string, string> {
+  const staticSet = new Set(staticFields.map((f) => f.toLowerCase()));
+  const questions = Object.entries(existing ?? {}).filter(
+    ([source, field]) => source.startsWith("q:") && typeof field === "string" && !staticSet.has(field.toLowerCase()),
+  );
+  const questionFields = new Set(questions.map(([, field]) => field.toLowerCase()));
+  const merged: Record<string, string> = {};
+  for (const [source, field] of Object.entries(template)) if (!questionFields.has(field.toLowerCase())) merged[source] = field;
+  for (const [source, field] of questions) merged[source] = field;
+  return merged;
+}
+
 /** A settings view for a page that uses its own row (not an inheriting variant). */
 function ownSettingsView(et: Pick<BulkPageRow, "id" | "parent_event_type_id" | "overrides">, row: SfSettingsRow | null): SfSettingsView {
   const dto = toDto(row);
@@ -575,8 +603,9 @@ function ownSettingsView(et: Pick<BulkPageRow, "id" | "parent_event_type_id" | "
  * Applies one settings template to many pages in one transaction. The target is resolved
  * again and intersected with the pages the admin confirmed, so a page that stopped matching
  * after the preview is left alone. Pages with settings are kept unless replaceExisting is
- * set. Each changed page is audited like a single save (sf_settings.update with the changed
- * fields, sf_settings.toggle when lead creation turns on or off), and the run as a whole as
+ * set; a replace keeps the page's booking-question mappings (mergeQuestionMappings). Each
+ * changed page is audited like a single save (sf_settings.update with the changed fields,
+ * sf_settings.toggle when lead creation turns on or off), and the run as a whole as
  * sf_settings.bulk_apply with the page ids.
  */
 export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): Promise<SfBulkApplyResult> {
@@ -631,7 +660,7 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
           update app.event_type_sf_settings s set
             create_sf_lead = ${input.createSfLead}::boolean,
             lead_mode = coalesce(${leadMode}::app.sf_lead_mode, s.lead_mode),
-            field_mapping = ${tx.json(input.fieldMapping)},
+            field_mapping = x.field_mapping,
             static_values = ${tx.json(input.staticValues as never)},
             campaign_id = ${input.campaignId}::text,
             owner_mode = ${input.ownerMode}::app.sf_owner_mode,
@@ -640,7 +669,13 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
             create_note = ${input.createNote}::boolean,
             set_meeting_booked_fields = ${input.setMeetingBookedFields}::boolean,
             updated_by = ${actor.id}::uuid
-          where s.event_type_id = any(${replaceIds}::uuid[])
+          from jsonb_to_recordset(${tx.json(
+            replaceIds.map((id) => ({
+              id,
+              field_mapping: mergeQuestionMappings(input.fieldMapping, Object.keys(input.staticValues), before.get(id)?.field_mapping),
+            })),
+          )}) as x(id uuid, field_mapping jsonb)
+          where s.event_type_id = x.id
           returning s.event_type_id
         `
       : [];

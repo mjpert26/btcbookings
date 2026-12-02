@@ -270,6 +270,7 @@ export async function bulkSfSettingsAction(_prev: ActionState, fd: FormData): Pr
       }),
     );
     revalidatePath("/admin/salesforce/lead-routing");
+    revalidatePath("/admin/salesforce/bulk");
     const applied = res.created.length + res.replaced.length;
     return ok(
       [

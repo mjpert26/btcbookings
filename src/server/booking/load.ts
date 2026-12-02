@@ -22,6 +22,7 @@ import {
 } from "@/server/scheduling";
 import { parseOptions, slugSchema } from "@/server/booking/validation";
 import { loadTimeOffRanges } from "@/server/time-off";
+import { smsChannelsAvailable } from "@/server/sms/readiness";
 import type {
   LiveBusyBlock,
   OwnerRef,
@@ -257,12 +258,16 @@ export function publicQuestions(questions: EventTypeQuestionRow[], language: str
     }));
 }
 
-/** Whether the event type row sends merchant reminders by text (merchant_reminder_channels). */
+/**
+ * Whether the booking page asks for SMS consent: the event type row sends merchant reminders
+ * by text (merchant_reminder_channels) and the SMS provider is ready. While the provider is
+ * not ready, or its settings cannot be read, no text would go out, so consent is not asked.
+ */
 async function sendsMerchantSms(db: Db, eventTypeId: string): Promise<boolean> {
   const [row] = await db<{ sms: boolean }[]>`
     select 'sms' = any(merchant_reminder_channels) as sms from app.event_types where id = ${eventTypeId}
   `;
-  return row?.sms ?? false;
+  return !!row?.sms && (await smsChannelsAvailable());
 }
 
 export async function toPublicEventType(db: Db, loaded: LoadedEventType): Promise<PublicEventType> {

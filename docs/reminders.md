@@ -35,7 +35,7 @@ Agent reminders go to every active host of the booking (one per host for collect
 
 ## Merchant consent for text messages
 
-On a page whose merchant reminders include text messages, the public booking form shows an unchecked checkbox under the phone field ("Send me text message reminders about this meeting at this number.") with a disclosure: consent is optional and not required to book, texts are automated reminders for this meeting, message and data rates may apply, and replying STOP opts out. Both are shown in English and Spanish.
+On a page whose merchant reminders include text messages, and only while the SMS provider is ready (`smsChannelsAvailable()`: every required setting is present and readable), the public booking form shows an unchecked checkbox under the phone field ("Send me text message reminders about this meeting at this number.") with a disclosure: consent is optional and not required to book, texts are automated reminders for this meeting, message and data rates may apply, and replying STOP opts out. Both are shown in English and Spanish.
 
 - Checking the box and entering a phone number stores the time in `app.bookings.sms_consent_at`. Without a phone number nothing is stored.
 - A reschedule copies `sms_consent_at` to the new booking.

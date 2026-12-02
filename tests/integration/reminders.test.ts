@@ -4,7 +4,6 @@ import { connectTestDb, makeUser, truncateAll } from "../helpers/db";
 import { futureSlot, invitee, makeEvent, makeHost, makeTeam } from "../helpers/booking-flow-fixtures";
 import { withUser, type Sql } from "@/server/db/client";
 import { createBooking } from "@/server/booking/create";
-import { loadPublicEventType, toPublicEventType } from "@/server/booking/load";
 import { cancelByInvitee, rescheduleByInvitee } from "@/server/booking/manage";
 import { cancelBookingAsHost } from "@/server/booking/host-actions";
 import { reassignBooking } from "@/server/booking/jobs";
@@ -437,17 +436,6 @@ describe("merchant SMS consent", () => {
     const moved = await rescheduleByInvitee(withPhone.token, { start: futureSlot(5) });
     const [c] = await sql<{ sms_consent_at: Date | null }[]>`select sms_consent_at from app.bookings where id = ${moved.bookingId}`;
     expect(c.sms_consent_at?.getTime()).toBe(b.sms_consent_at!.getTime());
-  });
-
-  it("tells the public form when the page sends merchant texts", async () => {
-    const { team, ev } = await teamSetup({ channels: false });
-    const load = async () => {
-      const loaded = await loadPublicEventType(sql, { kind: "team", slug: team.slug }, ev.slug, "en");
-      return (await toPublicEventType(sql, loaded!)).smsReminders;
-    };
-    expect(await load()).toBe(false);
-    await sql`update app.event_types set merchant_reminder_channels = '{email,sms}' where id = ${ev.id}`;
-    expect(await load()).toBe(true);
   });
 });
 

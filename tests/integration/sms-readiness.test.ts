@@ -28,6 +28,7 @@ vi.mock("@/server/auth/session", async (importOriginal) => ({
 
 const { createEventTypeAction, updateEventTypeAction } = await import("@/app/(app)/event-types/_actions");
 const { createBooking } = await import("@/server/booking/create");
+const { loadPublicEventType, toPublicEventType } = await import("@/server/booking/load");
 const { resetEnvCache } = await import("@/server/env");
 const { resetIntegrationSettingsCache } = await import("@/server/settings/integrations");
 const { setIntegrationSetting } = await import("@/server/settings/admin");
@@ -242,6 +243,33 @@ describe("event type editor while the SMS provider is not ready", () => {
     const res = await updateEventTypeAction(ev.id, IDLE, eventForm({ merchantReminderChannels: ["email", "sms"] }));
     expect(res).toMatchObject({ status: "error", fieldErrors: { merchantReminderChannels: SMS_UNAVAILABLE_MESSAGE } });
     expect(await channels(ev.id)).toEqual({ merchant_reminder_channels: ["email"], agent_reminder_channels: [] });
+  });
+});
+
+describe("SMS consent on the public booking page", () => {
+  it("is offered only when the page sends merchant texts and the provider is ready", async () => {
+    const host = await makeHost(sql);
+    const ev = await makeEvent(sql, { userId: host.id }, { slug: "intro", name: "Intro call" });
+    const consentOffered = async () => {
+      resetIntegrationSettingsCache();
+      const loaded = await loadPublicEventType(sql, { kind: "user", slug: host.slug }, ev.slug, "en");
+      return (await toPublicEventType(sql, loaded!)).smsReminders;
+    };
+
+    sendblueEnvReady();
+    expect(await consentOffered()).toBe(false);
+
+    await sql`update app.event_types set merchant_reminder_channels = '{email,sms}' where id = ${ev.id}`;
+    expect(await consentOffered()).toBe(true);
+
+    // Provider missing a setting: no text would go out, so the checkbox is hidden.
+    vi.unstubAllEnvs();
+    sendblueEnvWithoutWebhookSecret();
+    expect(await consentOffered()).toBe(false);
+
+    // Settings that cannot be read count as not ready.
+    await sendblueWebhookSecretUnreadable();
+    expect(await consentOffered()).toBe(false);
   });
 });
 

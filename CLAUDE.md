@@ -12,7 +12,7 @@ Read `docs/PLAN.md` first. It is the approved design.
 - next-intl for public pages and invitee emails. Catalogs in `messages/{en,es}.json`. Internal (employee/admin) UI is English only.
 
 ## Data access rules
-- Requests for a signed-in employee: `withUser(user.id, (tx) => ...)`. RLS applies.
+- Requests for a signed-in employee: `withSessionUser(user, (tx) => ...)` with the user from `requireUser()`. RLS applies, and an admin signed in as the user is recorded on audit entries. ESLint refuses importing `withUser` under `src/app`; server modules that take a user id use `withUser(user, ...)` with the session user when one is available.
 - Webhooks, cron, public booking engine, sign-in: `service()` / `serviceTx()`. These bypass RLS, so validate everything and select only the columns you need.
 - Public pages must never expose Salesforce IDs, emails of non-assigned members, weights, tiers, or internal flags.
 - Admin changes must call `writeAudit()` in the same transaction.

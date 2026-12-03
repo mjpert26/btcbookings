@@ -10,12 +10,14 @@ import { IntegrationSettingUnavailableError } from "@/server/settings/integratio
 import { ForbiddenError, NotFoundError, SfSettingsValidationError } from "@/server/salesforce/admin";
 
 /**
- * Runs a call into a back-end admin module with the request's ip hash attached to every
- * audit entry it writes. The modules authorize and audit; actions only parse form input,
- * delegate here and turn known errors into form messages.
+ * Runs a call into a back-end module with the request's ip hash attached to every audit entry
+ * it writes. The modules authorize and audit; actions only parse form input, delegate here and
+ * turn known errors into form messages. Pass the signed-in user as `actor` so that entries
+ * written on the service connection also record an admin who is signed in as them
+ * (withUser() records that on its own).
  */
-export async function audited<T>(fn: () => Promise<T>): Promise<T> {
-  return withAuditContext({ ipHash: await requestIpHash() }, fn);
+export async function audited<T>(fn: () => Promise<T>, actor?: { impersonator?: { id: string } | null }): Promise<T> {
+  return withAuditContext({ ipHash: await requestIpHash(), impersonatorUserId: actor?.impersonator?.id ?? null }, fn);
 }
 
 /** Turns a back-end message ("team admin role required") into a sentence for the UI. */

@@ -22,7 +22,12 @@ export type AuditVia = "web" | "api" | "mcp" | "sync" | "system" | "public";
 
 export const AUDIT_VIAS: readonly AuditVia[] = ["web", "api", "mcp", "sync", "system", "public"];
 
-type AuditContext = { ipHash: string | null; via?: AuditVia };
+/**
+ * Request metadata recorded on every entry written inside withAuditContext(). Set
+ * `impersonatorUserId` when an admin is signed in as the actor, so that entries written on the
+ * service connection record the admin too (withUser() records them on its own).
+ */
+export type AuditContext = { ipHash: string | null; via?: AuditVia; impersonatorUserId?: string | null };
 
 const context = new AsyncLocalStorage<AuditContext>();
 
@@ -45,12 +50,16 @@ export async function writeAudit(db: Db, e: AuditEntry): Promise<void> {
   const via = e.via ?? store?.via ?? (e.actorUserId ? "web" : "system");
   const before = e.before === undefined || e.before === null ? null : redactSecrets(e.before);
   const after = e.after === undefined || e.after === null ? null : redactSecrets(e.after);
+  // An admin signed in as the actor: from the audit context (service-connection writes) or
+  // from app.impersonator_id, which withUser() sets for its transaction.
+  const impersonator = store?.impersonatorUserId ?? null;
   await db`
-    insert into app.audit_log (actor_user_id, action, entity_type, entity_id, before, after, ip_hash, via)
+    insert into app.audit_log (actor_user_id, action, entity_type, entity_id, before, after, ip_hash, via, impersonator_user_id)
     values (${e.actorUserId}, ${e.action}, ${e.entityType}, ${e.entityId ?? null},
             ${before === null ? null : db.json(before as never)},
             ${after === null ? null : db.json(after as never)},
-            ${ipHash}, ${via})
+            ${ipHash}, ${via},
+            coalesce(${impersonator}::uuid, nullif(current_setting('app.impersonator_id', true), '')::uuid))
   `;
 }
 

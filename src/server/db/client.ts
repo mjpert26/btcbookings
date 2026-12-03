@@ -5,9 +5,11 @@ import { env } from "@/server/env";
 /**
  * Database access.
  *
- * - `withUser(userId, fn)` runs `fn` in a transaction as the RLS-restricted `app_user`
- *   role with the user's id in `request.jwt.claims`. Use it for every request made on
- *   behalf of a signed-in employee.
+ * - `withUser(actor, fn)` runs `fn` in a transaction as the RLS-restricted `app_user` role
+ *   with the user's id in `request.jwt.claims`. Use it for every request made on behalf of a
+ *   signed-in employee. Web code passes the `SessionUser` itself: when an admin is signed in
+ *   as the user ("Sign in as"), every audit entry written in the transaction then records
+ *   the admin in `app.audit_log.impersonator_user_id`.
  * - `service()` returns the owner connection, which bypasses RLS. Only modules under
  *   src/server that act for no signed-in user (webhooks, cron jobs, the public booking
  *   engine, sign-in itself) may use it.
@@ -55,10 +57,23 @@ export function setServiceClient(sql: Sql | undefined): void {
   globalThis.__btcSql = sql;
 }
 
-export async function withUser<T>(userId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
-  const claims = JSON.stringify({ sub: userId, role: "app_user" });
+/**
+ * Who a database call acts for: a user id, or a signed-in user. `impersonator` is the admin
+ * who is signed in as that user, if any.
+ */
+export type DbActor = string | { id: string; impersonator?: { id: string } | null };
+
+/** The user id of an actor. */
+export function actorId(actor: DbActor): string {
+  return typeof actor === "string" ? actor : actor.id;
+}
+
+export async function withUser<T>(actor: DbActor, fn: (tx: Tx) => Promise<T>): Promise<T> {
+  const claims = JSON.stringify({ sub: actorId(actor), role: "app_user" });
+  // Read by the column default of app.audit_log.impersonator_user_id; empty means nobody.
+  const impersonatorId = typeof actor === "string" ? "" : (actor.impersonator?.id ?? "");
   return (await service().begin(async (tx) => {
-    await tx`select set_config('request.jwt.claims', ${claims}, true)`;
+    await tx`select set_config('request.jwt.claims', ${claims}, true), set_config('app.impersonator_id', ${impersonatorId}, true)`;
     await tx`set local role app_user`;
     return fn(tx);
   })) as T;

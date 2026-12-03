@@ -246,7 +246,8 @@ export async function updateUser(caller: Caller, id: string, raw: unknown): Prom
   if (id === caller.user.id && v.isActive === false) throw new ApiError(409, "self_deactivation", "You cannot deactivate yourself.");
   try {
     await asCaller(caller, async (tx) => {
-      const admins = await tx<{ id: string }[]>`select id from app.users where role = 'admin' and is_active for update`;
+      // In id order, like every lock of several users rows (see src/server/auth/impersonation.ts).
+      const admins = await tx<{ id: string }[]>`select id from app.users where role = 'admin' and is_active order by id for update`;
       const [before] = await tx<{ id: string; email: string; name: string; role: string; is_active: boolean }[]>`
         select id, email::text as email, name, role::text as role, is_active from app.users where id = ${id}
       `;

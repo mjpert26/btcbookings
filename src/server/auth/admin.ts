@@ -50,7 +50,8 @@ export async function setUserActive(actor: { id: string }, userId: string, activ
     if (!me?.ok) throw new ForbiddenError("Only admins can deactivate users.");
     if (userId === actor.id && !active) throw new ForbiddenError("You cannot deactivate yourself.");
     // Lock the active admins so that two admins deactivating each other cannot both succeed.
-    const admins = await tx<{ id: string }[]>`select id from app.users where role = 'admin' and is_active for update`;
+    // In id order, like every lock of several users rows (see src/server/auth/impersonation.ts).
+    const admins = await tx<{ id: string }[]>`select id from app.users where role = 'admin' and is_active order by id for update`;
     if (!admins.some((a) => a.id === actor.id)) throw new ForbiddenError("Only admins can deactivate users.");
     const [before] = await tx<{ is_active: boolean; name: string }[]>`
       select is_active, name from app.users where id = ${userId} for update

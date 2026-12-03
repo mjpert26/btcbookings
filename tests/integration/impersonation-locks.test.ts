@@ -15,6 +15,8 @@ import { sha256Hex } from "@/server/crypto/random";
  *
  * The interleavings are forced with a lock held by the test or with a deactivation paused
  * after its first statement, and each waits until Postgres reports the expected lock waits.
+ * Transactions that lock several users rows (the maintenance cron, and the active-admin locks
+ * of a deactivation or user change) lock them in id order, so they cannot cross either.
  */
 
 const jar = vi.hoisted(() => ({ values: new Map<string, string>() }));
@@ -97,7 +99,7 @@ async function pausedDeactivation(adminId: string) {
   const isLocked = new Promise<void>((r) => (locked = r));
   const done = settle(
     sql.begin(async (tx) => {
-      await tx`select id from app.users where role = 'admin' and is_active for update`;
+      await tx`select id from app.users where role = 'admin' and is_active order by id for update`;
       locked();
       await proceed;
       await tx`update app.users set is_active = false where id = ${adminId}`;
@@ -317,4 +319,94 @@ describe("Return to admin, sign-out and expiry against deactivating the admin: n
     expect(await sql`select 1 from app.sessions`).toHaveLength(0);
     expect(await impersonationRows()).toBe(0);
   });
+});
+
+describe("the maintenance cron with several admins against Admin > Users and API changes: no deadlock", () => {
+  let n = 0;
+  /** An admin with a given id, so that storage (scan) order and id order can differ. */
+  async function adminWithId(id: string): Promise<string> {
+    n++;
+    await sql`insert into app.users (id, email, name, slug, role, timezone)
+              values (${id}, ${`lock-admin-${n}@bigthinkcapital.com`}, ${`Lock Admin ${n}`}, ${`lock-admin-${n}`}, 'admin', 'UTC')`;
+    return id;
+  }
+
+  /** A session of `adminId` with an open impersonation row that expired a minute ago. */
+  async function expiredRow(adminId: string, targetId: string, rowId: string): Promise<void> {
+    const sessionId = sha256Hex(`session-${rowId}`);
+    await sql`insert into app.sessions (id, user_id, expires_at) values (${sessionId}, ${adminId}, now() + interval '1 day')`;
+    await sql`insert into app.impersonations (id, admin_user_id, admin_session_id, target_user_id, started_at, expires_at)
+              values (${rowId}, ${adminId}, ${sessionId}, ${targetId}, now() - interval '61 minutes', now() - interval '1 minute')`;
+  }
+
+  /**
+   * Two admins stored in the opposite of id order (so a scan without ORDER BY meets the
+   * higher id first), each with an expired open row, plus the acting admin and an agent.
+   */
+  async function setUp(suffix: string) {
+    const hi = await adminWithId(`ffffffff-ffff-4fff-bfff-${suffix}`);
+    const lo = await adminWithId(`00000000-0000-4000-8000-${suffix}`);
+    const actor = (await makeUser(sql, { role: "admin" })).id;
+    const agent = (await makeUser(sql)).id;
+    const target = (await makeUser(sql)).id;
+    await expiredRow(hi, target, `row-hi-${suffix}`);
+    await expiredRow(lo, target, `row-lo-${suffix}`);
+    return { hi, lo, actor, agent };
+  }
+
+  const changes: Record<string, (actor: string, agent: string) => Promise<unknown>> = {
+    "setUserActive (deactivate an agent)": (actor, agent) => setUserActive({ id: actor }, agent, false),
+    "updateUser (rename through the API)": (actor, agent) => updateUser(apiCaller(actor), agent, { name: "Renamed" }),
+  };
+
+  /** True when `p` settles before `n` backends of this database wait for a lock. */
+  async function settlesBeforeLockWaits(p: Promise<unknown>, n: number): Promise<boolean> {
+    let settled = false;
+    void p.finally(() => (settled = true));
+    for (let i = 0; i < 1000; i++) {
+      if (settled) return true;
+      const [{ waiting }] = await sql<{ waiting: number }[]>`
+        select count(*)::int as waiting from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'
+      `;
+      if (waiting >= n) return false;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    throw new Error("neither settled nor waited");
+  }
+
+  for (const [via, change] of Object.entries(changes)) {
+    it(`${via} waiting for the lower-id admin while the cron closes both admins' rows: both succeed`, async () => {
+      const { hi, lo, actor, agent } = await setUp("000000000001");
+      const scan = (await sql<{ id: string }[]>`select id from app.users where role = 'admin' and is_active`).map((r) => r.id);
+      expect(scan.indexOf(hi)).toBeLessThan(scan.indexOf(lo));
+
+      // Another transaction briefly holds the lower-id admin, so the change waits on it first.
+      const holder = await hold((tx) => tx`select 1 from app.users where id = ${lo} for share`);
+      const changed = settle(change(actor, agent));
+      await lockWaits(1);
+      const cron = settle(serviceTx((tx) => closeExpiredImpersonations(tx)));
+      // The change holds no admin row yet, so the cron does not wait for it.
+      const cronFirst = await settlesBeforeLockWaits(cron, 2);
+      await holder.release();
+      const [d, c] = await Promise.all([changed, cron]);
+
+      expect(cronFirst).toBe(true);
+      expect(d.ok, JSON.stringify(d)).toBe(true);
+      expect(c).toEqual({ ok: true, value: 2 });
+    });
+  }
+
+  it("40 changes and cron runs fired together: never a deadlock", async () => {
+    const outcomes: string[] = [];
+    for (let i = 0; i < 40; i++) {
+      await truncateAll(sql);
+      const { actor, agent } = await setUp(String(i + 1).padStart(12, "0"));
+      const change = i % 2 === 0 ? changes["setUserActive (deactivate an agent)"] : changes["updateUser (rename through the API)"];
+      const [d, c] = await Promise.all([settle(change(actor, agent)), settle(serviceTx((tx) => closeExpiredImpersonations(tx)))]);
+      if (!d.ok) outcomes.push(`change ${i}: ${d.code} ${d.message}`);
+      if (!c.ok) outcomes.push(`cron ${i}: ${c.code} ${c.message}`);
+      else expect(c.value).toBe(2);
+    }
+    expect(outcomes).toEqual([]);
+  }, 120_000);
 });

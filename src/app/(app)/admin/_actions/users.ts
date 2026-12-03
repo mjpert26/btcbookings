@@ -28,8 +28,9 @@ export async function setRoleAction(_prev: ActionState, fd: FormData): Promise<A
   const ipHash = await requestIpHash();
 
   const res = await withSessionUser(user, async (tx) => {
-    // Lock admin rows so two concurrent demotions cannot remove the last admin.
-    const admins = await tx<{ id: string }[]>`select id from app.users where role = 'admin' and is_active for update`;
+    // Lock admin rows so two concurrent demotions cannot remove the last admin. In id order,
+    // like every lock of several users rows (see src/server/auth/impersonation.ts).
+    const admins = await tx<{ id: string }[]>`select id from app.users where role = 'admin' and is_active order by id for update`;
     const [target] = await tx<{ id: string; email: string; role: string; name: string }[]>`select id, email, role, name from app.users where id = ${userId}`;
     if (!target) return { error: "User not found." };
     if (target.role === role) return { message: `${target.name} is already ${role === "admin" ? "an admin" : `a ${ROLE_LABEL[role].toLowerCase()}`}.` };

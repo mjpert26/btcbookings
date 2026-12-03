@@ -259,7 +259,7 @@ describe("n8n/sf-lead-create.json: Verify Signature and Find Existing Lead", () 
     const [base, query] = url.split("?q=");
     expect(base).toBe("https://bigthink.my.salesforce.com/services/data/v60.0/query");
     expect(decodeURIComponent(query)).toBe(
-      "SELECT Id, Email, IsConverted, Status, OwnerId, csbs__ISO__c, CreatedDate FROM Lead WHERE Email = 'o\\'brien\\\\x@example.com' ORDER BY CreatedDate DESC LIMIT 5",
+      "SELECT Id, Email, IsConverted, Status, OwnerId, csbs__ISO__c, CreatedDate FROM Lead WHERE Email = 'o\\'brien\\\\x@example.com' ORDER BY CreatedDate DESC, Id DESC LIMIT 5",
     );
   });
 
@@ -626,7 +626,7 @@ describe("n8n/sf-lead-create.json: Verify Signature partner fields", () => {
     expect(v.partnerCheckKey).toBe(`btc-scheduler:partner-check:${BOOKING}`);
     expect(v.leadLogKey).toBe(`btc-scheduler:lead-log:${BOOKING}`);
     expect(v.partnerLeadSoql).toBe(
-      "SELECT Id, Email, Phone, Last_Note__c, CreatedDate FROM Lead WHERE IsConverted = false AND (Email = 'o\\'brien\\\\x@example.com' OR Phone = '+1 305-555-0100') ORDER BY CreatedDate DESC LIMIT 10",
+      "SELECT Id, Email, Phone, Last_Note__c, CreatedDate FROM Lead WHERE IsConverted = false AND (Email = 'o\\'brien\\\\x@example.com' OR Phone = '+1 305-555-0100') ORDER BY CreatedDate DESC, Id DESC LIMIT 200",
     );
     expect(v.partnerOppSoql).toBe(
       "SELECT OpportunityId, Opportunity.Last_Note_Days__c, Opportunity.CreatedDate FROM OpportunityContactRole WHERE Contact.Email = 'o\\'brien\\\\x@example.com' OR Contact.Phone = '+1 305-555-0100' ORDER BY Opportunity.CreatedDate DESC LIMIT 1",
@@ -640,10 +640,21 @@ describe("n8n/sf-lead-create.json: Verify Signature partner fields", () => {
       const w = (await verify(withOptions({ partnerDuplicateCheck: true }, { mobilePhone: phone }))) as Verified;
       expect(w.ok, String(phone)).toBe(true);
       expect(w.partnerLeadSoql, String(phone)).toBe(
-        "SELECT Id, Email, Phone, Last_Note__c, CreatedDate FROM Lead WHERE IsConverted = false AND (Email = 'ana@example.com') ORDER BY CreatedDate DESC LIMIT 10",
+        "SELECT Id, Email, Phone, Last_Note__c, CreatedDate FROM Lead WHERE IsConverted = false AND (Email = 'ana@example.com') ORDER BY CreatedDate DESC, Id DESC LIMIT 200",
       );
       expect(w.partnerOppSoql, String(phone)).not.toContain("Phone");
     }
+  });
+
+  it("orders the partner Lead query like Find Existing Lead, so both pick the same Lead", async () => {
+    const v = (await verify(withOptions({ partnerDuplicateCheck: true }))) as Verified & { inviteeEmailEsc: string };
+    const existing = decodeURIComponent(render(node("Find Existing Lead").parameters.url as string, { "Verify Signature": v }).split("?q=")[1]);
+    const order = (soql: string) => /ORDER BY (.+) LIMIT \d+$/.exec(soql)?.[1];
+    // CreatedDate has one-second precision; the Id breaks ties in the same direction in both queries.
+    expect(order(existing)).toBe("CreatedDate DESC, Id DESC");
+    expect(order(v.partnerLeadSoql as string)).toBe(order(existing));
+    // Phone-only matches must not crowd the email match out of the result.
+    expect(Number(/LIMIT (\d+)$/.exec(v.partnerLeadSoql as string)?.[1])).toBeGreaterThanOrEqual(200);
   });
 
   it("sends no partner queries when the option is off", async () => {
@@ -665,6 +676,12 @@ describe("n8n/sf-lead-create.json: Classify Partner Check", () => {
     const r = await classify(records(leadRow(LEAD2, "other@example.com", 1), leadRow(LEAD, "Ana@Example.com", 10)));
     expect(r).toEqual({ kind: "lead_stale", recordType: "lead", recordId: LEAD, noteDays: 10, matchedBy: "email", error: null, retryable: false });
     expect(await classify(records(leadRow(LEAD2, "other@example.com", 2)))).toMatchObject({ kind: "lead_recent", recordId: LEAD2, matchedBy: "phone" });
+  });
+
+  it("finds the email match behind many newer phone-only matches", async () => {
+    const phoneOnly = Array.from({ length: 150 }, (_, i) => leadRow(`00QHp00000Ph${String(i).padStart(3, "0")}IAA`, `other${i}@example.com`, 1));
+    const r = await classify(records(...phoneOnly, leadRow(LEAD, "ana@example.com", 10)));
+    expect(r).toMatchObject({ kind: "lead_stale", recordId: LEAD, matchedBy: "email" });
   });
 
   it("uses the 3-day Lead and 7-day Opportunity windows, inclusive", async () => {

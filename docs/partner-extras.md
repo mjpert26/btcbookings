@@ -64,7 +64,7 @@ When the email job runs it skips (job succeeds with `result.skipped`) when the b
 
 Runs in **BTC Scheduler - SF Lead Create** right after Get SF Token, when `options.partnerDuplicateCheck` is true:
 
-- **Lead:** `SELECT Id, Email, Phone, Last_Note__c, CreatedDate FROM Lead WHERE IsConverted = false AND (Email = '<email>' OR Phone = '<phone>') ORDER BY CreatedDate DESC LIMIT 10`. Any status counts. An email match is preferred over a phone-only match; among equals the newest wins (the same Lead that the match path then updates).
+- **Lead:** `SELECT Id, Email, Phone, Last_Note__c, CreatedDate FROM Lead WHERE IsConverted = false AND (Email = '<email>' OR Phone = '<phone>') ORDER BY CreatedDate DESC, Id DESC LIMIT 200`. Any status counts. An email match is preferred over a phone-only match; among equals the newest wins. Find Existing Lead uses the same order (`CreatedDate DESC, Id DESC`, the Id breaking ties within a second), so an email match is the Lead that the match path then updates. The limit of 200 keeps newer phone-only matches from crowding the email match out of the result; with 200 or more newer open Leads on the same phone the check falls back to the newest phone match.
 - **Opportunity** (used only when no Lead matched): `SELECT OpportunityId, Opportunity.Last_Note_Days__c, Opportunity.CreatedDate FROM OpportunityContactRole WHERE Contact.Email = '<email>' OR Contact.Phone = '<phone>' ORDER BY Opportunity.CreatedDate DESC LIMIT 1`. Any stage counts.
 - The email is the invitee's (`lead.Email`, lowercased). The phone is the invitee's phone (`mobilePhone`), compared exactly. The phone condition is left out when the phone is blank, has fewer than 10 national digits or is one repeated digit (for example `+10000000000`). Both values are escaped for SOQL (backslash first, then the quote).
 - **Thresholds** (Merge Engine windows, inclusive): a Lead whose `Last_Note__c` is 3 days or less is `lead_recent`, otherwise `lead_stale` (a missing value counts as stale). An Opportunity whose `Last_Note_Days__c` is 7 days or less is `opp_recent`, otherwise `opp_stale`. No match is `none`.
@@ -125,7 +125,7 @@ Empty values are left out. `Lead__c`, `Prior_ISO__c` and `OwnerId` are not set (
 |---|---|---|
 | D1 | Email and phone are SOQL-escaped (backslash first, then the quote). | The legacy queries are not escaped; an apostrophe breaks them. |
 | D2 | No phone condition for a blank, short or placeholder phone. | Legacy `Phone = ''` matches tens of thousands of open Leads, `LIKE ''` is invalid SOQL, and some Leads carry placeholder numbers. |
-| D3 | Deterministic choice: newest first, email match preferred over phone-only. | Legacy `LIMIT 1` without ORDER BY picks an arbitrary row. The choice equals the Lead the match path updates. |
+| D3 | Deterministic choice: newest first (`CreatedDate DESC, Id DESC`, up to 200 rows), email match preferred over phone-only. | Legacy `LIMIT 1` without ORDER BY picks an arbitrary row. Find Existing Lead uses the same order, so the email match equals the Lead the match path updates. |
 | D4 | The phone is compared with `=` to the invitee's phone. | BTC Scheduler has no positional answers; `LIKE` without wildcards behaves the same. |
 | D5 | The lookups select only the fields the decision needs. | Data minimization. |
 | D6 | The notice is sent after the lead outcome is recorded, through the outbox with retries. A failed send never blocks or undoes the Lead. | Legacy sent before Create Lead, and a failed send stopped the run before the Lead was created. |

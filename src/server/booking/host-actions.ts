@@ -1,5 +1,5 @@
 import "server-only";
-import { service, withUser } from "@/server/db/client";
+import { actorId, service, withUser, type DbActor } from "@/server/db/client";
 import { enqueue } from "@/server/jobs/queue";
 import { writeBookingAudit } from "@/server/booking/audit";
 import type { JobPayloads } from "@/server/jobs/kinds";
@@ -25,8 +25,10 @@ export type HostCancelResult =
  * Step 2 is idempotent (active=false, unique job idempotency keys), so if it fails after
  * step 1 committed, calling this function again completes the cancellation.
  */
-export async function cancelBookingAsHost(actorUserId: string, bookingId: string, reason: string | null): Promise<HostCancelResult> {
-  const step1 = await withUser(actorUserId, async (tx) => {
+export async function cancelBookingAsHost(actor: DbActor, bookingId: string, reason: string | null): Promise<HostCancelResult> {
+  const actorUserId = actorId(actor);
+  // Pass the signed-in user from the web so that an admin signed in as them is recorded.
+  const step1 = await withUser(actor, async (tx) => {
     const [b] = await tx<{ id: string; status: string; cancelled_by: string | null; import_source: string | null }[]>`
       select id, status, cancelled_by, import_source from app.bookings where id = ${bookingId}
     `;

@@ -27,7 +27,7 @@ export default async function AdminTimeOffPage({ searchParams }: { searchParams:
   const selected = typeof raw === "string" && isUuid(raw) ? raw : null;
   const now = new Date();
 
-  const data = await withUser(viewer.id, async (tx) => {
+  const data = await withUser(viewer, async (tx) => {
     const users = await tx<{ id: string; name: string; email: string }[]>`
       select id, name, email from app.users where is_active order by name, email limit 1000
     `;

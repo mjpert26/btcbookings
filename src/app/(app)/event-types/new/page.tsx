@@ -13,7 +13,7 @@ export const metadata: Metadata = { title: "New event type" };
 export default async function NewEventTypePage({ searchParams }: { searchParams: Promise<{ team?: string }> }) {
   const user = await requireUser();
   const sp = await searchParams;
-  const { teams, schedules } = await withUser(user.id, async (tx) => ({
+  const { teams, schedules } = await withUser(user, async (tx) => ({
     teams: await manageableTeams(tx),
     schedules: await scheduleOptions(tx, null),
   }));

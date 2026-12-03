@@ -16,7 +16,7 @@ const SOURCE_LABELS: Record<string, string> = {
 
 export default async function TeamsPage() {
   const user = await requireUser();
-  const teams = await withUser(user.id, (tx) => tx<
+  const teams = await withUser(user, (tx) => tx<
     { id: string; name: string; slug: string; description: string | null; membership_source: string; my_status: string | null; is_team_admin: boolean }[]
   >`
     select t.id, t.name, t.slug, t.description, t.membership_source,

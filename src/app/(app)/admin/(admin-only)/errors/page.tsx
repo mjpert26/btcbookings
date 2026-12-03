@@ -43,7 +43,7 @@ export default async function ErrorsPage({ searchParams }: { searchParams: Promi
   const f = filters.parse({ source: raw.source || undefined, status: raw.status || undefined, page: raw.page || undefined });
   const zone = user.timezone;
 
-  const { rows, unresolved } = await withUser(user.id, async (tx) => ({
+  const { rows, unresolved } = await withUser(user, async (tx) => ({
     rows: await listErrors(tx, { source: f.source, status: f.status, limit: PAGE + 1, offset: (f.page - 1) * PAGE }),
     unresolved: await countUnresolvedErrors(tx),
   }));

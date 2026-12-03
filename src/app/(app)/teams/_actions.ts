@@ -43,7 +43,7 @@ export async function addMemberAction(teamId: string, _prev: ActionState, fd: Fo
   }
   let res;
   try {
-    res = await audited(() => addManualMember(user, teamId, email));
+    res = await audited(() => addManualMember(user, teamId, email), user);
   } catch (err) {
     return adminError(err, { email: "Check this address." });
   }
@@ -61,7 +61,7 @@ export async function setMemberStatusAction(teamId: string, _prev: ActionState, 
   const note = str(fd, "note").slice(0, 500) || undefined;
   let res;
   try {
-    res = await audited(() => manualMemberOverride(user, memberId, status, note, { teamId, checkOnboarding: true }));
+    res = await audited(() => manualMemberOverride(user, memberId, status, note, { teamId, checkOnboarding: true }), user);
   } catch (err) {
     return adminError(err);
   }
@@ -82,7 +82,7 @@ export async function removeMemberAction(teamId: string, _prev: ActionState, fd:
   const memberId = str(fd, "memberId");
   if (!isUuid(teamId) || !isUuid(memberId)) return fail("Invalid request.");
   try {
-    await audited(() => removeManualMember(user, memberId, { teamId }));
+    await audited(() => removeManualMember(user, memberId, { teamId }), user);
   } catch (err) {
     return adminError(err);
   }
@@ -112,7 +112,7 @@ export async function updateMemberAction(teamId: string, _prev: ActionState, fd:
   if (!parsed.success) return invalid(parsed.error);
   const v = parsed.data;
   const ipHash = await requestIpHash();
-  const res = await withUser(user.id, async (tx) => {
+  const res = await withUser(user, async (tx) => {
     if (!(await assertTeamAdmin(tx, teamId))) return "forbidden" as const;
     const [before] = await tx<{ weight: number; priority_tier: number; daily_cap: number | null }[]>`
       select weight, priority_tier, daily_cap from app.team_members where id = ${v.memberId} and team_id = ${teamId}
@@ -152,7 +152,7 @@ export async function saveTeamSettingsAction(teamId: string, _prev: ActionState,
   if (!parsed.success) return invalid(parsed.error);
   const v = parsed.data;
   const ipHash = await requestIpHash();
-  const res = await withUser(user.id, async (tx) => {
+  const res = await withUser(user, async (tx) => {
     const [before] = await tx<{ outlook_conflict_policy: string; removal_policy: string; mass_removal_threshold_pct: number }[]>`
       select outlook_conflict_policy, removal_policy, mass_removal_threshold_pct from app.teams where id = ${teamId}
     `;
@@ -188,7 +188,7 @@ export async function addTeamAdminAction(teamId: string, _prev: ActionState, fd:
   if (!parsed.success) return invalid(parsed.error);
   const ipHash = await requestIpHash();
   try {
-    const res = await withUser(user.id, async (tx) => {
+    const res = await withUser(user, async (tx) => {
       const [target] = await tx<{ id: string; name: string }[]>`select id, name from app.users where email = ${parsed.data.email} and is_active`;
       if (!target) return null;
       await tx`insert into app.team_admins (team_id, user_id) values (${teamId}, ${target.id})`;
@@ -210,7 +210,7 @@ export async function removeTeamAdminAction(teamId: string, _prev: ActionState, 
   const userId = str(fd, "userId");
   if (!isUuid(userId)) return fail("Invalid request.");
   const ipHash = await requestIpHash();
-  const removed = await withUser(user.id, async (tx) => {
+  const removed = await withUser(user, async (tx) => {
     const rows = await tx`delete from app.team_admins where team_id = ${teamId} and user_id = ${userId} returning user_id`;
     if (rows.length) await writeAudit(tx, { actorUserId: user.id, action: "team.admin_remove", entityType: "team", entityId: teamId, before: { userId }, ipHash });
     return rows.length > 0;

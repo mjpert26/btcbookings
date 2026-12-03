@@ -27,7 +27,7 @@ export default async function EditEventTypePage({ params, searchParams }: { para
   const sp = await searchParams;
   if (!isUuid(id)) notFound();
 
-  const data = await withUser(user.id, async (tx) => {
+  const data = await withUser(user, async (tx) => {
     if (!(await canWrite(tx, id))) return null;
     const bundle = await loadBundle(tx, id);
     if (!bundle) return null;

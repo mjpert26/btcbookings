@@ -37,7 +37,7 @@ export const metadata: Metadata = { title: "Admin" };
 
 export default async function AdminPage() {
   const user = await requireAdmin();
-  const data = await withUser(user.id, async (tx) => {
+  const data = await withUser(user, async (tx) => {
     const c = await loadAdminCounts(tx);
     const teams = await tx<{ id: string; name: string; membership_source: string; last_synced_at: Date | null; sync_health: string; queues: number; channels: number; open_alerts: number; members: number }[]>`
       select t.id, t.name, t.membership_source, t.last_synced_at, t.sync_health,

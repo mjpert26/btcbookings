@@ -42,7 +42,7 @@ export default async function SfJobsPage({ searchParams }: { searchParams: Promi
   });
 
   // Failed or dead jobs the retry button would re-queue: all of them, or the filtered booking's.
-  const [problems] = await withUser(user.id, (tx) => tx<{ n: number }[]>`
+  const [problems] = await withUser(user, (tx) => tx<{ n: number }[]>`
     select count(*)::int as n from app.sf_lead_jobs
     where status in ('failed', 'dead') ${f.booking ? tx`and booking_id = ${f.booking}` : tx``}
   `);
@@ -50,7 +50,7 @@ export default async function SfJobsPage({ searchParams }: { searchParams: Promi
   // Display names for the listed jobs (the outbox view carries ids only).
   const bookingIds = [...new Set(jobs.map((j) => j.bookingId).filter((v): v is string => Boolean(v)))];
   const eventTypeIds = [...new Set(jobs.map((j) => j.eventTypeId).filter((v): v is string => Boolean(v)))];
-  const names = await withUser(user.id, async (tx) => {
+  const names = await withUser(user, async (tx) => {
     const invitees = bookingIds.length
       ? await tx<{ id: string; invitee_name: string }[]>`select id, invitee_name from app.bookings where id = any(${bookingIds}::uuid[])`
       : [];

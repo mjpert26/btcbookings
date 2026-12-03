@@ -199,7 +199,7 @@ export async function createEventTypeAction(_prev: ActionState, fd: FormData): P
 
   let id: string;
   try {
-    const result = await withUser(user.id, async (tx) => {
+    const result = await withUser(user, async (tx) => {
       if (teamId) {
         const [ok] = await tx<{ ok: boolean }[]>`select app.is_team_admin(${teamId}) as ok`;
         if (!ok?.ok) return { error: "You can only create event types for teams you manage." };
@@ -254,7 +254,7 @@ export async function updateEventTypeAction(id: string, _prev: ActionState, fd: 
   const smsReady = wantsSms(v) ? await smsChannelsAvailable() : true;
 
   try {
-    const res = await withUser(user.id, async (tx) => {
+    const res = await withUser(user, async (tx) => {
       if (!(await canWrite(tx, id))) return "not_found" as const;
       const bundle = await loadBundle(tx, id);
       if (!bundle) return "not_found" as const;
@@ -361,7 +361,7 @@ export async function deleteEventTypeAction(id: string): Promise<ActionState> {
   const user = await requireUser();
   if (!isUuid(id)) return fail("Event type not found.");
   try {
-    const res = await withUser(user.id, async (tx) => {
+    const res = await withUser(user, async (tx) => {
       if (!(await canWrite(tx, id))) return false;
       const [{ n }] = await tx<{ n: number }[]>`
         select count(*)::int as n from app.bookings
@@ -388,7 +388,7 @@ export async function createSpanishVariantAction(parentId: string): Promise<Acti
   if (!isUuid(parentId)) return fail("Event type not found.");
   let childId: string | null = null;
   try {
-    childId = await withUser(user.id, async (tx) => {
+    childId = await withUser(user, async (tx) => {
       if (!(await canWrite(tx, parentId))) return null;
       const [p] = await tx<{ id: string; language: string; parent_event_type_id: string | null }[]>`
         select id, language, parent_event_type_id from app.event_types where id = ${parentId}
@@ -439,7 +439,7 @@ export async function toggleOverrideAction(childId: string, _prev: ActionState, 
   const { group, override } = parsed.data;
   if (group === "sf_settings" && user.role !== "admin") return fail("Only admins can change Salesforce inheritance.");
 
-  const res = await withUser(user.id, async (tx) => {
+  const res = await withUser(user, async (tx) => {
     if (!(await canWrite(tx, childId))) return "not_found" as const;
     const [c] = await tx<{ parent_event_type_id: string | null; overrides: string[] }[]>`
       select parent_event_type_id, overrides from app.event_types where id = ${childId}

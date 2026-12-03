@@ -26,7 +26,7 @@ export default async function TeamSyncPage({ params, searchParams }: { params: P
   const sp = await searchParams;
   if (!isUuid(id)) notFound();
 
-  const data = await withUser(user.id, async (tx) => {
+  const data = await withUser(user, async (tx) => {
     const [team] = await tx<{ id: string; name: string; membership_source: string; removal_policy: string; mass_removal_threshold_pct: number; last_synced_at: Date | null; sync_health: string; sync_error: string | null }[]>`
       select id, name, membership_source, removal_policy, mass_removal_threshold_pct, last_synced_at, sync_health, sync_error
       from app.teams where id = ${id}

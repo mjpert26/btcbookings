@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { requireAdmin } from "@/server/auth/session";
+import { requireAdmin, type SessionUser } from "@/server/auth/session";
 import { withUser } from "@/server/db/client";
 import {
   applySfSettingsBulk,
@@ -82,8 +82,8 @@ const settingsSchema = z
   });
 
 /** Question keys a mapping may refer to: the variant's own questions, or the parent's when inherited. */
-async function questionSources(userId: string, eventTypeId: string, parentId: string | null): Promise<Set<string>> {
-  return withUser(userId, async (tx) => {
+async function questionSources(user: SessionUser, eventTypeId: string, parentId: string | null): Promise<Set<string>> {
+  return withUser(user, async (tx) => {
     let owner = eventTypeId;
     if (parentId) {
       const [et] = await tx<{ overrides: string[] }[]>`select overrides from app.event_types where id = ${eventTypeId}`;
@@ -177,7 +177,7 @@ export async function saveSfSettingsAction(eventTypeId: string, _prev: ActionSta
     if (view.isVariant && !view.overridesParent) {
       return fail("This variant inherits Salesforce settings from its parent. Turn off inheritance first.");
     }
-    const qKeys = await questionSources(user.id, eventTypeId, view.parentEventTypeId);
+    const qKeys = await questionSources(user, eventTypeId, view.parentEventTypeId);
     const badIndex = v.fieldMapping.findIndex((m) => !builtins.has(m.source) && !qKeys.has(m.source));
     if (badIndex >= 0) {
       const src = v.fieldMapping[badIndex].source;

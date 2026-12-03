@@ -31,7 +31,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const user = await requireUser();
   const sp = await searchParams;
 
-  const data = await withUser(user.id, async (tx) => {
+  const data = await withUser(user, async (tx) => {
     const upcoming = await tx<Upcoming[]>`
       select b.id, b.start_at, b.end_at, b.status, b.invitee_name, b.location_type, et.name as event_type_name
       from app.bookings b

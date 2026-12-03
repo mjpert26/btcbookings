@@ -65,7 +65,7 @@ export default async function BookingDetailPage({ params }: { params: Promise<{ 
   if (!isUuid(id)) notFound();
   const isAdmin = user.role === "admin";
 
-  const data = await withUser(user.id, async (tx) => {
+  const data = await withUser(user, async (tx) => {
     const [b] = await tx<Booking[]>`
       select b.id, b.event_type_id, et.name as event_type_name, b.language, b.status, b.start_at, b.end_at,
              b.invitee_name, b.invitee_email, b.invitee_phone, b.invitee_timezone, b.location_type, b.location_detail,

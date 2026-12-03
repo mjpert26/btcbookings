@@ -117,7 +117,7 @@ export default async function VariantsPage({ params, searchParams }: { params: P
   if (!isUuid(id)) notFound();
   const isAdmin = user.role === "admin";
 
-  const data = await withUser(user.id, async (tx) => {
+  const data = await withUser(user, async (tx) => {
     if (!(await canWrite(tx, id))) return null;
     const parent = await loadBundle(tx, id);
     if (!parent) return null;

@@ -33,7 +33,7 @@ function timeZones(current: string): string[] {
 export default async function AvailabilityPage() {
   const user = await requireUser();
   const now = new Date();
-  const data = await withUser(user.id, async (tx) => {
+  const data = await withUser(user, async (tx) => {
     const [schedule] = await tx<{ id: string; timezone: string; weekly_rules: unknown }[]>`
       select id, timezone, weekly_rules from app.availability_schedules where owner_user_id = ${user.id} and is_default
     `;

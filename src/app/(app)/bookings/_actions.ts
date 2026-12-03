@@ -18,7 +18,7 @@ export async function cancelBookingAction(_prev: ActionState, fd: FormData): Pro
   const parsed = cancelSchema.safeParse({ bookingId: str(fd, "bookingId"), reason: str(fd, "reason") || undefined });
   if (!parsed.success) return invalid(parsed.error);
   // The booking.cancel audit entry records the request's ip hash.
-  const res = await audited(() => cancelBookingAsHost(user.id, parsed.data.bookingId, parsed.data.reason ?? null));
+  const res = await audited(() => cancelBookingAsHost(user, parsed.data.bookingId, parsed.data.reason ?? null), user);
   if (!res.ok) {
     return fail(
       res.reason === "not_found"

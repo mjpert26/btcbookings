@@ -65,7 +65,7 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
   const fromAt = from.startOf("day").toJSDate();
   const toAt = to.plus({ days: 1 }).startOf("day").toJSDate();
 
-  const data = await withUser(user.id, async (tx) => {
+  const data = await withUser(user, async (tx) => {
     const [team] = await tx<Team[]>`
       select id, name, slug, description, membership_source, outlook_conflict_policy, removal_policy,
              mass_removal_threshold_pct, last_synced_at, sync_health, app.is_team_admin(id) as is_team_admin

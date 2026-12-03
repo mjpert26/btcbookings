@@ -22,7 +22,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
   const q = ((await searchParams).q ?? "").trim().slice(0, 100);
   const like = `%${q.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
 
-  const { users, adminCount, linkRequests, upcoming } = await withUser(user.id, async (tx) => {
+  const { users, adminCount, linkRequests, upcoming } = await withUser(user, async (tx) => {
     const users = await tx<{ id: string; name: string; email: string; role: string; is_active: boolean; last_login_at: Date | null; calendar: string | null; seeded: boolean }[]>`
       select u.id, u.name, u.email, u.role, u.is_active, u.last_login_at, cc.status as calendar,
              exists (select 1 from app.admin_seeds s where s.email = u.email) as seeded

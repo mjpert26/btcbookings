@@ -16,7 +16,8 @@ import { ADMIN_OVERRIDE_REASON, normalizeQueueId, type MemberStatus } from "@/se
  * same transaction. The admin UI calls these from server actions.
  */
 
-export type Actor = { id: string; role: "user" | "admin" | "manager" };
+/** The caller. `impersonator` is the admin signed in as them, recorded on audit entries by withUser(). */
+export type Actor = { id: string; role: "user" | "admin" | "manager"; impersonator?: { id: string } | null };
 
 export type SyncAdminErrorCode = "forbidden" | "not_found" | "invalid" | "conflict";
 
@@ -54,7 +55,7 @@ export async function linkQueue(
 ): Promise<{ id: string; queueId: string }> {
   const id18 = parseQueueId(queueId);
   const name = queueName?.trim().slice(0, 200) || null;
-  return withUser(actor.id, async (tx) => {
+  return withUser(actor, async (tx) => {
     await requireAdmin(tx);
     const [team] = await tx`select id from app.teams where id = ${teamId}`;
     if (!team) throw new SyncAdminError("not_found", "team not found");
@@ -78,7 +79,7 @@ export async function linkQueue(
 
 export async function unlinkQueue(actor: Actor, teamId: string, queueId: string): Promise<void> {
   const id18 = parseQueueId(queueId);
-  await withUser(actor.id, async (tx) => {
+  await withUser(actor, async (tx) => {
     await requireAdmin(tx);
     const rows = await tx<{ queue_name: string | null; last_member_count: number | null }[]>`
       delete from app.team_sf_queues where team_id = ${teamId} and queue_id = ${id18}
@@ -113,7 +114,7 @@ export async function setTeamSyncSettings(actor: Actor, teamId: string, settings
   const parsed = settingsSchema.safeParse(settings);
   if (!parsed.success) throw new SyncAdminError("invalid", parsed.error.issues.map((i) => i.message).join("; "));
   const s = parsed.data;
-  return withUser(actor.id, async (tx) => {
+  return withUser(actor, async (tx) => {
     await requireAdmin(tx);
     type Row = { membership_source: string; removal_policy: string; mass_removal_threshold_pct: number };
     const [before] = await tx<Row[]>`
@@ -158,7 +159,7 @@ export async function resolveAlert(
   alertId: string,
   opts: { approveMassRemoval?: boolean } = {},
 ): Promise<{ teamId: string | null; kind: string; approved: boolean }> {
-  return withUser(actor.id, async (tx) => {
+  return withUser(actor, async (tx) => {
     await requireAdmin(tx);
     const [alert] = await tx<{ id: string; team_id: string | null; kind: string }[]>`
       update app.sync_alerts set resolved_at = now(), resolved_by = ${actor.id}
@@ -275,7 +276,7 @@ export async function manualMemberOverride(
   opts: MemberOverrideOptions = {},
 ): Promise<MemberOverrideResult> {
   const requested = statusSchema.parse(status);
-  return withUser(actor.id, async (tx) => {
+  return withUser(actor, async (tx) => {
     const m = await lockMemberForChange(tx, teamMemberId, opts.teamId);
     const newStatus: MemberStatus =
       requested === "active" && opts.checkOnboarding ? await activationStatus(tx, m.user_id) : requested;
@@ -330,7 +331,7 @@ export async function addManualMember(
     throw new SyncAdminError("invalid", `only company email addresses can be added (${domains.join(", ")})`);
   }
   try {
-    return await withUser(actor.id, async (tx) => {
+    return await withUser(actor, async (tx) => {
       const [ok] = await tx<{ ok: boolean }[]>`select app.is_team_admin(${teamId}::uuid) as ok`;
       if (!ok?.ok) throw new SyncAdminError("forbidden", "team admin role required");
       const [team] = await tx<{ membership_source: string }[]>`select membership_source from app.teams where id = ${teamId}`;
@@ -381,7 +382,7 @@ export async function removeManualMember(
   teamMemberId: string,
   opts: { teamId?: string } = {},
 ): Promise<{ membershipEventId: string }> {
-  return withUser(actor.id, async (tx) => {
+  return withUser(actor, async (tx) => {
     const m = await lockMemberForChange(tx, teamMemberId, opts.teamId);
     if (m.source !== "manual") throw new SyncAdminError("invalid", "queue members cannot be removed; pause them instead");
     const [future] = await tx<{ n: number }[]>`
@@ -449,7 +450,7 @@ export async function createTeam(actor: Actor, input: CreateTeamInput): Promise<
   const t = parsed.data;
   const id = randomUUID();
   try {
-    await withUser(actor.id, async (tx) => {
+    await withUser(actor, async (tx) => {
       await requireAdmin(tx);
       await tx`
         insert into app.teams (id, name, slug, description, membership_source)
@@ -487,7 +488,7 @@ export async function requestSyncNow(
   teamId: string,
   opts: { fetch?: typeof fetch; timeoutMs?: number } = {},
 ): Promise<SyncNowResult> {
-  const queueIds = await withUser(actor.id, async (tx) => {
+  const queueIds = await withUser(actor, async (tx) => {
     const [row] = await tx<{ ok: boolean }[]>`select app.is_team_admin(${teamId}::uuid) as ok`;
     if (!row?.ok) throw new SyncAdminError("forbidden", "team admin role required");
     const rows = await tx<{ queue_id: string }[]>`
@@ -496,7 +497,7 @@ export async function requestSyncNow(
     return rows.map((r) => r.queue_id);
   });
   const result = await sendSyncNow(teamId, queueIds, opts);
-  await withUser(actor.id, (tx) =>
+  await withUser(actor, (tx) =>
     writeAudit(tx, {
       actorUserId: actor.id,
       action: "team.sync_now_requested",

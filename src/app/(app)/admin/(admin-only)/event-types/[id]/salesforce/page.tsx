@@ -48,7 +48,7 @@ export default async function SalesforceSettingsPage({ params }: { params: Promi
   const { id } = await params;
   if (!isUuid(id)) notFound();
 
-  const data = await withUser(user.id, async (tx) => {
+  const data = await withUser(user, async (tx) => {
     const bundle = await loadBundle(tx, id);
     if (!bundle) return null;
     const parent = bundle.eventType.parent_event_type_id ? await loadBundle(tx, bundle.eventType.parent_event_type_id) : null;

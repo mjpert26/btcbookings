@@ -19,7 +19,8 @@ import {
  * additionally require app.is_team_admin(team_id), which is true for global admins.
  */
 
-export type BrandingActor = { id: string };
+/** The caller. `impersonator` is the admin signed in as them, recorded on audit entries by withUser(). */
+export type BrandingActor = { id: string; impersonator?: { id: string } | null };
 
 export type TeamBrandingErrorCode = "forbidden" | "not_found" | "invalid";
 
@@ -171,7 +172,7 @@ export async function getTeamBrandingForEdit(
   settings: PageSettings;
   logo: { contentType: string; byteSize: number; width: number | null; height: number | null; url: string; updatedAt: Date } | null;
 }> {
-  return withUser(actor.id, async (tx) => {
+  return withUser(actor, async (tx) => {
     await requireTeamAdmin(tx, teamId);
     const [team] = await tx<{ id: string; name: string; slug: string; page_settings: unknown }[]>`
       select id, name, slug, page_settings from app.teams where id = ${teamId}
@@ -203,7 +204,7 @@ export async function getTeamBrandingForEdit(
  */
 export async function savePageSettings(actor: BrandingActor, teamId: string, input: unknown): Promise<{ changed: boolean }> {
   const next = resolvePageSettings(parsePageSettings(input));
-  return withUser(actor.id, async (tx) => {
+  return withUser(actor, async (tx) => {
     const team = await requireTeamAdmin(tx, teamId);
     const before = resolvePageSettings(team.page_settings);
     const diff = changedFields(before, next);
@@ -230,7 +231,7 @@ export async function uploadTeamLogo(
   declaredType?: string | null,
 ): Promise<{ sha256: string; width: number | null; height: number | null; contentType: LogoContentType }> {
   const logo = validateLogo(file, declaredType);
-  return withUser(actor.id, async (tx) => {
+  return withUser(actor, async (tx) => {
     await requireTeamAdmin(tx, teamId);
     const [prev] = await tx<{ content_type: string; byte_size: number; sha256: string; width: number | null; height: number | null }[]>`
       select content_type, byte_size, sha256, width, height from app.team_logos where team_id = ${teamId} for update
@@ -262,7 +263,7 @@ export async function uploadTeamLogo(
 }
 
 export async function removeTeamLogo(actor: BrandingActor, teamId: string): Promise<{ removed: boolean }> {
-  return withUser(actor.id, async (tx) => {
+  return withUser(actor, async (tx) => {
     await requireTeamAdmin(tx, teamId);
     const [prev] = await tx<{ content_type: string; byte_size: number; sha256: string; width: number | null; height: number | null }[]>`
       select content_type, byte_size, sha256, width, height from app.team_logos where team_id = ${teamId}

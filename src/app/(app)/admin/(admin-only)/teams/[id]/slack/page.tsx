@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { requireAdmin } from "@/server/auth/session";
+import { requireAdmin, type SessionUser } from "@/server/auth/session";
 import { withUser } from "@/server/db/client";
 import { previewChannel, SlackAdminError, type PreviewResult } from "@/server/slack/admin";
 import { SLACK_NOT_CONFIGURED_MESSAGE, SlackNotConfiguredError } from "@/server/slack/client";
@@ -65,12 +65,12 @@ type ActionRow = { id: string; channel_config_id: string | null; email: string |
 type Preview = { ok: true; result: PreviewResult; names: Map<string, string> } | { ok: false; error: string };
 
 /** Runs previewChannel (reads the channel's real members from Slack) and resolves member names. */
-async function loadPreview(userId: string, channelConfigId: string): Promise<Preview> {
+async function loadPreview(user: SessionUser, channelConfigId: string): Promise<Preview> {
   try {
-    const result = await previewChannel(userId, channelConfigId);
+    const result = await previewChannel(user.id, channelConfigId);
     const ids = [...result.wouldAdd, ...result.wouldRemove, ...result.protectedKept, ...result.unresolved].map((m) => m.teamMemberId);
     const rows = ids.length
-      ? await withUser(userId, (tx) => tx<{ id: string; name: string }[]>`
+      ? await withUser(user, (tx) => tx<{ id: string; name: string }[]>`
           select tm.id, u.name from app.team_members tm join app.users u on u.id = tm.user_id where tm.id = any(${ids}::uuid[])
         `)
       : [];
@@ -90,7 +90,7 @@ export default async function TeamSlackPage({ params, searchParams }: { params: 
   if (!isUuid(id)) notFound();
   const previewId = sp.preview && isUuid(sp.preview) ? sp.preview : null;
 
-  const data = await withUser(user.id, async (tx) => {
+  const data = await withUser(user, async (tx) => {
     const [team] = await tx<{ id: string; name: string }[]>`select id, name from app.teams where id = ${id}`;
     if (!team) return null;
     const channels = await tx<Channel[]>`
@@ -120,7 +120,7 @@ export default async function TeamSlackPage({ params, searchParams }: { params: 
   if (!data) notFound();
   const { team, channels, actions, usergroup, usergroupActions } = data;
   const preview = previewId ? channels.find((c) => c.id === previewId) : undefined;
-  const previewData = preview ? await loadPreview(user.id, preview.id) : null;
+  const previewData = preview ? await loadPreview(user, preview.id) : null;
 
   return (
     <>

@@ -19,7 +19,7 @@ export const metadata: Metadata = { title: "Sync status" };
  */
 export default async function SyncStatusPage() {
   const user = await requireAdmin();
-  const { teams, unlinkedTeams } = await withUser(user.id, (tx) => loadSyncStatus(tx));
+  const { teams, unlinkedTeams } = await withUser(user, (tx) => loadSyncStatus(tx));
 
   return (
     <>

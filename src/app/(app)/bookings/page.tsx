@@ -50,7 +50,7 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
   const toAt = f.to ? DateTime.fromISO(f.to, { zone }).plus({ days: 1 }).startOf("day").toJSDate() : null;
   const upcoming = f.tab === "upcoming";
 
-  const { rows, eventTypes, total } = await withUser(user.id, async (tx) => {
+  const { rows, eventTypes, total } = await withUser(user, async (tx) => {
     const where = tx`
       where ${upcoming ? tx`b.end_at >= now()` : tx`b.end_at < now()`}
         ${fromAt ? tx`and b.start_at >= ${fromAt}` : tx``}

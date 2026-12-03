@@ -47,7 +47,7 @@ export async function saveBrandingAction(teamId: string, _prev: ActionState, fd:
   for (const key of Object.keys(input)) if (input[key] === undefined) delete input[key];
   let res;
   try {
-    res = await audited(() => savePageSettings(user, teamId, input));
+    res = await audited(() => savePageSettings(user, teamId, input), user);
   } catch (err) {
     return brandingError(err);
   }
@@ -64,7 +64,7 @@ export async function uploadLogoAction(teamId: string, _prev: ActionState, fd: F
   if (file.size > LOGO_MAX_BYTES) return fail("The logo must be 512 KB or smaller.", { logo: "The logo must be 512 KB or smaller." });
   const bytes = new Uint8Array(await file.arrayBuffer());
   try {
-    await audited(() => uploadTeamLogo(user, teamId, bytes, file.type));
+    await audited(() => uploadTeamLogo(user, teamId, bytes, file.type), user);
   } catch (err) {
     return brandingError(err, "logo");
   }
@@ -77,7 +77,7 @@ export async function removeLogoAction(teamId: string): Promise<ActionState> {
   if (!isUuid(teamId)) return fail("Team not found.");
   let res;
   try {
-    res = await audited(() => removeTeamLogo(user, teamId));
+    res = await audited(() => removeTeamLogo(user, teamId), user);
   } catch (err) {
     return brandingError(err);
   }

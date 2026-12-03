@@ -21,7 +21,7 @@ export async function setErrorResolvedAction(_prev: ActionState, fd: FormData): 
 
   let res;
   try {
-    res = await withAuditContext({ ipHash, via: "web" }, () => withUser(user.id, (tx) => setErrorResolved(tx, user.id, parsed.data.id, resolved)));
+    res = await withAuditContext({ ipHash, via: "web" }, () => withUser(user, (tx) => setErrorResolved(tx, user.id, parsed.data.id, resolved)));
   } catch (err) {
     // A new occurrence opened an entry with the same fingerprint while this one was being reopened.
     if (pgCode(err) === "23505") return fail("This error has happened again since it was resolved. The newer entry is already open.");

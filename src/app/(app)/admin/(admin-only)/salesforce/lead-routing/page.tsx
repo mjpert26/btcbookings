@@ -51,7 +51,7 @@ const skipLog = (r: Pick<Row, "log_skipped_converted" | "lead_mode">) => r.log_s
  */
 export default async function LeadRoutingPage() {
   const user = await requireAdmin();
-  const rows = await withUser(user.id, (tx) => tx<Row[]>`
+  const rows = await withUser(user, (tx) => tx<Row[]>`
     select et.id, et.name, et.language, et.is_active, et.parent_event_type_id,
            (${SF_SETTINGS_OVERRIDE_KEY} = any (et.overrides)) as overrides_sf,
            u.name as owner_name, t.name as team_name,

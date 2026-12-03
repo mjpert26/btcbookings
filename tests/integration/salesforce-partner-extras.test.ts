@@ -666,6 +666,66 @@ describe("duplicate notices (partner_duplicate_check)", () => {
   });
 });
 
+describe("recent Lead protection on reschedules (D9)", () => {
+  const recent = (recordId = LEAD) => ({ kind: "lead_recent", recordType: "lead", recordId, noteDays: 1, matchedBy: "email" });
+
+  /** A first booking answered with `first`, then a reschedule; returns the reschedule's n8n request. */
+  async function rescheduleAfter(first: Record<string, unknown>) {
+    const p = await page({ dup: true });
+    const r1 = await book(p);
+    await runSf(mockFetch([reply(first)]));
+    const r2 = await rescheduleByInvitee(r1.token, { start: futureSlot(9, 16) });
+    const http = mockFetch([reply({ status: "updated", leadId: LEAD })]);
+    await runSf(http);
+    expect(http.calls).toHaveLength(1);
+    return { p, r1, r2, body: http.calls[0].body as { isReschedule: boolean; options: Record<string, unknown> } };
+  }
+
+  it("asks n8n to keep the owner and ISO of the Lead the first booking's check protected", async () => {
+    const { r1, r2, body } = await rescheduleAfter({ status: "updated", leadId: LEAD, partnerCheck: recent() });
+    expect((await partnerJobs()).map((j) => [j.booking_id, j.payload.template])).toEqual([[r1.bookingId, "partner_duplicate_lead_recent"]]);
+    expect(body).toMatchObject({ isReschedule: true, options: { partnerDuplicateCheck: false, partnerProtectLeadId: LEAD } });
+    expect((await sfJob(r2.bookingId)).result).toMatchObject({ status: "updated", isReschedule: true, partnerProtectLeadId: LEAD });
+    // The attempt log records a flag, not the Id.
+    const [attempt] = await sql<{ request_summary: { options: Record<string, unknown> } }[]>`
+      select a.request_summary from app.job_attempts a join app.jobs j on j.id = a.job_id where j.booking_id = ${r2.bookingId}`;
+    expect(attempt.request_summary.options).toMatchObject({ partnerProtectLeadId: true });
+
+    // A second reschedule still protects it.
+    const r3 = await rescheduleByInvitee(r2.token, { start: futureSlot(10, 15) });
+    const http = mockFetch([reply({ status: "updated", leadId: LEAD })]);
+    await runSf(http);
+    expect(http.calls[0].body).toMatchObject({ bookingId: r3.bookingId, options: { partnerProtectLeadId: LEAD } });
+    // No partner email for either reschedule.
+    expect(await partnerJobs()).toHaveLength(1);
+  });
+
+  it("keeps the protection after the duplicate check is turned off", async () => {
+    const p = await page({ dup: true });
+    const r1 = await book(p);
+    await runSf(mockFetch([reply({ status: "updated", leadId: LEAD, partnerCheck: recent() })]));
+    await sql`update app.event_type_sf_settings set partner_duplicate_check = false where event_type_id = ${p.ev.id}`;
+    await rescheduleByInvitee(r1.token, { start: futureSlot(9, 16) });
+    const http = mockFetch([reply({ status: "updated", leadId: LEAD })]);
+    await runSf(http);
+    expect(http.calls[0].body.options).toMatchObject({ partnerDuplicateCheck: false, partnerProtectLeadId: LEAD });
+  });
+
+  it("protects nothing when the first booking moved or created its Lead", async () => {
+    for (const first of [
+      { status: "updated", leadId: LEAD, partnerCheck: { ...recent(), kind: "lead_stale", noteDays: 21 } },
+      { status: "updated", leadId: LEAD, partnerCheck: recent(LEAD2) },
+      { status: "updated", leadId: LEAD },
+      { status: "created", leadId: LEAD, partnerCheck: recent() },
+    ]) {
+      await truncateAll(sql);
+      const { r2, body } = await rescheduleAfter(first);
+      expect(body.options, JSON.stringify(first)).toMatchObject({ partnerProtectLeadId: null });
+      expect((await sfJob(r2.bookingId)).result).not.toHaveProperty("partnerProtectLeadId");
+    }
+  });
+});
+
 describe("partner_email handler", () => {
   async function queued(o: PageOpts = {}) {
     const p = await page({ notify: true, to: ["partner@example.com", "ops@example.com"], bcc: ["audit@example.com"], replyTo: "reply@example.com", ...o });

@@ -249,6 +249,12 @@ export type LeadPayload = {
     logSkippedConverted: boolean;
     /** n8n runs the partner duplicate check before any write and returns partnerCheck. */
     partnerDuplicateCheck: boolean;
+    /**
+     * Reschedules only: the Lead whose owner and ISO the first booking's duplicate check kept
+     * (a recent Lead, D9). n8n keeps them again when the reschedule matches this Lead. Null
+     * otherwise.
+     */
+    partnerProtectLeadId: string | null;
   };
   /** The invitee's answer to a notes-style question, for the Meeting Booked note. */
   noteText: string | null;
@@ -291,6 +297,11 @@ export type LeadBuildInput = {
   partner?: { displayName: string } | null;
   /** True for the job of a rescheduled booking. */
   isReschedule?: boolean;
+  /**
+   * Reschedules only: the Lead the first booking's partner duplicate check protected
+   * (chainProtectedLeadId in src/server/salesforce/jobs.ts). Ignored for a first booking.
+   */
+  partnerProtectLeadId?: string | null;
   settings: Pick<
     SfSettingsRow,
     | "field_mapping"
@@ -499,6 +510,8 @@ export function buildLeadPayload(input: LeadBuildInput): LeadPayload {
       logSkippedConverted: settings.log_skipped_converted === true && settings.lead_mode !== "create",
       // Partners were notified at the first booking; reschedules get no duplicate notice.
       partnerDuplicateCheck: settings.partner_duplicate_check === true && !isReschedule,
+      // A reschedule does not run the check, so it carries the first booking's protection.
+      partnerProtectLeadId: isReschedule && isSalesforceId(input.partnerProtectLeadId, [ID_PREFIX.lead]) ? input.partnerProtectLeadId : null,
     },
     noteText: selectNoteText(input.answers, input.questions),
     sourceLabel: buildSourceLabel({ partnerName, eventTypeName: input.eventTypeName }),

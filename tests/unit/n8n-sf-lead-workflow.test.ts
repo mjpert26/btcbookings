@@ -926,6 +926,35 @@ describe("n8n/sf-lead-create.json: Build Writer Input with the partner check", (
   });
 });
 
+describe("n8n/sf-lead-create.json: recent Lead protection on a reschedule", () => {
+  const decision = { action: "update", created: false, leadId: LEAD, existingIso: "001Hp00002zzzzzIAA", effective_mode: "update", is_reschedule: true };
+  const reschedule = (options: Record<string, unknown>) => ({
+    payload: payload({ isReschedule: true, options: { createTask: false, createNote: false, setMeetingBookedFields: false, partnerDuplicateCheck: false, ...options } }),
+    inviteeEmail: "ana@example.com",
+  });
+
+  it("keeps the owner and ISO of the Lead the first booking's check protected", async () => {
+    const kept = await runCode("Build Writer Input", { "Verify Signature": reschedule({ partnerProtectLeadId: LEAD }), "Decide Action": decision });
+    expect(kept).toMatchObject({ lead_id: LEAD, iso_id: "", existing_iso: "", set_owner: false, is_reschedule: true });
+  });
+
+  it("moves any other Lead as before", async () => {
+    const unchanged = { iso_id: ISO, existing_iso: "001Hp00002zzzzzIAA", set_owner: true };
+    expect(await runCode("Build Writer Input", { "Verify Signature": reschedule({ partnerProtectLeadId: LEAD2 }), "Decide Action": decision })).toMatchObject(unchanged);
+    expect(await runCode("Build Writer Input", { "Verify Signature": reschedule({ partnerProtectLeadId: null }), "Decide Action": decision })).toMatchObject(unchanged);
+    expect(await runCode("Build Writer Input", { "Verify Signature": reschedule({}), "Decide Action": decision })).toMatchObject(unchanged);
+  });
+
+  it("accepts only a Lead Id or null", async () => {
+    const opts = (v: unknown) => payload({ isReschedule: true, options: { partnerProtectLeadId: v } });
+    expect((await verify(opts(LEAD))).ok).toBe(true);
+    expect((await verify(opts(null))).ok).toBe(true);
+    for (const bad of ["001Hp00002abcdeIAA", "00Q' OR Id != '", 42, true]) {
+      expect((await verify(opts(bad))).response?.error, String(bad)).toMatch(/options\.partnerProtectLeadId/);
+    }
+  });
+});
+
 describe("n8n/sf-lead-create.json: Replay Stored Result with the partner check", () => {
   it("reads the record from Idempotency Lookup and returns the stored partner check when the option is on", async () => {
     const stored = JSON.stringify({ kind: "lead_recent", recordType: "lead", recordId: LEAD, noteDays: 1, matchedBy: "phone", error: null, retryable: false });

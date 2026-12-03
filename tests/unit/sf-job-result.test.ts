@@ -62,6 +62,13 @@ describe("leadJobResultLines", () => {
     ).toEqual(["Meeting Booked email: not sent (no_new_lead)", "Duplicate notice: not sent (reattributed)"]);
   });
 
+  it("shows the Lead a reschedule kept with its owner and ISO", () => {
+    expect(leadJobResultLines({ status: "updated", leadId: LEAD, isReschedule: true, partnerProtectLeadId: LEAD })).toEqual([
+      `Duplicate check: kept the owner and ISO of ${LEAD} (protected at the first booking)`,
+    ]);
+    expect(leadJobResultLines({ partnerProtectLeadId: "" })).toEqual([]);
+  });
+
   it("lists the lines in a fixed order", () => {
     expect(
       leadJobResultLines({

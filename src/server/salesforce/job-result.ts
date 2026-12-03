@@ -3,9 +3,9 @@ import type { PartnerCheck, PartnerEmailFamily, PartnerEmailTemplate } from "@/s
 /**
  * Readable lines for an sf_lead_create job result on Admin > Salesforce jobs: why the job
  * skipped the booking, the problems n8n reported (for example a failed Skipped Converted log
- * row), what the partner duplicate check found and the partner emails the outcome queued
- * (docs/partner-extras.md). Salesforce ids and reason codes only; the result holds no
- * invitee data.
+ * row), what the partner duplicate check found (for a reschedule, the Lead it kept protected)
+ * and the partner emails the outcome queued (docs/partner-extras.md). Salesforce ids and
+ * reason codes only; the result holds no invitee data.
  */
 
 const CHECK_LABEL: Record<PartnerCheck["kind"], string> = {
@@ -71,6 +71,8 @@ export function leadJobResultLines(result: Record<string, unknown> | null | unde
   }
   const check = checkLine(result.partnerCheck);
   if (check) lines.push(check);
+  const kept = text(result.partnerProtectLeadId);
+  if (kept) lines.push(`Duplicate check: kept the owner and ISO of ${kept} (protected at the first booking)`);
   if (Array.isArray(result.partnerEmails)) {
     for (const n of result.partnerEmails) {
       const line = emailLine(n);

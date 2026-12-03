@@ -132,7 +132,8 @@ Body:
     "createNote": false,
     "setMeetingBookedFields": false,
     "logSkippedConverted": false,
-    "partnerDuplicateCheck": false
+    "partnerDuplicateCheck": false,
+    "partnerProtectLeadId": null
   },
   "noteText": "We have two trucks and a second location.",
   "sourceLabel": "Acme Partners BTC Scheduler",
@@ -154,6 +155,7 @@ Body:
 | `isoName` | The partner display name, when the page belongs to a team and has an ISO; otherwise `null`. |
 | `options.logSkippedConverted` | `true` when the page logs skipped converted Leads and its lead mode is not `create`. n8n then writes a `Lead_Log_Detail__c` row (Outcome `Skipped Converted`) when it skips the booking because of a converted Lead. |
 | `options.partnerDuplicateCheck` | `true` when the page has the partner duplicate check on and the job is not a reschedule. n8n then runs the partner duplicate check before any write and returns `partnerCheck`. Requires `lead.Email` in every mode. |
+| `options.partnerProtectLeadId` | Reschedule jobs only, otherwise `null`: the Lead whose owner and ISO the first booking's duplicate check kept (a recent Lead that the match path updated). When the reschedule matches that Lead, n8n keeps its owner and ISO again. A Lead Id (`00Q...`) or `null`. |
 
 Both options are always sent as booleans. A workflow version before partner extras ignores them, and the current workflow treats an absent option as `false`, so either side can be deployed first.
 
@@ -195,7 +197,7 @@ The handler skips the send (job succeeds with `result.skipped`) when a first boo
 ### Workflow steps
 
 1. **Lead Webhook** (POST `btc-scheduler/lead`, respond with the Respond node, Raw Body on).
-2. **Verify Signature** (Code): reads the raw body from the binary property, checks the timestamp window and HMAC in constant time, then validates the payload (field names, owner Id formats, `Idempotency-Key` equals `bookingId`, `mode`, `isReschedule` and the text fields; in `match_or_create` and `update_only` also `lead.Email` and `meeting.hostEmail`; `options.logSkippedConverted` and `options.partnerDuplicateCheck` must be booleans when present, and the duplicate check needs `lead.Email` in every mode). Fails closed. It lowercases the invitee's email and escapes it for SOQL exactly like the Calendly lead flow: backslash first (`\` becomes `\\`), then single quote (`'` becomes `\'`). With the duplicate check on it also builds the two partner queries (the phone condition is left out for a blank, short or placeholder phone) and the partner Redis keys.
+2. **Verify Signature** (Code): reads the raw body from the binary property, checks the timestamp window and HMAC in constant time, then validates the payload (field names, owner Id formats, `Idempotency-Key` equals `bookingId`, `mode`, `isReschedule` and the text fields; in `match_or_create` and `update_only` also `lead.Email` and `meeting.hostEmail`; `options.logSkippedConverted` and `options.partnerDuplicateCheck` must be booleans when present, `options.partnerProtectLeadId` a Lead Id or null, and the duplicate check needs `lead.Email` in every mode). Fails closed. It lowercases the invitee's email and escapes it for SOQL exactly like the Calendly lead flow: backslash first (`\` becomes `\\`), then single quote (`'` becomes `\'`). With the duplicate check on it also builds the two partner queries (the phone condition is left out for a blank, short or placeholder phone) and the partner Redis keys.
 3. **Idempotency Lookup** (Redis GET `btc-scheduler:lead:<bookingId>`). A hit goes through **Replay Partner Check** (Redis GET `btc-scheduler:partner-check:<bookingId>`) to **Replay Stored Result**, which reads the record from **Idempotency Lookup** and answers `existing` for a stored created result, `updated` for a stored update, `duplicate` for a stored duplicate, with the stored `partnerCheck` when the option is on. Salesforce is not called.
 4. **Get SF Token** (Execute Workflow "SF Token Broker", `7wen5ULQg7DBlCvC`).
 

@@ -16,6 +16,7 @@ import { redactedSummary } from "@/server/salesforce/jobs";
 const ISO = "001Hp00002abcdeIAA";
 const USER = "005Hp00000AbCdEIAA";
 const QUEUE = "00GHp000001AbCd";
+const LEAD = "00QHp00000AbCdEIAA";
 
 function input(over: Partial<LeadBuildInput> = {}, settings: Partial<LeadBuildInput["settings"]> = {}): LeadBuildInput {
   return {
@@ -174,6 +175,7 @@ describe("buildLeadPayload", () => {
       setMeetingBookedFields: true,
       logSkippedConverted: false,
       partnerDuplicateCheck: false,
+      partnerProtectLeadId: null,
     });
     expect(buildLeadPayload(input())).not.toHaveProperty("campaignId");
     expect(() => buildLeadPayload(input({}, { campaign_id: "001Hp000001AbCd" }))).toThrow(/701/);
@@ -304,7 +306,15 @@ describe("buildLeadPayload: partner extras options", () => {
     const p = buildLeadPayload(input({}, { lead_mode: "match_or_create" }));
     expect(p.options.logSkippedConverted).toBe(false);
     expect(p.options.partnerDuplicateCheck).toBe(false);
-    expect(Object.keys(p.options).sort()).toEqual(["createNote", "createTask", "logSkippedConverted", "partnerDuplicateCheck", "setMeetingBookedFields"]);
+    expect(p.options.partnerProtectLeadId).toBeNull();
+    expect(Object.keys(p.options).sort()).toEqual([
+      "createNote",
+      "createTask",
+      "logSkippedConverted",
+      "partnerDuplicateCheck",
+      "partnerProtectLeadId",
+      "setMeetingBookedFields",
+    ]);
   });
 
   it("turns logSkippedConverted on only with the flag on and a mode other than create", () => {
@@ -324,7 +334,7 @@ describe("buildLeadPayload: partner extras options", () => {
     expect(buildLeadPayload(input({}, { lead_mode: "match_or_create", partner_duplicate_check: false })).options.partnerDuplicateCheck).toBe(false);
   });
 
-  it("logs both options in the redacted request summary", () => {
+  it("logs the options in the redacted request summary, the protected Lead as a flag only", () => {
     const p = buildLeadPayload(input({}, { lead_mode: "match_or_create", log_skipped_converted: true, partner_duplicate_check: true }));
     expect(redactedSummary("https://n8n.example/webhook/x", p).options).toEqual({
       createTask: false,
@@ -332,6 +342,22 @@ describe("buildLeadPayload: partner extras options", () => {
       setMeetingBookedFields: false,
       logSkippedConverted: true,
       partnerDuplicateCheck: true,
+      partnerProtectLeadId: false,
     });
+    const re = buildLeadPayload(input({ isReschedule: true, partnerProtectLeadId: LEAD }, { lead_mode: "match_or_create" }));
+    expect(redactedSummary("https://n8n.example/webhook/x", re).options).toMatchObject({ partnerProtectLeadId: true });
+    expect(JSON.stringify(redactedSummary("https://n8n.example/webhook/x", re))).not.toContain(LEAD);
+  });
+
+  it("sends the Lead the first booking's duplicate check protected, on a reschedule only", () => {
+    const first = buildLeadPayload(input({ partnerProtectLeadId: LEAD }, { lead_mode: "match_or_create", partner_duplicate_check: true }));
+    expect(first.options).toMatchObject({ partnerDuplicateCheck: true, partnerProtectLeadId: null });
+    const re = buildLeadPayload(input({ isReschedule: true, partnerProtectLeadId: LEAD }, { lead_mode: "match_or_create", partner_duplicate_check: true }));
+    expect(re.options).toMatchObject({ partnerDuplicateCheck: false, partnerProtectLeadId: LEAD });
+    // The protection given at the first booking holds even if the check was turned off since.
+    expect(buildLeadPayload(input({ isReschedule: true, partnerProtectLeadId: LEAD }, { lead_mode: "update_only" })).options.partnerProtectLeadId).toBe(LEAD);
+    expect(buildLeadPayload(input({ isReschedule: true }, { lead_mode: "match_or_create" })).options.partnerProtectLeadId).toBeNull();
+    // Only a Lead Id is sent.
+    expect(buildLeadPayload(input({ isReschedule: true, partnerProtectLeadId: ISO }, { lead_mode: "match_or_create" })).options.partnerProtectLeadId).toBeNull();
   });
 });

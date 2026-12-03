@@ -58,6 +58,9 @@ import { decidePartnerEmails, type PartnerCheck, type PartnerLeadStatus } from "
  * created, updated, skipped and duplicate outcomes enqueue partner_email jobs in the same
  * transaction that records the outcome (recordOutcome). The job result then holds
  * partnerCheck (what the n8n duplicate check found) and partnerEmails (one note per option).
+ * A reschedule job sends no check; it carries the Lead the first booking's check protected
+ * (options.partnerProtectLeadId, chainProtectedLeadId), so n8n keeps that Lead's owner and
+ * ISO again.
  */
 
 export const SF_LEAD_JOB_KIND = "sf_lead_create";
@@ -292,9 +295,36 @@ export function redactedSummary(url: string, payload: LeadPayload): Record<strin
     ownerMode: payload.owner.mode,
     autoAssign: payload.autoAssign,
     campaign: Boolean(payload.campaignId),
-    options: payload.options,
+    options: { ...payload.options, partnerProtectLeadId: payload.options.partnerProtectLeadId !== null },
     noteText: Boolean(payload.noteText),
   };
+}
+
+/**
+ * The Lead whose owner and ISO a reschedule job must keep (D9, docs/partner-extras.md). The
+ * first booking's partner duplicate check found a recent Lead and the match path updated that
+ * same Lead, so n8n kept its owner and ISO and the partner was told it stays with its current
+ * owner. Reschedule jobs do not run the check, so they carry that Lead's Id instead.
+ *
+ * Walks back from the nearest earlier booking to the job that handled the first booking: the
+ * first job without isReschedule (the original job, or a later one that took over its
+ * intent). Reschedule jobs and bookings without a lead job are passed over. Returns null when
+ * that job did not protect a Lead.
+ */
+export function chainProtectedLeadId(chain: ChainEntry[]): string | null {
+  for (const p of chain) {
+    if (!p.job_id || p.job_payload?.isReschedule === true) continue;
+    const r = p.job_result ?? {};
+    const check = r.partnerCheck && typeof r.partnerCheck === "object" ? (r.partnerCheck as Record<string, unknown>) : null;
+    const protectedLead =
+      r.status === "updated" &&
+      check?.kind === "lead_recent" &&
+      check.recordType === "lead" &&
+      isSalesforceId(r.leadId, [ID_PREFIX.lead]) &&
+      check.recordId === r.leadId;
+    return protectedLead ? (r.leadId as string) : null;
+  }
+  return null;
 }
 
 function parseRetryAfter(value: string | null): number | null {
@@ -355,6 +385,7 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
       return { result: { skipped: "lead_creation_disabled" } };
     }
     let tookOver = false;
+    let protectLeadId: string | null = null;
     if (booking.rescheduled_from_id) {
       let chain = await predecessorChain(sql, bookingId);
       // Earlier jobs still waiting to run are superseded now rather than after their backoff.
@@ -375,6 +406,7 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
         tookOver = true;
         await sql`update app.jobs set payload = payload - 'isReschedule' where id = ${job.id}`;
       }
+      if (isReschedule) protectLeadId = chainProtectedLeadId(chain);
     }
     if (isReschedule && effective.settings.lead_mode === "create") {
       // The settings changed to "always create" after the reschedule; that mode never sends reschedules.
@@ -404,6 +436,7 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
         questions,
         partner,
         isReschedule,
+        partnerProtectLeadId: protectLeadId,
         settings: effective.settings,
       });
     } catch (err) {
@@ -483,6 +516,8 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
       mode: payload.mode,
       ...(isReschedule ? { isReschedule: true } : {}),
       ...(tookOver ? { tookOverOriginal: true } : {}),
+      // Admin-only: the Lead whose owner and ISO this reschedule asked n8n to keep.
+      ...(payload.options.partnerProtectLeadId ? { partnerProtectLeadId: payload.options.partnerProtectLeadId } : {}),
       ...(body.matchedRecordId ? { matchedRecordId: body.matchedRecordId } : {}),
       ...(isSalesforceId(body.matchedConvertedId, [ID_PREFIX.lead]) ? { matchedConvertedId: body.matchedConvertedId } : {}),
       ...(body.reason ? { reason: body.reason } : {}),

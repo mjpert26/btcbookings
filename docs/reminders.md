@@ -64,6 +64,7 @@ Agent reminder keys do not include an assignment counter. When a host is removed
 - Messages to a host who has been deactivated (Admin > Users) are skipped (`host_inactive`): reminder emails, texts and Slack messages, booking notice emails and Slack booking notices. Deactivation does not move their bookings; until an admin reassigns them, the merchant still gets their reminders.
 - A reminder that runs late is dropped as `stale` once it is more than half its offset, or 10 minutes if that is longer, past its send time: 12 hours for a 1 day reminder, 30 minutes for a 1 hour reminder. A backlog or a long retry therefore does not deliver several reminders at once or a "1 day" reminder minutes before the meeting.
 - Agent email and Slack reminders state the time actually left ("starts in 35 minutes") when they run more than 10 minutes late.
+- Merchant reminder emails reply to the booking's current primary host, and only while that host is an active user; agent reminder emails reply to the merchant (`docs/PLAN.md`, section 4.3).
 - Imported (Calendly) bookings never produce reminder jobs: every job carries `payload.bookingId`, and the `jobs_skip_imported_bookings` trigger drops it.
 
 The main worker (`/api/cron/jobs`) sends reminders. `/api/cron/reminders` is a safety net that drains every `email_send`, `sms_send` and `slack_dm_send` job, so it also sends confirmation, reschedule, cancellation and host notice emails that are due.

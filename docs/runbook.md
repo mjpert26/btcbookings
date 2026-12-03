@@ -171,6 +171,10 @@ Every refusal is logged in Vercel as `[turnstile] verification failed` with the 
 
 A site key from a different widget than the secret looks like a visitor failure (`invalid-input-response` on every request) and is not recorded. If every booking, cancel or lookup fails with `verification_failed` and Admin > Errors shows nothing, check that both keys belong to the same widget and that the widget's hostname list includes `book.bigthinkcapital.com`.
 
+### Replies to booking emails
+
+Replies to booking emails normally go to the rep: invitee emails set Reply-To to the booking's assigned host, and host emails set it to the invitee. Stray mail to `scheduling@bigthinkcapital.com` (for example replies to emails of a booking whose host was deactivated) lands in the shared mailbox "BTC Scheduling", which was created 2026-12-03 and has no members by design.
+
 ### End-of-day check
 
 ```sql

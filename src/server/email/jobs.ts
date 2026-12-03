@@ -126,6 +126,30 @@ function logoUrl(): string {
   return `${env().APP_BASE_URL}/brand/btc-logo.png`;
 }
 
+const replyToSchema = z.string().trim().max(254).pipe(z.email());
+
+/** The address when it is valid as a Reply-To; otherwise undefined, so replies go to EMAIL_FROM. */
+function replyAddress(address: string | null | undefined): string | undefined {
+  const parsed = replyToSchema.safeParse(address);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * Reply-To of invitee emails: the email of the booking's current primary host (not
+ * reassigned away; a cancelled booking keeps its hosts, inactive). Undefined when that host
+ * is not an active user, so replies go to EMAIL_FROM. Never another team member.
+ */
+async function hostReplyTo(sql: Sql, bookingId: string): Promise<string | undefined> {
+  const [row] = await sql<{ email: string; is_active: boolean }[]>`
+    select u.email::text as email, u.is_active
+    from app.booking_hosts bh join app.users u on u.id = bh.user_id
+    where bh.booking_id = ${bookingId} and bh.role = 'primary' and bh.reassigned_at is null
+    order by bh.active desc, bh.user_id
+    limit 1
+  `;
+  return row?.is_active ? replyAddress(row.email) : undefined;
+}
+
 export async function buildInviteeData(sql: Sql, b: BookingRow): Promise<InviteeEmailData> {
   const [info, active, all, manage, partnerName] = await Promise.all([
     eventInfo(sql, b.event_type_id),
@@ -274,7 +298,8 @@ export async function handleEmailSend(
       throw new DeferJobError("Waiting for the Teams meeting link", TEAMS_LINK_RECHECK_SECONDS);
     }
     const rendered = await inviteeEmail(sql, p, booking);
-    email = { to: booking.invitee_email, ...rendered, idempotencyKey, tag: p.template };
+    const replyTo = await hostReplyTo(sql, booking.id);
+    email = { to: booking.invitee_email, ...(replyTo ? { replyTo } : {}), ...rendered, idempotencyKey, tag: p.template };
   } else {
     if (p.template === "host_outlook_failed" && p.outlook) {
       // An admin may have retried the job, or a later job (the reconcile cron) repaired the
@@ -288,7 +313,10 @@ export async function handleEmailSend(
     if (!(await isActiveUser(sql, p.recipient.userId))) return skip("host_inactive");
     const host = await hostEmail(sql, p, booking, p.recipient.userId, now);
     if (!host) return skip("not_a_host");
-    email = { to: host.to, ...host.rendered, idempotencyKey, tag: p.template };
+    // Replies reach the merchant. The Outlook failure alert is internal and can go to a host
+    // removed from the booking, so it keeps the default (EMAIL_FROM).
+    const replyTo = p.template === "host_outlook_failed" ? undefined : replyAddress(booking.invitee_email);
+    email = { to: host.to, ...(replyTo ? { replyTo } : {}), ...host.rendered, idempotencyKey, tag: p.template };
   }
 
   ctx.log({ request: { template: p.template, to: redactEmail(email.to), locale: booking.language } });

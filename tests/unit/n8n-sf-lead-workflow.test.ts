@@ -460,6 +460,18 @@ describe("n8n/sf-lead-create.json: Final Result and Replay", () => {
     });
   });
 
+  it("reads a Redis SET that passed its input through as saved, even when that input carries an error", async () => {
+    // n8n's Redis SET outputs its input item; a failed item comes out as { error } instead.
+    const dup = { status: "duplicate", leadId: LEAD2, matchedRecordId: LEAD2, error: "Duplicate rule matched", retryable: false, problems: [] };
+    const p = { mode: "create", options: { createTask: false, createNote: false, setMeetingBookedFields: false } };
+    const passed = await finalFor({ "Verify Signature": verified(p), "Classify Lead Response": dup, "Remember Result": { ...dup } });
+    expect(passed.response).toMatchObject({ status: "duplicate", error: "Duplicate rule matched", problems: [] });
+    const failed = await finalFor({ "Verify Signature": verified(p), "Classify Lead Response": dup, "Remember Result": { error: "ECONNREFUSED" } });
+    expect((failed.response as { problems: string[] }).problems).toEqual(["Redis idempotency record not saved"]);
+    const notRun = await finalFor({ "Verify Signature": verified(p), "Classify Lead Response": dup });
+    expect((notRun.response as { problems: string[] }).problems).toEqual(["Redis idempotency record not saved"]);
+  });
+
   it("replays stored results without calling Salesforce", async () => {
     const replay = (cached: unknown) =>
       runCode("Replay Stored Result", {
@@ -865,6 +877,14 @@ describe("n8n/sf-lead-create.json: Final Result with partner extras", () => {
       "Remember Partner Check": { error: "x" },
     });
     expect(created.response).toMatchObject({ status: "created", problems: ["Redis partner check record not saved"] });
+
+    // Remember Partner Check passes its input through: an unavailable check carries an error
+    // of its own, which is not a failed write.
+    const unavailable = { ...stale, kind: "unavailable", recordType: null, recordId: null, noteDays: null, matchedBy: null, error: "Partner duplicate check failed: MALFORMED_QUERY" };
+    const stored = await finalWith({ ...updated, "Verify Signature": on, "Classify Partner Check": unavailable, "Remember Partner Check": { ...unavailable } });
+    expect(stored.response.problems).toEqual(["Partner duplicate check unavailable: Partner duplicate check failed: MALFORMED_QUERY"]);
+    const lost = await finalWith({ ...updated, "Verify Signature": on, "Classify Partner Check": unavailable, "Remember Partner Check": { error: "ECONNREFUSED" } });
+    expect(lost.response.problems).toEqual(["Partner duplicate check unavailable: Partner duplicate check failed: MALFORMED_QUERY", "Redis partner check record not saved"]);
   });
 
   it("reports the Skipped Converted insert in problems[] without changing the skip", async () => {

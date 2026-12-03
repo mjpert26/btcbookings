@@ -799,7 +799,7 @@ describe("n8n/sf-lead-create.json: Final Result with partner extras", () => {
 
   it("returns partnerCheck from this run, else from Redis, else null when the option is off", async () => {
     const updated = { "Idempotency Lookup": {}, "Decide Action": { action: "update", leadId: LEAD }, "Write Meeting Booked": ok, "Remember Update": {} };
-    const fromRun = await finalWith({ ...updated, "Verify Signature": verified({ partnerDuplicateCheck: true }), "Classify Partner Check": stale });
+    const fromRun = await finalWith({ ...updated, "Verify Signature": verified({ partnerDuplicateCheck: true }), "Classify Partner Check": stale, "Remember Partner Check": {} });
     expect(fromRun.response).toMatchObject({ status: "updated", problems: [], partnerCheck: { kind: "lead_stale", recordType: "lead", recordId: LEAD, noteDays: 21, matchedBy: "email" } });
     expect(Object.keys(fromRun.response.partnerCheck as object).sort()).toEqual(["kind", "matchedBy", "noteDays", "recordId", "recordType"]);
 
@@ -813,9 +813,41 @@ describe("n8n/sf-lead-create.json: Final Result with partner extras", () => {
       ...updated,
       "Verify Signature": verified({ partnerDuplicateCheck: true }),
       "Classify Partner Check": { ...stale, kind: "unavailable", recordType: null, recordId: null, noteDays: null, matchedBy: null, error: "Partner duplicate check failed: MALFORMED_QUERY" },
+      "Remember Partner Check": {},
     });
     expect(unavailable).toMatchObject({ httpCode: 200, response: { status: "updated", partnerCheck: { kind: "unavailable" } } });
     expect(unavailable.response.problems).toEqual(["Partner duplicate check unavailable: Partner duplicate check failed: MALFORMED_QUERY"]);
+  });
+
+  it("reports a partner check this run could not store in Redis", async () => {
+    const updated = { "Idempotency Lookup": {}, "Decide Action": { action: "update", leadId: LEAD }, "Write Meeting Booked": ok, "Remember Update": {} };
+    const on = verified({ partnerDuplicateCheck: true });
+    const failed = await finalWith({ ...updated, "Verify Signature": on, "Classify Partner Check": stale, "Remember Partner Check": { error: "ECONNREFUSED" } });
+    expect(failed.response).toMatchObject({ status: "updated", partnerCheck: { kind: "lead_stale" } });
+    expect(failed.response.problems).toEqual(["Redis partner check record not saved"]);
+    // A node that did not run at all is reported the same way.
+    expect((await finalWith({ ...updated, "Verify Signature": on, "Classify Partner Check": stale })).response.problems).toEqual(["Redis partner check record not saved"]);
+    expect((await finalWith({ ...updated, "Verify Signature": on, "Classify Partner Check": stale, "Remember Partner Check": {} })).response.problems).toEqual([]);
+    // Answered from Redis (Partner Check Needed? false): nothing was stored in this run.
+    const cached = await runTracked("Final Result", {
+      ...updated,
+      "Verify Signature": on,
+      "Partner Check Lookup": { partnerCheckCached: JSON.stringify(stale) },
+    });
+    expect((cached.json.response as { problems: string[] }).problems).toEqual([]);
+    expect(cached.asked).not.toContain("Remember Partner Check");
+    // Also reported for a skip and a created Lead.
+    const skipped = await finalWith({ "Idempotency Lookup": {}, "Verify Signature": on, "Decide Action": skip, "Classify Partner Check": { ...stale, kind: "none", recordType: null, recordId: null, noteDays: null, matchedBy: null }, "Remember Partner Check": { error: "x" } });
+    expect(skipped.response.problems).toEqual(["Redis partner check record not saved"]);
+    const created = await finalWith({
+      "Idempotency Lookup": {},
+      "Verify Signature": verified({ partnerDuplicateCheck: true }, { mode: "create" }),
+      "Classify Lead Response": { status: "created", leadId: LEAD, problems: [] },
+      "Remember Result": {},
+      "Classify Partner Check": { ...stale, kind: "none" },
+      "Remember Partner Check": { error: "x" },
+    });
+    expect(created.response).toMatchObject({ status: "created", problems: ["Redis partner check record not saved"] });
   });
 
   it("reports the Skipped Converted insert in problems[] without changing the skip", async () => {

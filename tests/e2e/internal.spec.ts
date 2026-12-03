@@ -446,6 +446,17 @@ test.describe("admin signed in as an agent", () => {
     await expect(banner(page)).toContainText(`You're signed in as ${name}`);
   }
 
+  test("offers Sign in as for other active agents and managers only", async ({ page }) => {
+    await go(page, "/admin/users");
+    for (const name of ["Ana Lopez", "Carla Diaz", "Mara Manager"]) {
+      await expect(page.getByRole("button", { name: `Sign in as ${name}` })).toBeVisible();
+    }
+    // Not for the admin's own row (the only admin) or a deactivated user.
+    for (const name of ["Mike Perticone", "Ivan Inactive"]) {
+      await expect(page.getByRole("button", { name: `Sign in as ${name}` })).toHaveCount(0);
+    }
+  });
+
   test("signs in as Ana: banner, her dashboard, blocked controls, an audited change, return", async ({ page }) => {
     await go(page, "/admin/users");
     await page.getByRole("button", { name: "Sign in as Ana Lopez" }).click();
@@ -529,6 +540,17 @@ test.describe("admin signed in as an agent", () => {
     await expect(banner(page)).toHaveCount(0);
     await expect(nav(page).getByRole("link", { name: "Admin" })).toBeVisible();
     await other.close();
+  });
+
+  test("Sign out while signed in as someone returns to Admin > Users, still signed in", async ({ page }) => {
+    await signInAs(page, "Mara Manager");
+    await page.getByRole("button", { name: /Mara Manager/ }).click();
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.waitForURL(/\/admin\/users$/);
+    await page.waitForLoadState("networkidle");
+    await expect(banner(page)).toHaveCount(0);
+    await expect(nav(page).getByRole("link", { name: "Admin" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sign in as Ana Lopez" })).toBeVisible();
   });
 });
 

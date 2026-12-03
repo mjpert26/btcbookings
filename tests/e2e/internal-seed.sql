@@ -3,11 +3,18 @@
 --   admin-smoke-token  Mike Perticone, global admin
 --   user-smoke-token   Ana Lopez, team admin of Funding Advisors
 --   broken-smoke-token Bob Smith, broken Outlook connection
+-- Users without a session: Carla Diaz (agent), Mara Manager (manager) and Ivan Inactive
+-- (deactivated agent).
 insert into app.users (id, email, name, slug, role, timezone, languages) values
   ('11111111-1111-4111-8111-111111111111', 'mike.perticone@bigthinkcapital.com', 'Mike Perticone', 'mike-perticone', 'admin', 'America/New_York', '{en}'),
   ('22222222-2222-4222-8222-222222222222', 'ana.lopez@bigthinkcapital.com', 'Ana Lopez', 'ana-lopez', 'user', 'America/New_York', '{en,es}'),
   ('33333333-3333-4333-8333-333333333333', 'bob.smith@bigthinkcapital.com', 'Bob Smith', 'bob-smith', 'user', 'America/Chicago', '{en}'),
   ('44444444-4444-4444-8444-444444444444', 'carla.diaz@bigthinkcapital.com', 'Carla Diaz', 'carla-diaz', 'user', 'America/New_York', '{en,es}');
+
+-- For Sign in as eligibility: a manager (can be signed in as) and a deactivated agent (cannot).
+insert into app.users (id, email, name, slug, role, timezone, languages, is_active) values
+  ('55555555-5555-4555-8555-555555555555', 'mara.manager@bigthinkcapital.com', 'Mara Manager', 'mara-manager', 'manager', 'America/New_York', '{en}', true),
+  ('66666666-6666-4666-8666-666666666666', 'ivan.inactive@bigthinkcapital.com', 'Ivan Inactive', 'ivan-inactive', 'user', 'America/New_York', '{en}', false);
 
 insert into app.calendar_connections (user_id, status, last_synced_at) values
   ('11111111-1111-4111-8111-111111111111', 'healthy', now() - interval '3 minutes'),

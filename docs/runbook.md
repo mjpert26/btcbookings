@@ -114,7 +114,22 @@ Migrations run before the code deploys, while bookings are live. Plain `create i
    If it fails with a lock timeout, nothing was applied: wait a minute and run it again.
 5. Apply the remaining migrations with `pnpm db:migrate`, which skips the recorded files.
 
-`20261203170000_busy_blocks_all_day_local_midnight.sql` (FB-04) needs no special handling: it updates only the all-day rows of `app.busy_blocks`, which takes row locks and does not block slot reads, and running it again changes nothing. Apply it with `pnpm db:migrate` before or with the code that stores all-day events at local midnight. See [All-day Outlook events on the wrong day](#all-day-outlook-events-on-the-wrong-day).
+**Release of 2026-12-03 (launch permissions, all-day Outlook events, merchant SMS default).** This release has two migrations, applied in this order, and unlike the launch migrations the second one goes in after the code:
+
+1. `20261203170000_busy_blocks_all_day_local_midnight.sql` (FB-04): apply it before or with the code deploy. It updates only the all-day rows of `app.busy_blocks`, which takes row locks only and does not block slot reads, and running it again changes nothing. See [All-day Outlook events on the wrong day](#all-day-outlook-events-on-the-wrong-day).
+2. `20261203180000_merchant_sms_default.sql`: apply it after the code deploys. Changing the column default takes a brief `ACCESS EXCLUSIVE` lock on `app.event_types`, which blocks every read of booking pages (public pages and slot computation) while it waits and runs, so apply it at low traffic or wrapped so that it gives up instead of queueing behind a long lock:
+
+   ```sql
+   begin;
+   set local lock_timeout = '3s';
+   -- contents of 20261203180000_merchant_sms_default.sql
+   insert into public.app_migrations (name) values ('20261203180000_merchant_sms_default.sql');
+   commit;
+   ```
+
+   If it fails with a lock timeout, nothing was applied: wait a minute and run it again. If it ran before the code deployed, pages created in between by the old editor were saved without text reminders (`{email}`): run its `update` once more after the deploy (it is idempotent) and check that `select count(*) from app.event_types where not ('sms' = any(merchant_reminder_channels));` returns 0. See `docs/reminders.md`.
+
+`pnpm db:migrate` applies every unrecorded file in order, so run before the deploy it would apply both. Apply the first one in the SQL editor before the deploy, followed by `insert into public.app_migrations (name) values ('20261203170000_busy_blocks_all_day_local_midnight.sql');`, or run `pnpm db:migrate` at low traffic after the code deploys, which applies both (the second without a lock timeout).
 
 The launch migrations (`20261202100000` to `20261202170000`) are additive, and every one must be applied before the code that uses it deploys. Without `20261202130000_user_offboarding.sql`, deactivating a user fails, and a token refresh that finds the Entra account gone rolls back, so the Outlook connection is not marked broken. Without `20261202150000_slack_booking_notices.sql`, the Slack booking settings cannot be saved in Admin > Settings.
 
@@ -274,9 +289,9 @@ Agents block time away in Outlook. BTC Scheduler reads every agent's Outlook cal
 
 ## Booking pages for reps
 
-Only admins create, edit, turn on or off and delete booking pages, personal and team pages alike. Everyone else sees **Event types** read-only, with **Copy link** (and **Copy Spanish link** when a Spanish variant exists) on every card and no editor links or **New event type** button:
+Only admins create, edit, turn on or off and delete booking pages, personal and team pages alike. Everyone else sees **Event types** read-only, with **Copy link** (and **Copy Spanish link** while the Spanish variant is on; a variant that is off shows **ES off**) on every card and no editor links or **New event type** button:
 
-- Agents, including team admins, see their own pages and the pages of every team where they are an active member or a team admin, the same teams they see on **Teams**. Pages of a team where they are pending or paused are not listed. On a team page, a member who is not its team admin sees only the upcoming bookings they host counted ("N upcoming with you"), because they can read only those bookings.
+- Agents, including team admins, see their own pages and the pages of every team where they are an active member or a team admin, the same teams they see on **Teams**. Pages of a team where they are pending or paused are not listed. The **Event type** filter on **Bookings** follows the same rule and adds the pages of bookings they host, so a rep paused on a team can still filter their own bookings on its pages. On a team page, a member who is not its team admin sees only the upcoming bookings they host counted ("N upcoming with you"), because they can read only those bookings.
 - Managers see every page, grouped by team and then by owner, like admins.
 
 The editor URLs send them back to the list with "Only admins can create or change booking pages." Signed in as a rep you have the rep's role, so do this as yourself. Imported Calendly pages and Admin > Import go-live are unchanged.
@@ -445,6 +460,8 @@ A removal no longer applies once its host is an active host of the live (confirm
    where b.is_all_day and u.email = '<rep email>'
      and ((b.start_at at time zone u.timezone)::time <> '00:00' or (b.end_at at time zone u.timezone)::time <> '00:00');
    ```
+
+   PostgreSQL reads the zone names `CET`, `MET`, `EET` and `WET` as fixed offsets without summer time, while the app reads them as zones with summer time. For a rep with one of these zones, put `'Europe/Brussels'` (CET, MET), `'Europe/Athens'` (EET) or `'Europe/Lisbon'` (WET) in place of `u.timezone`, as the migration does.
 
 3. Check the rep's profile time zone (`select timezone from app.users where email = '<rep email>';`). It is set from the Outlook mailbox zone at first sign-in (or from Calendly on import) and is not updated afterwards; there is no screen to change it. All-day events block the local days of that zone.
 

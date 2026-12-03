@@ -13,6 +13,8 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Input, Select } from "@/components/ui/Field";
 import { Button, ButtonLink } from "@/components/ui/Button";
 import { formatDate, formatTime } from "@/lib/format";
+import { can } from "@/lib/permissions";
+import { teamVisibleTo } from "@/server/teams/access";
 
 export const metadata: Metadata = { title: "Bookings" };
 
@@ -49,6 +51,7 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
   const fromAt = f.from ? DateTime.fromISO(f.from, { zone }).startOf("day").toJSDate() : null;
   const toAt = f.to ? DateTime.fromISO(f.to, { zone }).plus({ days: 1 }).startOf("day").toJSDate() : null;
   const upcoming = f.tab === "upcoming";
+  const readAll = can(user.role, "pages.read_all");
 
   const { rows, eventTypes, total } = await withSessionUser(user, async (tx) => {
     const where = tx`
@@ -71,8 +74,30 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
       limit ${PAGE_SIZE} offset ${(f.page - 1) * PAGE_SIZE}
     `;
     const [{ n }] = await tx<{ n: number }[]>`select count(*)::int as n from app.bookings b ${where}`;
+    // RLS lets every team member read the team's pages, whatever their membership status, so
+    // for agents the filter applies the Teams rule (teamVisibleTo): their own pages, the pages
+    // of teams they see on /teams, and the pages of bookings they can read, so a host who was
+    // later paused can still filter their own bookings. An agent reads the bookings they host
+    // and the bookings on their own pages and on pages of teams they administer (RLS,
+    // can_read_booking); the last two are covered by the first two conditions, so the third
+    // starts from the agent's own host rows. Managers and admins get every page.
     const eventTypes = await tx<{ id: string; name: string; language: string }[]>`
-      select id, name, language from app.event_types order by name, language
+      select et.id, et.name, et.language
+      from app.event_types et
+      left join app.teams t on t.id = et.team_id
+      where ${
+        readAll
+          ? tx`true`
+          : tx`(
+              et.owner_user_id = ${user.id}
+              or (et.team_id is not null and ${teamVisibleTo(tx, user)})
+              or exists (
+                select 1 from app.booking_hosts vh join app.bookings vb on vb.id = vh.booking_id
+                where vh.user_id = ${user.id} and vb.event_type_id = et.id
+              )
+            )`
+      }
+      order by et.name, et.language
     `;
     return { rows, eventTypes, total: n };
   });

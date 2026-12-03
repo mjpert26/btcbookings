@@ -155,6 +155,29 @@ describe("Event types list for agents", () => {
     expectReadOnly(tia, "Tia");
   });
 
+  it("offers the Spanish link only while the Spanish variant is on, and marks a variant that is off", async () => {
+    const w = await world();
+    await sql`update app.event_types set is_active = false where parent_event_type_id = ${w.pages.fundingPage.id}`;
+
+    // The Spanish page is not found while it is off, so there is no link to copy.
+    const bob = await listAs(w.users.bob.id);
+    expect(shown(bob)).toEqual(["Funding consultation"]);
+    expect(bob).not.toContain("Copy Spanish link");
+    expect(bob).toContain(">ES off<");
+    expect(bob).toContain("Accepting bookings");
+    expectReadOnly(bob, "Bob");
+
+    // Ana's own page keeps its Spanish link: its variant is on.
+    const ana = await listAs(w.users.ana.id);
+    expect(shown(ana)).toEqual(["Intro call", "Funding consultation"]);
+    expect(ana.match(/>Copy Spanish link</g)).toHaveLength(1);
+    expect(ana.match(/>ES off</g)).toHaveLength(1);
+    expect(ana.match(/>ES</g)).toHaveLength(1);
+
+    // Admins see the same mark next to the variant.
+    expect(await listAs(w.users.admin.id)).toContain(">ES off<");
+  });
+
   it("follows membership changes: an unpaused member sees the pages again", async () => {
     const w = await world();
     await sql`update app.team_members set status = 'active' where user_id = ${w.users.paul.id}`;

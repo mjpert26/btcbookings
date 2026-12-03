@@ -47,7 +47,17 @@ function asSyncStoresIt(start: string, end: string, zone: string): [string, stri
 
 describe("busy_blocks all-day migration", () => {
   it("re-anchors all-day rows to local midnight in the owner's zone, like the sync, and is idempotent", async () => {
-    const zones = { la: LA, ny: NY, akl: "Pacific/Auckland", hav: "America/Havana", bad: "Not/AZone" } as const;
+    const zones = {
+      la: LA,
+      ny: NY,
+      akl: "Pacific/Auckland",
+      hav: "America/Havana",
+      bad: "Not/AZone",
+      cet: "CET",
+      met: "MET",
+      eet: "EET",
+      wet: "WET",
+    } as const;
     const users = Object.fromEntries(
       await Promise.all(Object.entries(zones).map(async ([k, timezone]) => [k, (await makeUser(sql, { timezone, calendar: null })).id])),
     ) as Record<keyof typeof zones, string>;
@@ -69,6 +79,15 @@ describe("busy_blocks all-day migration", () => {
       ["hav", "hav-spring", "2026-03-08T00:00:00Z", "2026-03-09T00:00:00Z", "2026-03-08T05:00:00Z", "2026-03-09T04:00:00Z"],
       // An unknown zone falls back to UTC midnight.
       ["bad", "bad-zone", "2026-12-24T08:00:00Z", "2026-12-25T08:00:00Z", "2026-12-24T00:00:00Z", "2026-12-25T00:00:00Z"],
+      // CET, MET, EET and WET observe summer time, as Luxon reads them, although PostgreSQL
+      // reads these names as fixed-offset abbreviations. Midnight on Jul 1 in CET is 22:00 UTC.
+      ["cet", "cet-jul1", "2026-07-01T00:00:00Z", "2026-07-02T00:00:00Z", "2026-06-30T22:00:00Z", "2026-07-01T22:00:00Z"],
+      ["cet", "cet-dec24", "2026-12-24T00:00:00Z", "2026-12-25T00:00:00Z", "2026-12-23T23:00:00Z", "2026-12-24T23:00:00Z"],
+      // A summer row the sync already stored at local midnight stays where it is.
+      ["cet", "cet-synced", "2026-07-09T22:00:00Z", "2026-07-10T22:00:00Z", "2026-07-09T22:00:00Z", "2026-07-10T22:00:00Z"],
+      ["met", "met-jul1", "2026-07-01T00:00:00Z", "2026-07-02T00:00:00Z", "2026-06-30T22:00:00Z", "2026-07-01T22:00:00Z"],
+      ["eet", "eet-jul1", "2026-07-01T00:00:00Z", "2026-07-02T00:00:00Z", "2026-06-30T21:00:00Z", "2026-07-01T21:00:00Z"],
+      ["wet", "wet-jul1", "2026-07-01T00:00:00Z", "2026-07-02T00:00:00Z", "2026-06-30T23:00:00Z", "2026-07-01T23:00:00Z"],
     ];
     for (const [owner, id, start, end] of cases) {
       await sql`

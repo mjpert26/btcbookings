@@ -44,10 +44,11 @@ type Row = {
 /**
  * A booking page card. Admins (manage) open the editor from it. Everyone else (managers, agents
  * and team admins) sees the same card without links into the editor, with copy buttons for the
- * English page and, when there is one, its Spanish variant.
+ * English page and, while it is on, its Spanish variant. A variant that is off is marked Off:
+ * its public address shows a not found page until it is turned on.
  */
 function EventTypeCard({ et, variants, publicPath, manage }: { et: Row; variants: Row[]; publicPath: string; manage: boolean }) {
-  const spanish = variants.find((v) => v.language === "es");
+  const spanish = variants.find((v) => v.language === "es" && v.is_active);
   return (
     <li
       className={`group relative flex flex-col rounded-brand border border-border bg-surface shadow-sm ${manage ? "transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md" : ""}`}
@@ -66,11 +67,17 @@ function EventTypeCard({ et, variants, publicPath, manage }: { et: Row; variants
           </h3>
           <div className="flex shrink-0 flex-wrap justify-end gap-1">
             <Badge tone="primary">{et.language.toUpperCase()}</Badge>
-            {variants.map((v) => (
-              <Badge key={v.id} tone="warning">
-                {v.language.toUpperCase()}
-              </Badge>
-            ))}
+            {variants.map((v) =>
+              v.is_active ? (
+                <Badge key={v.id} tone="warning">
+                  {v.language.toUpperCase()}
+                </Badge>
+              ) : (
+                <Badge key={v.id} title={`The ${v.language.toUpperCase()} variant is off and does not accept bookings.`}>
+                  {`${v.language.toUpperCase()} off`}
+                </Badge>
+              ),
+            )}
           </div>
         </div>
         <p className="text-sm text-muted">

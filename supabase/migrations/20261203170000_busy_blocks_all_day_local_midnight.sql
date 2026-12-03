@@ -11,6 +11,10 @@
 --   2. The new boundary is local midnight on that date in the owner's zone. When midnight does
 --      not exist that day it is the transition instant; when it occurs twice, the earlier one.
 --   3. An owner zone that PostgreSQL does not know is replaced by UTC.
+--   4. The zone names CET, MET, EET and WET are replaced by their tzdata link targets
+--      (Europe/Brussels, Europe/Brussels, Europe/Athens and Europe/Lisbon). In "at time zone"
+--      PostgreSQL reads these names as fixed-offset abbreviations (CET is always UTC+1), while
+--      Luxon, and so the code, reads them as zones with summer time.
 --
 -- A recomputed row is at local midnight in the owner's zone, so running this again changes
 -- nothing (rows whose values do not change are not updated).
@@ -48,8 +52,13 @@ $$;
 
 with owner_zone as (
   select u.id as user_id,
-         case when exists (select 1 from pg_timezone_names z where lower(z.name) = lower(u.timezone))
-              then u.timezone else 'UTC' end as zone
+         case
+           when upper(u.timezone) in ('CET', 'MET') then 'Europe/Brussels'
+           when upper(u.timezone) = 'EET' then 'Europe/Athens'
+           when upper(u.timezone) = 'WET' then 'Europe/Lisbon'
+           when exists (select 1 from pg_timezone_names z where lower(z.name) = lower(u.timezone)) then u.timezone
+           else 'UTC'
+         end as zone
   from app.users u
   where u.id in (select user_id from app.busy_blocks where is_all_day)
 ),

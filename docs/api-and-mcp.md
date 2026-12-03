@@ -27,7 +27,7 @@ Team admins also manage their teams' members and pages. The matrix lives in `src
 - **Directly** (claude.ai or the desktop app): Settings > Connectors > Add custom connector, then paste `https://book.bigthinkcapital.com/mcp`. Sign in with Microsoft and approve the connection.
 - **Claude Code, directly**: `claude mcp add --transport http btc-scheduler https://book.bigthinkcapital.com/mcp`
 
-Only admins can approve a connection: for anyone else the consent screen says "Only admins can connect apps to BTC Scheduler." and offers nothing to approve. Admins see and disconnect their connected apps under **Settings > Integrations**.
+Only admins can approve a connection: for anyone else the consent screen says "Only admins can connect apps to BTC Scheduler." and offers nothing to approve. Admins see and disconnect their connected apps under **Settings > Integrations** (account menu > API keys and apps).
 
 ### Authorization
 
@@ -99,7 +99,7 @@ Notes:
 
 ## REST API
 
-An admin creates an API key under **Settings > Integrations** and sends it as `Authorization: Bearer btc_pat_...`. Keys of users who are not admins are refused with 403 `admin_only`.
+An admin creates an API key under **Settings > Integrations** (account menu > API keys and apps) and sends it as `Authorization: Bearer btc_pat_...`. Keys of users who are not admins are refused with 403 `admin_only`.
 
 - **Behavior.** Keys are shown once, can expire, and act with the owner's current role. Each key is limited to 120 requests per minute.
 - **Responses.** Results are wrapped in `{ "data": ... }`. Errors are `{ "error": { "code", "message", "details? } }` with the matching HTTP status.
@@ -135,7 +135,7 @@ On booking pages that send merchant reminders by text, the invitee is texted onl
 
 - **Rate limits:** 120 requests per minute per API key on the REST API, and 240 per minute per token on the MCP server. Over the limit, the response is 429 with `Retry-After`.
 - **Request log:** every authenticated request is written to `app.api_request_log` after the response is sent. Each entry records the user, the API key or OAuth app, the method, the route with identifiers replaced by `:id`, the JSON-RPC methods (for example `tools/call list_bookings`), the status and the duration. Request and response bodies, query strings and headers are never stored, and the client IP is stored only as a salted hash. Entries are deleted after 30 days.
-- **Who sees it:** admins see their own last 25 requests on **Settings > Integrations** and the last 100 from everyone on **Admin > Integrations**.
+- **Who sees it:** admins see their own last 25 requests on **Settings > Integrations** (account menu > API keys and apps) and the last 100 from everyone on **Admin > Integrations**.
 - **Errors:** unexpected failures are also recorded in the error log (**Admin > Errors**).
 
 ## Code layout

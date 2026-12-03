@@ -7,7 +7,7 @@ Signed-in employees who open `/` are still redirected to `/dashboard`. Staff sig
 ## What visitors see
 
 - **Already applied or already a customer?** An email field. On submit, the app looks the email up in Salesforce (through n8n), decides where the visitor belongs and opens that booking page. While the lookup runs, the button shows "Looking you up…"; errors (empty or invalid email, too many attempts, failed verification) are announced in an `aria-live` region and focus returns to the field. When no page can be offered, a short message with a link to the company website (`brand.websiteUrl`) is shown and receives focus.
-- **New here?** A button that opens the new-business page (a team round-robin or collective page). It is shown only when that page is configured in Admin > Home page and active.
+- **New here?** A button that opens the new-business page (a team round-robin or collective page). It is shown only when that page is configured in Admin > Home page routing and active.
 - **Language.** English or Spanish, chosen like other pages without an explicit language: the `btc_locale` cookie, else the browser's `Accept-Language` (`src/i18n/request.ts`). The button in the header switches language by setting the cookie. Spanish visitors are sent to the Spanish variant of the destination page when an active one exists, otherwise to the page itself. Texts are in the `home` namespace of `messages/en.json` and `messages/es.json`.
 - The page keeps the Aurora background and brand tokens, works at phone width, and is fully usable with a keyboard. Cloudflare Turnstile is shown under the field when the site key is set.
 - Contrast: the aurora brightness (1.0), the dark halo behind the headline and the dark navy card surfaces keep all text at WCAG AA contrast over every aurora frame. Re-measure contrast after changing any of them.
@@ -21,7 +21,7 @@ The decision is a pure function in the app (`decideRoute()` in `src/server/home/
 3. **Account manager (open lead).** An open Lead whose owner is a real user (not a queue): that owner, newest Lead first.
 4. **New applicant.** Everything else, including every lookup failure.
 
-A **real owner** is active, a standard Salesforce user (for Opportunity owners `UserType = 'Standard'`; for Lead owners an owner of type User), has an email domain in `ALLOWED_EMAIL_DOMAINS` (default `bigthinkcapital.com`), and is not on the excluded owner list in Admin > Home page. A renewal closer must be active, in an allowed domain and not excluded. Equal dates keep the order n8n returned.
+A **real owner** is active, a standard Salesforce user (for Opportunity owners `UserType = 'Standard'`; for Lead owners an owner of type User), has an email domain in `ALLOWED_EMAIL_DOMAINS` (default `bigthinkcapital.com`), and is not on the excluded owner list in Admin > Home page routing. A renewal closer must be active, in an allowed domain and not excluded. Equal dates keep the order n8n returned.
 
 Funded Opportunities count as renewal signals even when they are still open (for example the stage Renewal Prospecting), so they never route to their owner under rule 1.
 
@@ -49,7 +49,7 @@ Only a relative path (`/{user}/{event}`, `/t/{team}/{event}`, with `/es` for Spa
 
 The answer is always `200 { "next": string | null }`, whatever the outcome. The body has no "found" flag and never contains ids, emails, names, the route or the renewal book, but the path itself shows where the email was routed (see [Privacy and abuse](#privacy-and-abuse)). n8n failures, timeouts (5 seconds), invalid answers and a missing token all route as new. Logs contain only a short reason such as `status_502` or `timeout`, never the email.
 
-## Configuration: Admin > Home page
+## Configuration: Admin > Home page routing
 
 `/admin/home-routing`, global admins only. Stored in the single-row table `app.home_routing`.
 
@@ -107,8 +107,8 @@ Workflow settings: execution order v1; successful and failed execution data are 
 2. Generate a token of at least 32 characters, for example `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`.
 3. Create a Header Auth credential named **BTC Scheduler lookup token** with header name `Authorization` and value `Bearer <token>`. The workflow file names this credential with the placeholder id `REPLACE_WITH_CREDENTIAL_ID`; select the credential on the **Lookup Webhook** node after import.
 4. In BTC Scheduler, set the same token as `N8N_LOOKUP_TOKEN` in **Admin > Settings** (group Salesforce and n8n).
-5. Activate the workflow. Use **Admin > Home page > Test an email** with an employee test record to check the lookup (Salesforce answered) and the routing.
-6. Configure the new-business page, the renewal pages and the excluded owners in Admin > Home page.
+5. Activate the workflow. Use **Admin > Home page routing > Test an email** with an employee test record to check the lookup (Salesforce answered) and the routing.
+6. Configure the new-business page, the renewal pages and the excluded owners in Admin > Home page routing.
 
 To rotate the token, follow "Rotating a key" in `docs/settings.md` and update the n8n credential at the same time as `N8N_LOOKUP_TOKEN`. While the two differ, n8n rejects every lookup and every visitor is routed as new without an error on the page. Run **Test an email** afterwards to confirm.
 
@@ -127,6 +127,6 @@ Anyone who knows or guesses a customer's email can learn this. This was accepted
 - `src/app/page.tsx`, `src/components/public/HomeLookup.tsx`: the home page.
 - `src/app/api/public/lookup/route.ts`: the lookup endpoint.
 - `src/server/home/`: decision (`decide.ts`), n8n client (`lookup.ts`), destinations and configuration (`destination.ts`), the shared flow (`route.ts`), admin functions (`admin.ts`).
-- `src/app/(app)/admin/(admin-only)/home-routing/`, `src/app/(app)/admin/_actions/home-routing.ts`: Admin > Home page.
+- `src/app/(app)/admin/(admin-only)/home-routing/`, `src/app/(app)/admin/_actions/home-routing.ts`: Admin > Home page routing.
 - `supabase/migrations/20261116120000_home_routing.sql`: `app.home_routing` and the `N8N_LOOKUP_TOKEN` settings key.
 - Tests: `tests/unit/home-decide.test.ts`, `tests/unit/home-lookup.test.ts`, `tests/unit/n8n-lookup-workflow.test.ts`, `tests/integration/home-routing.test.ts`.

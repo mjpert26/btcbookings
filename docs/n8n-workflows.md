@@ -425,7 +425,7 @@ Lookup Webhook (Header Auth) → Validate Email → Email Valid? ── no → R
 1. Import the file into Mike Perticone's personal project, folder **book.bigthinkcapital.com**.
 2. Create the Header Auth credential **BTC Scheduler lookup token** (header name `Authorization`, value `Bearer <token>`, a token of at least 32 characters) and select it on **Lookup Webhook**. The file carries the placeholder credential id `REPLACE_WITH_CREDENTIAL_ID`.
 3. Set the same token as `N8N_LOOKUP_TOKEN` in BTC Scheduler **Admin > Settings**.
-4. Confirm that **Get SF Token** points at `7wen5ULQg7DBlCvC`, activate the workflow, and check it with **Admin > Home page > Test an email**.
+4. Confirm that **Get SF Token** points at `7wen5ULQg7DBlCvC`, activate the workflow, and check it with **Admin > Home page routing > Test an email**.
 
 App environment: `N8N_BASE_URL`, `N8N_LOOKUP_WEBHOOK_PATH` (default `/webhook/btc-scheduler/lookup`), `N8N_LOOKUP_TOKEN`.
 

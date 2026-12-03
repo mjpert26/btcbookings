@@ -195,7 +195,7 @@ All clean means: no dead jobs except cancelled reminders, every new Admin > Erro
 
 ## Offboarding
 
-When someone leaves, an admin deactivates them at **Admin > Users > Deactivate**. In one audited transaction (`user.deactivate`, with the counts of what ended) it:
+When someone leaves, an admin deactivates them at **Admin > Users > More actions > Deactivate…**. In one audited transaction (`user.deactivate`, with the counts of what ended) it:
 
 - signs them out everywhere and deletes their unused OAuth authorization codes;
 - revokes their unexpired API keys and OAuth access and refresh tokens, so connected apps (such as Claude and the BTC MCP Gateway) stop working;

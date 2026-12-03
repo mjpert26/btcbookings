@@ -19,6 +19,7 @@ The approved design is in [`docs/PLAN.md`](docs/PLAN.md).
 - [Deploying to Vercel](#deploying-to-vercel)
 - [Cron jobs](#cron-jobs)
 - [Operations](#operations)
+- [Internal app navigation](#internal-app-navigation)
 - [REST API and MCP server](#rest-api-and-mcp-server)
 - [Outbound webhooks](#outbound-webhooks)
 - [Integration settings](#integration-settings)
@@ -153,7 +154,7 @@ Team pages show the partner (team) name in merchant emails, texts, agent reminde
 
 The public root (`/`) asks visitors for their email ("Already applied or already a customer?"), looks it up in Salesforce through n8n and opens the right booking page at once: the account manager's page for an open opportunity or open lead, the renewal page of the customer's renewal book (or a renewal rep's own page) for funded and renewal deals, and otherwise the new-business page. "New here?" opens the new-business page directly. The page is in English and Spanish. The routing is instant, like Calendly's routing form, so the destination shows whether an email is known in Salesforce and who the person's rep is; this was accepted for launch (see `docs/home-page.md`). The response contains only the page path. The endpoint is protected by a same-origin check, Turnstile, per-IP and per-email rate limits and a daily lookup cap.
 
-Configure it at **Admin > Home page** (`/admin/home-routing`): the new-business page, the renewal page per book and a default, and the Salesforce owners that never count as an account manager. The same page can test an email. Requires migration `20261116120000_home_routing.sql`, the n8n workflow `n8n/account-manager-lookup.json` and `N8N_LOOKUP_TOKEN`. Every page involved must be active and its reps must have connected Outlook. Details: [`docs/home-page.md`](docs/home-page.md).
+Configure it at **Admin > Home page routing** (`/admin/home-routing`): the new-business page, the renewal page per book and a default, and the Salesforce owners that never count as an account manager. The same page can test an email. Requires migration `20261116120000_home_routing.sql`, the n8n workflow `n8n/account-manager-lookup.json` and `N8N_LOOKUP_TOKEN`. Every page involved must be active and its reps must have connected Outlook. Details: [`docs/home-page.md`](docs/home-page.md).
 
 ## Salesforce and n8n
 
@@ -201,18 +202,28 @@ The per-minute crons need the Vercel Pro plan. After a deploy that changes `verc
 [`docs/runbook.md`](docs/runbook.md) covers the launch cutover, monitoring, offboarding, rollback, restore and incident procedures. In short:
 
 - **Monitoring.** Operations alerts arrive in the admin Slack channel. The Admin overview counts dead jobs of the last 7 days and retries dead Outlook event and email jobs (audited as `job.retry`); a booking's page shows a failed Outlook change next to the host. Admin > Errors lists errors with their context.
-- **Offboarding.** **Admin > Users > Deactivate** ends the person's sessions and revokes their API keys and connected apps in the same audited transaction; their bookings must be reassigned. **Reactivate** restores the account, not the keys. Requires migration `20261202130000_user_offboarding.sql`.
+- **Offboarding.** **Admin > Users > More actions > Deactivate…** ends the person's sessions and revokes their API keys and connected apps in the same audited transaction; their bookings must be reassigned. **Reactivate** restores the account, not the keys. Requires migration `20261202130000_user_offboarding.sql`.
 - **Sign in as.** **Admin > Users > Sign in as** opens the app as an active agent or manager for up to 60 minutes, for support. Their Outlook, API keys, connected apps and admin-only pages and actions are blocked (a manager's read-only Audit log and Time off stay available); the person is not notified; every change is recorded in the audit log as "Admin Name as User Name". Requires migrations `20261203120000_impersonation.sql` and `20261203150000_impersonation_one_open_per_session.sql`. See [`docs/runbook.md`](docs/runbook.md) ("Sign in as (support)").
 - **Rollback.** Pause a rep or team on Admin > Import, or use Vercel Instant Rollback and then Promote the fix. Never roll back to a deployment built before 2026-11-12, and keep migrations additive.
 - **Migrations** are applied before the code deploys; the runbook explains how to apply the launch migrations without blocking bookings.
+
+## Internal app navigation
+
+- **Sidebar.** Every internal page has a left sidebar (below 1024 px, a drawer opened with the menu button in the top bar): Dashboard, Bookings, Booking pages, Availability and Teams ("My teams" for agents). Admins also get **Admin** (the overview) and the People, Booking flow, Connections and System groups; managers get Time off and Audit log under a plain "Admin" heading. The items come from `navFor(role)` in `src/lib/nav.ts`, which uses `src/lib/permissions.ts`. The sidebar only hides what a role cannot open; every page still checks access on the server.
+- **Top bar.** The breadcrumb (for example "Admin / People / Users"), the quick search button and **Copy my link** (copies `<APP_BASE_URL>/<slug>`).
+- **Quick search.** Ctrl+K (Cmd+K on macOS) or the search button. Results: Go to (the pages in your sidebar), People (admins only; opens Admin > Users for that person) and Booking pages (only pages on your Booking pages list; Enter opens the page, Shift+Enter copies its public link). It reads `GET /api/search?q=` (signed-in users only, under row-level security, never cached).
+- **Account menu** (bottom of the sidebar): your name and email, **View my booking page**, **API keys and apps** (admins only; Settings > Integrations, `/settings/integrations`) and **Sign out**. **Integrations** in the sidebar is Admin > Integrations.
+- **Admin > Users.** Role filter chips (All, Agents, Managers, Admins, Needs attention) combine with the search. Each row has one visible action (Sign in as, or Reactivate for an inactive user) and a **More actions** menu with Add time off, the role changes and Deactivate….
+
+No migration or environment variable is involved. Details: [`docs/internal-ui.md`](docs/internal-ui.md) ("Navigation").
 
 ## REST API and MCP server
 
 AI assistants connect to the MCP server at `<APP_BASE_URL>/mcp`, usually through the BTC MCP Gateway (`https://mcp.bigthinkcapital.com/mcp`, system `btc_scheduler`), signing in with Microsoft through OAuth 2.1. Scripts use the REST API at `<APP_BASE_URL>/api/v1` with an API key. Both act as the signed-in user with their role.
 
-**Admins only.** Only admins can create API keys, connect apps (OAuth consent) or open **Settings > Integrations**; agents and managers have no Integrations link, the page sends them to the dashboard, and the consent screen tells them only admins can connect apps. Every REST API and MCP request made with a token whose user is not currently an active admin gets HTTP 403 with error code `admin_only`. The role is read on every request, so demoting an admin stops their keys and connected apps at once. No migration or environment variable is involved.
+**Admins only.** Only admins can create API keys, connect apps (OAuth consent) or open **Settings > Integrations** (**API keys and apps** in the account menu); agents and managers do not get that menu item, the page sends them to the dashboard, and the consent screen tells them only admins can connect apps. Every REST API and MCP request made with a token whose user is not currently an active admin gets HTTP 403 with error code `admin_only`. The role is read on every request, so demoting an admin stops their keys and connected apps at once. No migration or environment variable is involved.
 
-Every change is audited with its channel. Each authenticated request is recorded in `app.api_request_log` (caller, key or app, route, JSON-RPC methods, status and duration; never bodies) for 30 days. Admins manage their own API keys and connected apps, and see their recent requests, under **Settings > Integrations**. Admins manage the allowed OAuth callback URLs and clients, and see all recent requests, under **Admin > Integrations**. For setup (including the gateway registration), the tool list and the endpoints, see [`docs/api-and-mcp.md`](docs/api-and-mcp.md).
+Every change is audited with its channel. Each authenticated request is recorded in `app.api_request_log` (caller, key or app, route, JSON-RPC methods, status and duration; never bodies) for 30 days. Admins manage their own API keys and connected apps, and see their recent requests, under **Settings > Integrations** (account menu > API keys and apps). Admins manage the allowed OAuth callback URLs and clients, and see all recent requests, under **Admin > Integrations**. For setup (including the gateway registration), the tool list and the endpoints, see [`docs/api-and-mcp.md`](docs/api-and-mcp.md).
 
 ## Outbound webhooks
 
@@ -309,6 +320,8 @@ src/app/(public)        public booking pages (/{user}, /{user}/{event}, /t/{team
 src/app/(app)           employee and admin UI
 src/app/api             auth, Graph webhooks, sync endpoints, public API, cron
 src/proxy.ts            lowercase page paths, <html lang> and sign-in return path headers
+src/lib/nav.ts          sidebar, breadcrumb and quick search navigation per role
+src/server/search.ts    quick search (GET /api/search): people for admins, booking pages per role
 src/server/alerts       operations alerts cron, admin Slack alert and reconnect email jobs, dead job retry
 src/server/auth         Entra OIDC, sessions, first-login provisioning, deactivation and token revocation
 src/server/graph        Graph client, busy cache, subscriptions, delta, event writes
@@ -325,7 +338,7 @@ src/server/email        Resend sending and templates
 src/server/jobs         outbox, worker, job contracts
 src/server/errors       error log: redaction, fingerprinting, logError(), admin queries
 src/server/settings     Admin > Settings integration keys: resolver, admin functions, test buttons
-src/server/home         public home page: Salesforce lookup through n8n, routing rules, destinations, Admin > Home page
+src/server/home         public home page: Salesforce lookup through n8n, routing rules, destinations, Admin > Home page routing
 supabase/migrations     schema and RLS
 n8n/                    importable n8n workflows
 docs/                   plan, setup guides, runbook

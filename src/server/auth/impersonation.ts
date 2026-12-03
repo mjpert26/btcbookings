@@ -22,9 +22,11 @@ import type { Role } from "@/lib/permissions";
  * users row FOR KEY SHARE through the foreign keys. Every transaction here that writes those
  * therefore locks the admin's users row first (lockUserRows()), then the session row, then the
  * impersonation rows, so it cannot deadlock with a deactivation: whichever comes second waits.
- * destroySession() follows the same order. A transaction that locks several users rows (the
- * maintenance cron here; setUserActive(), updateUser() and setRoleAction() for the admins)
- * locks them in id order, so two of them cannot cross either.
+ * destroySession() follows the same order. A transaction that locks several users rows locks
+ * them in one statement in id order, so two of them cannot cross either: the maintenance cron
+ * here, setUserActive() (the active admins and the user it changes), and updateUser() and
+ * setRoleAction() (the active admins; their UPDATE of the user takes only FOR NO KEY UPDATE,
+ * which does not conflict with FOR KEY SHARE).
  */
 
 export type StartResult = { ok: true; targetUserId: string; expiresAt: Date } | { ok: false; reason: StartRefusal };

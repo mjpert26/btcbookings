@@ -79,7 +79,8 @@ describe("GET /api/auth/state", () => {
     if (!started.ok) throw new Error(started.reason);
     const res = await state();
     expect(res).toEqual({ status: 200, cacheControl: "no-store", body: { state: `${agent.id}|user|${started.expiresAt.toISOString()}` } });
-    // Nothing else about either user: no names, emails, roles or the admin's id.
+    // Nothing else about either user: no names, emails or the admin's id. The role is the
+    // person's own, which the page already shows.
     const text = JSON.stringify(res.body);
     expect(Object.keys(res.body as object)).toEqual(["state"]);
     expect(text).not.toContain(admin.id);

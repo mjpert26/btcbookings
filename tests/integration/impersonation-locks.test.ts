@@ -396,6 +396,34 @@ describe("the maintenance cron with several admins against Admin > Users and API
     });
   }
 
+  it("deactivating a former admin whose Sign in as expired, while the cron closes it: both succeed", async () => {
+    // x started a Sign in as, was then demoted to manager, and made no further request, so the
+    // row stayed open and expired. The cron locks x and b; setUserActive locks the active
+    // admins and x. Both must take them in id order.
+    const x = await adminWithId("00000000-0000-4000-8000-0000000000aa");
+    const b = await adminWithId("ffffffff-ffff-4fff-bfff-0000000000aa");
+    const actor = (await makeUser(sql, { role: "admin" })).id;
+    const target = (await makeUser(sql)).id;
+    await expiredRow(x, target, "row-x");
+    await expiredRow(b, target, "row-b");
+    await sql`update app.users set role = 'manager' where id = ${x}`;
+
+    // Another transaction briefly holds x, so the deactivation waits on it.
+    const holder = await hold((tx) => tx`select 1 from app.users where id = ${x} for share`);
+    const deactivation = settle(setUserActive({ id: actor }, x, false));
+    await lockWaits(1);
+    const cron = settle(serviceTx((tx) => closeExpiredImpersonations(tx)));
+    // In id order the deactivation takes x before any other row, so it holds nothing the cron needs.
+    const cronFirst = await settlesBeforeLockWaits(cron, 2);
+    await holder.release();
+    const [d, c] = await Promise.all([deactivation, cron]);
+
+    expect(cronFirst).toBe(true);
+    expect(d.ok, JSON.stringify(d)).toBe(true);
+    expect(c).toEqual({ ok: true, value: 2 });
+    expect(await isActive(x)).toBe(false);
+  });
+
   it("40 changes and cron runs fired together: never a deadlock", async () => {
     const outcomes: string[] = [];
     for (let i = 0; i < 40; i++) {

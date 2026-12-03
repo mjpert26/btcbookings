@@ -2,6 +2,8 @@
 
 Use this when submitting the toll-free verification for the BTC Scheduler number in the Twilio Console (**Messaging > Regulatory Compliance > Toll-Free Verification**, or from the number's page). The number cannot text US or Canadian phones until Twilio approves it.
 
+Production uses +1 888-718-3826, whose verification was already approved on 2023-07-11 (see "Production" in `docs/reminders.md`). Use these answers to update that verification's use case and sample messages, or to verify a new number.
+
 Fields marked **[fill in]** need company details that are not in this repository. Keep the wording consistent with the booking form and the texts below: reviewers compare the description, the opt-in and the samples.
 
 ## Business
@@ -30,9 +32,9 @@ Fields marked **[fill in]** need company details that are not in this repository
 
 **Screenshot or URL of the opt-in:** the checkbox appears only on booking pages that send merchant text reminders, and only while the Twilio settings in Admin > Settings are complete. Turn on merchant text reminders for one live page, then take a screenshot of the booking form with the checkbox and the disclosure visible, and host it at a public URL (or attach it if the form allows).
 
-**Privacy policy URL:** **[fill in]** BTC's privacy policy. Carriers expect it to say that mobile numbers and text opt-in data are not shared with third parties for marketing.
+**Privacy policy URL:** https://www.bigthinkcapital.com/privacy-policy. It states that SMS consent will not be shared, sold or disclosed to third parties, which is what carriers look for.
 
-**Terms URL, if asked:** **[fill in]**
+**Terms URL, if asked:** https://www.bigthinkcapital.com/terms-of-use
 
 ## Sample messages
 

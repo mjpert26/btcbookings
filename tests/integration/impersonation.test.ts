@@ -46,6 +46,7 @@ const { createSpanishVariantAction } = await import("@/app/(app)/event-types/_ac
 const { cancelBookingAction } = await import("@/app/(app)/bookings/_actions");
 const { addTimeOffAction } = await import("@/app/(app)/availability/_actions");
 const { setMemberStatusAction } = await import("@/app/(app)/teams/_actions");
+const { startImpersonationAction, returnToAdminAction } = await import("@/app/(app)/_actions/impersonation");
 
 /** Development cookie names (tests do not run with NODE_ENV=production). */
 const SESSION = "btc_session";
@@ -404,5 +405,32 @@ describe("web writes while signed in as someone else", () => {
       select impersonator_user_id from app.audit_log where action in ('event_type.create_variant', 'booking.cancel')
     `;
     expect(entries).toEqual([{ impersonator_user_id: null }, { impersonator_user_id: null }]);
+  });
+});
+
+describe("Sign in as and Return to admin", () => {
+  it("start opens the dashboard as the person; return ends it and opens Admin > Users", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    await signIn(admin.id);
+    await expect(startImpersonationAction(IDLE, form({ userId: agent.id }))).rejects.toThrow(/^redirect:\/dashboard$/);
+    expect((await getSessionUser())!.id).toBe(agent.id);
+    await expect(returnToAdminAction()).rejects.toThrow(/^redirect:\/admin\/users$/);
+    expect(await getSessionUser()).toMatchObject({ id: admin.id, impersonator: null });
+    expect((await rows())[0]).toMatchObject({ end_reason: "returned", ended: true });
+  });
+
+  it("reports refusals as form errors", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const other = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    await signIn(admin.id);
+    expect(await startImpersonationAction(IDLE, form({ userId: other.id }))).toMatchObject({ status: "error", message: "Admins cannot be signed in as." });
+    expect(await startImpersonationAction(IDLE, form({ userId: "x" }))).toMatchObject({ status: "error", message: "Invalid request." });
+    await impersonate(admin.id, agent.id);
+    expect(await startImpersonationAction(IDLE, form({ userId: other.id }))).toMatchObject({
+      status: "error",
+      message: "Return to admin before signing in as someone else.",
+    });
   });
 });

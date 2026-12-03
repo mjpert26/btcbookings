@@ -12,7 +12,9 @@ import { formatRelative } from "@/lib/format";
 import { decideLinkRequestAction, setRoleAction, setUserActiveAction } from "../../_actions/users";
 import { listPendingLinkRequests } from "@/server/auth/link-requests";
 import { upcomingHostedBookings } from "@/server/auth/admin";
-import { ROLE_LABEL } from "@/lib/permissions";
+import { ROLE_LABEL, type Role } from "@/lib/permissions";
+import { canBeImpersonated } from "@/lib/impersonation";
+import { startImpersonationAction } from "@/app/(app)/_actions/impersonation";
 import { DeactivateUser } from "./DeactivateUser";
 
 export const metadata: Metadata = { title: "Users" };
@@ -39,7 +41,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
 
   return (
     <>
-      <PageHeader title="Users" description="Everyone who has signed in or was added. Agents see their own bookings, managers read everything, admins manage everything. Role changes are audited; at least one admin must remain. Deactivate people who leave: it signs them out and revokes their API keys and connected apps at once." />
+      <PageHeader title="Users" description="Everyone who has signed in or was added. Agents see their own bookings, managers read everything, admins manage everything. Role changes are audited; at least one admin must remain. Deactivate people who leave: it signs them out and revokes their API keys and connected apps at once. Sign in as opens the app as an active agent or manager for up to 60 minutes; your changes are recorded under your name." />
       {linkRequests.length ? (
         <Card className="mb-6">
           <h2 className="text-base font-semibold text-navy">Sign-ins waiting for confirmation</h2>
@@ -147,6 +149,12 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
                   </TD>
                   <TD>{formatRelative(u.last_login_at)}</TD>
                   <TD>
+                    {u.id !== user.id && canBeImpersonated({ role: u.role as Role, isActive: u.is_active }) ? (
+                      <ActionButton action={startImpersonationAction} hidden={{ userId: u.id }} size="sm" variant="subtle" pendingLabel="Signing in…" className="mb-1">
+                        Sign in as
+                        <span className="sr-only"> {u.name}</span>
+                      </ActionButton>
+                    ) : null}
                     {u.is_active ? (
                       <ButtonLink href={`/admin/time-off?user=${u.id}`} size="sm" variant="ghost" className="mb-1">
                         Time off<span className="sr-only"> for {u.name}</span>

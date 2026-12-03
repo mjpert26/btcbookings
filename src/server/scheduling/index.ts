@@ -1,6 +1,8 @@
 export * from "./types";
 export {
+  allDayBoundary,
   allDayDate,
+  allDayDateIn,
   defaultSlotInterval,
   expandSchedule,
   generateSlots,

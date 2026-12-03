@@ -32,6 +32,7 @@ beforeEach(async () => {
 afterEach(() => resetGraph());
 
 const MIN = 60_000;
+const DAY = 24 * 60 * MIN;
 const GET_SCHEDULE = /\/me\/calendar\/getSchedule$/;
 
 function input(owner: BookingInput["owner"], eventSlug: string, start: string): BookingInput {
@@ -96,9 +97,10 @@ describe("bookingOptions().liveBusy on create", () => {
     expect(await sql`select id from app.bookings`).toHaveLength(0);
     expect(await sql`select id from app.jobs`).toHaveLength(0);
 
-    // The host's own mailbox was asked, with the host's token, for the slot including its buffers.
+    // The host's own mailbox was asked, with the host's token, for the slot including its
+    // buffers, plus a day on each side so that all-day events are seen.
     expect(scheduleCalls()).toEqual([
-      { email: host.email, start: graphTime(startMs - 15 * MIN), end: graphTime(startMs + 40 * MIN), auth: "Bearer token-1" },
+      { email: host.email, start: graphTime(startMs - 15 * MIN - DAY), end: graphTime(startMs + 40 * MIN + DAY), auth: "Bearer token-1" },
     ]);
 
     // The cache alone allows the time, so the live answer was what refused it.
@@ -186,6 +188,29 @@ describe("bookingOptions().liveBusy on create", () => {
   });
 });
 
+describe("bookingOptions().liveBusy and all-day Outlook events (FB-04)", () => {
+  /** Wednesday 2026-12-02, 12:00 in Los Angeles. */
+  const NOW = Date.parse("2026-12-02T20:00:00Z");
+  const LA = "America/Los_Angeles";
+  const weekdays = Object.fromEntries(["mon", "tue", "wed", "thu", "fri"].map((d) => [d, [{ start: "09:00", end: "17:00" }]]));
+
+  it("refuses 16:00 on a Los Angeles host's day off that only Outlook knows about, and accepts 16:00 the day before", async () => {
+    const host = await makeHost(sql, { timezone: LA, weekly: weekdays });
+    const ev = await makeEvent(sql, { userId: host.id });
+    const ref = { kind: "user" as const, slug: host.slug };
+    // Rippling PTO for Thursday Dec 24 (not yet in the busy_blocks cache), at UTC midnight.
+    liveCalendars({ [host.email]: [{ start: Date.parse("2026-12-24T00:00:00Z"), end: Date.parse("2026-12-25T00:00:00Z"), status: "oof" }] });
+    const options = { ...bookingOptions(), now: NOW };
+
+    // 16:00 PST on Dec 24 is 00:00 UTC on Dec 25.
+    await expect(createBooking(input(ref, ev.slug, "2026-12-25T00:00:00.000Z"), options)).rejects.toBeInstanceOf(SlotTakenError);
+    expect(scheduleCalls()[0]).toMatchObject({ start: "2026-12-24T00:00:00", end: "2026-12-26T00:30:00" });
+    // 16:00 PST on Dec 23 is 00:00 UTC on Dec 24, inside the UTC form of the event but not the local day.
+    const res = await createBooking(input(ref, ev.slug, "2026-12-24T00:00:00.000Z"), options);
+    expect(await hostsOf(res.token)).toEqual([host.id]);
+  });
+});
+
 describe("bookingOptions().liveBusy on reschedule", () => {
   it("refuses a new time that is busy in Outlook and leaves the booking unchanged", async () => {
     const host = await makeHost(sql);
@@ -200,7 +225,7 @@ describe("bookingOptions().liveBusy on reschedule", () => {
     expect(await hostsOf(r1.token)).toEqual([host.id]);
     expect(await sql`select id from app.jobs where kind = 'graph_event_delete'`).toHaveLength(0);
     expect(scheduleCalls()).toEqual([
-      { email: host.email, start: graphTime(busyStart), end: graphTime(busyStart + 30 * MIN), auth: "Bearer token-1" },
+      { email: host.email, start: graphTime(busyStart - DAY), end: graphTime(busyStart + 30 * MIN + DAY), auth: "Bearer token-1" },
     ]);
 
     const r2 = await rescheduleByInvitee(r1.token, { start: futureSlot(2, 17) }, bookingOptions());

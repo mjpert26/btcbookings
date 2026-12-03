@@ -78,10 +78,17 @@ function initialDeltaUrl(start: Date, end: Date): string {
 
 export async function syncDelta(userId: string, now = new Date()): Promise<DeltaReport> {
   const [conn] = await service()<
-    { status: string; delta_link_enc: string | null; delta_window_start: Date | null; delta_window_end: Date | null }[]
+    {
+      status: string;
+      delta_link_enc: string | null;
+      delta_window_start: Date | null;
+      delta_window_end: Date | null;
+      timezone: string;
+    }[]
   >`
-    select status, delta_link_enc, delta_window_start, delta_window_end
-    from app.calendar_connections where user_id = ${userId}
+    select c.status, c.delta_link_enc, c.delta_window_start, c.delta_window_end, u.timezone
+    from app.calendar_connections c join app.users u on u.id = c.user_id
+    where c.user_id = ${userId}
   `;
   if (!conn) throw new CalendarConnectionBroken(userId, "No Outlook connection");
   if (conn.status !== "healthy") throw new CalendarConnectionBroken(userId, `Outlook connection is ${conn.status}`);
@@ -114,11 +121,12 @@ export async function syncDelta(userId: string, now = new Date()): Promise<Delta
   }
   if (!result.deltaLink) throw new Error("Delta round ended without a deltaLink");
 
-  // The same event can appear more than once in a round; the last occurrence wins.
+  // The same event can appear more than once in a round; the last occurrence wins. All-day
+  // events are anchored to the user's local days (users.timezone, see parseEvent).
   const latest = new Map<string, { removed: true } | { removed: false; event: ParsedEvent }>();
   for (const item of result.items) {
     if (!item?.id) continue;
-    const parsed = parseEvent(item);
+    const parsed = parseEvent(item, conn.timezone);
     latest.set(item.id, parsed ? { removed: false, event: parsed } : { removed: true });
   }
   const present: ParsedEvent[] = [];

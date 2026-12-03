@@ -239,7 +239,9 @@ Roles are global: `admin`, `manager` (reads everything, changes nothing that bel
 - Insert into the seed table (applies at next sign-in): `insert into app.admin_seeds (email) values ('name@bigthinkcapital.com');`
 - An existing admin uses **Admin > Users** to change the role (audited).
 
-Team admins (manage one team's members and settings, but not Salesforce, Slack or queue links) are assigned on the team page.
+Team admins (manage one team's members and settings, but not its booking pages, Salesforce, Slack or queue links) are assigned on the team page.
+
+Only admins create, edit, turn on or off and delete booking pages, personal and team pages alike (**Event types > New event type** has an Owner picker for any active user or team). Agents and managers see their pages on **Event types** and copy their links. The REST API and MCP page tools follow the same rule.
 
 To remove someone's access, deactivate them at **Admin > Users** (or `PATCH /api/v1/users/{id}` with `{"isActive": false}`). See [Operations](#operations).
 

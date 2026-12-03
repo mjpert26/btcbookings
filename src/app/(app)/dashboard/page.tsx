@@ -15,6 +15,7 @@ import { CopyButton } from "@/components/app/CopyButton";
 import { ConfirmAction } from "@/components/app/ConfirmAction";
 import { BlockedControl } from "@/components/app/BlockedControl";
 import { IMPERSONATION_BLOCKED } from "@/lib/impersonation";
+import { can } from "@/lib/permissions";
 import { disconnectOutlookAction } from "./_actions";
 import { formatRange, formatRelative, LOCATION_LABELS } from "@/lib/format";
 
@@ -76,7 +77,13 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
 
   return (
     <>
-      <DashboardHero firstName={user.name.split(" ")[0]} timezone={user.timezone} upcomingCount={data.upcoming.length} publicUrl={publicUrl} />
+      <DashboardHero
+        firstName={user.name.split(" ")[0]}
+        timezone={user.timezone}
+        upcomingCount={data.upcoming.length}
+        publicUrl={publicUrl}
+        canCreatePages={can(user.role, "pages.manage_all")}
+      />
 
       {sp.error === "forbidden" ? (
         <Notice tone="warning" title="You do not have access to that page" className="mb-6">

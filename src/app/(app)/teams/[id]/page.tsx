@@ -138,15 +138,15 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
         description={team.description ?? undefined}
         actions={
           <>
+            {isAdmin ? (
+              <ButtonLink href={`/event-types/new?team=${team.id}`} variant="secondary" size="sm">
+                New team event type
+              </ButtonLink>
+            ) : null}
             {team.is_team_admin ? (
-              <>
-                <ButtonLink href={`/event-types/new?team=${team.id}`} variant="secondary" size="sm">
-                  New team event type
-                </ButtonLink>
-                <ButtonLink href={`/teams/${team.id}/branding`} variant="subtle" size="sm">
-                  Branding
-                </ButtonLink>
-              </>
+              <ButtonLink href={`/teams/${team.id}/branding`} variant="subtle" size="sm">
+                Branding
+              </ButtonLink>
             ) : null}
             {isAdmin ? (
               <>
@@ -178,7 +178,8 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
               {eventTypes.map((et) => (
                 <li key={et.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-sm">
                   <span className="flex items-center gap-2">
-                    {team.is_team_admin ? (
+                    {/* Only admins edit booking pages, team pages included. */}
+                    {isAdmin ? (
                       <Link href={`/event-types/${et.id}`} className="font-semibold text-primary hover:underline">
                         {et.name}
                       </Link>

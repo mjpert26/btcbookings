@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { requireUser } from "@/server/auth/session";
 import { withSessionUser } from "@/server/db/client";
 import { isUuid } from "@/server/ui/form";
 import { resolveVariant } from "@/server/scheduling/resolve";
@@ -17,12 +16,13 @@ import { VARIANT_GROUPS, type VariantGroupKey } from "@/lib/event-types";
 import { EventTypeForm } from "../EventTypeForm";
 import { createSpanishVariantAction, deleteEventTypeAction, updateEventTypeAction } from "../_actions";
 import { canWrite, loadBundle, scheduleOptions, teamMembers } from "../_data";
+import { requirePageAdmin } from "../_access";
 import { toFormValues } from "../_values";
 
 export const metadata: Metadata = { title: "Edit event type" };
 
 export default async function EditEventTypePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ created?: string }> }) {
-  const user = await requireUser();
+  const user = await requirePageAdmin();
   const { id } = await params;
   const sp = await searchParams;
   if (!isUuid(id)) notFound();
@@ -39,7 +39,7 @@ export default async function EditEventTypePage({ params, searchParams }: { para
     const team = et.team_id ? (await tx<{ id: string; name: string; slug: string }[]>`select id, name, slug from app.teams where id = ${et.team_id}`)[0] : null;
     const [owner] = et.owner_user_id ? await tx<{ slug: string }[]>`select slug from app.users where id = ${et.owner_user_id}` : [];
     const members = et.team_id ? await teamMembers(tx, et.team_id) : undefined;
-    const schedules = await scheduleOptions(tx, et.team_id);
+    const schedules = await scheduleOptions(tx, { ownerUserId: et.owner_user_id, teamId: et.team_id, scheduleId: et.schedule_id });
     return { bundle, parent, children, team, ownerSlug: owner?.slug ?? null, members, schedules };
   });
   if (!data) notFound();

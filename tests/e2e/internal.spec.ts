@@ -81,7 +81,6 @@ test.describe("regular user", () => {
     ["/bookings", "user-bookings"],
     ["/bookings?tab=past", "user-bookings-past"],
     ["/event-types", "user-event-types"],
-    ["/event-types/new", "user-event-type-new"],
     ["/availability", "user-availability"],
     ["/teams", "user-teams"],
   ];
@@ -111,10 +110,6 @@ test.describe("regular user", () => {
     await follow(page, page.getByRole("table").getByRole("link").first(), /\/bookings\/[0-9a-f-]{36}/);
     await visit(page, page.url(), "user-booking-detail");
     await expect(page.getByText("Salesforce lead")).toHaveCount(0);
-
-    await go(page, "/event-types");
-    await follow(page, page.getByRole("main").getByRole("link", { name: "Intro call" }), /\/event-types\/[0-9a-f-]{36}$/);
-    await visit(page, page.url(), "user-event-type-edit");
   });
 
   test("availability validation and overrides", async ({ page }) => {
@@ -135,31 +130,41 @@ test.describe("regular user", () => {
     await expect(page.getByText("Booking preferences saved.")).toBeVisible();
   });
 
-  test("create an event type with a question, then a Spanish variant", async ({ page }) => {
-    const slug = `e2e-${Date.now().toString(36)}`;
-    await go(page, "/event-types/new");
-    await page.getByRole("button", { name: "Create event type" }).click();
-    await expect(page.getByText("Enter a name.")).toBeVisible();
+  test("booking pages are read-only: cards with copy links, no New button, no editor", async ({ page }) => {
+    await go(page, "/event-types");
+    const main = page.getByRole("main");
+    await expect(main.getByRole("link", { name: /New (team )?event type|Create event type/ })).toHaveCount(0);
+    const card = (name: string) => main.getByRole("listitem").filter({ has: page.getByRole("heading", { name }) });
+    // Her own page: name, durations, location and status, with copy buttons and no links.
+    await expect(card("Intro call")).toContainText("15 min / 30 min · Microsoft Teams");
+    await expect(card("Intro call")).toContainText(/Accepting bookings|Off/);
+    await expect(card("Intro call").getByRole("button", { name: "Copy link" })).toBeVisible();
+    await expect(card("Intro call").getByRole("button", { name: "Copy Spanish link" })).toBeVisible();
+    await expect(card("Intro call").getByRole("link")).toHaveCount(0);
+    // A page of the team she administers is read-only too.
+    await expect(card("Funding consultation").getByRole("button", { name: "Copy link" })).toBeVisible();
+    await expect(card("Funding consultation").getByRole("link")).toHaveCount(0);
+    await page.screenshot({ path: path.join(SHOTS, "user-event-types-read-only.png"), fullPage: true });
 
-    await page.locator('input[name="name"]').fill("E2E consultation");
-    await page.getByLabel("URL slug").fill(slug);
-    await page.getByRole("button", { name: "+ Add question" }).click();
-    await page.getByLabel("Label (English)").first().fill("Company name");
-    await page.getByLabel("Label (Spanish)").first().fill("Nombre de la empresa");
-    await page.getByRole("button", { name: "Create event type" }).click();
-    await page.waitForURL(/\/event-types\/[0-9a-f-]{36}\?created=1/);
-    await page.waitForLoadState("networkidle");
-    await expect(page.getByText("Event type created")).toBeVisible();
-    await expect(page.getByLabel("Key (used in Salesforce mapping)")).toHaveValue("company_name");
+    // The editor pages send her back to the list with a notice.
+    for (const url of [
+      "/event-types/new",
+      "/event-types/new?team=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "/event-types/e1000000-0000-4000-8000-000000000001",
+      "/event-types/e1000000-0000-4000-8000-000000000001/variants",
+      "/event-types/e1000000-0000-4000-8000-000000000003",
+    ]) {
+      await go(page, url);
+      await expect(page, url).toHaveURL(/\/event-types\?notice=admins_only$/);
+      await expect(page.getByRole("status").filter({ hasText: "Only admins can create or change booking pages." })).toBeVisible();
+    }
 
-    await page.getByRole("button", { name: "Add Spanish variant" }).click();
-    await page.waitForURL(/\/variants\?created=1/);
-    await page.waitForLoadState("networkidle");
-    await visit(page, page.url(), "user-variants");
-    await expect(page.getByText("Inherited").first()).toBeVisible();
-    await page.getByRole("switch", { name: "Override Location" }).click();
-    await expect(page.getByText("Location is now overridden on the variant.")).toBeVisible();
-    await expect(page.getByText("Overridden").first()).toBeVisible();
+    // No way in from the dashboard or the team page either.
+    await go(page, "/dashboard");
+    await expect(page.getByRole("link", { name: "New event type" })).toHaveCount(0);
+    await go(page, "/teams/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    await expect(page.getByRole("link", { name: "New team event type" })).toHaveCount(0);
+    await expect(main.getByRole("link", { name: "Funding consultation" })).toHaveCount(0);
   });
 
   test("team admin can pause and unpause a manual member; queue members are sync-managed", async ({ page }) => {
@@ -189,16 +194,6 @@ test.describe("regular user", () => {
     await expect(page.getByRole("table", { name: "Team members" }).getByText("carla.diaz@bigthinkcapital.com")).toHaveCount(0);
   });
 
-  test("event type page shows both public links", async ({ page }) => {
-    await go(page, "/event-types/e1000000-0000-4000-8000-000000000001");
-    const links = page.getByRole("region", { name: "Public links" });
-    await expect(links).toContainText(`${process.env.E2E_APP_BASE_URL ?? "http://localhost:3100"}/ana-lopez/intro-call`);
-    await expect(links).toContainText("/ana-lopez/intro-call/es");
-    await expect(links.getByRole("button", { name: "Copy English link" })).toBeVisible();
-    await expect(links.getByRole("button", { name: "Copy Spanish link" })).toBeVisible();
-    await page.screenshot({ path: path.join(SHOTS, "user-event-type-links.png"), fullPage: false });
-  });
-
   test("host can cancel a booking", async ({ page }) => {
     await go(page, "/bookings");
     await follow(page, page.getByRole("table").getByRole("link").first(), /\/bookings\/[0-9a-f-]{36}/);
@@ -225,6 +220,8 @@ test.describe("admin", () => {
     ["/admin/users", "admin-users"],
     ["/admin/audit", "admin-audit"],
     ["/admin/salesforce/jobs", "admin-sf-jobs"],
+    ["/event-types", "admin-event-types"],
+    ["/event-types/new", "admin-event-type-new"],
     ["/bookings", "admin-bookings"],
   ];
   for (const [url, shot] of pages) {
@@ -242,6 +239,57 @@ test.describe("admin", () => {
     await expect(row).toBeVisible();
     await row.getByRole("button", { name: "Revoke" }).click();
     await expect(page.getByRole("row", { name: /E2E workflows/ })).toHaveCount(0);
+  });
+
+  test("edits an agent's page from the list; the page shows both public links", async ({ page }) => {
+    await go(page, "/event-types");
+    await expect(page.getByRole("main").getByRole("link", { name: "New event type" })).toBeVisible();
+    const ana = page.getByRole("region", { name: /Ana Lopez/ });
+    await follow(page, ana.getByRole("link", { name: "Intro call" }), /\/event-types\/e1000000-0000-4000-8000-000000000001$/);
+    await visit(page, page.url(), "admin-event-type-edit");
+
+    const links = page.getByRole("region", { name: "Public links" });
+    await expect(links).toContainText(`${process.env.E2E_APP_BASE_URL ?? "http://localhost:3100"}/ana-lopez/intro-call`);
+    await expect(links).toContainText("/ana-lopez/intro-call/es");
+    await expect(links.getByRole("button", { name: "Copy English link" })).toBeVisible();
+    await expect(links.getByRole("button", { name: "Copy Spanish link" })).toBeVisible();
+    await page.screenshot({ path: path.join(SHOTS, "admin-event-type-links.png"), fullPage: false });
+
+    await page.getByLabel("Buffer after (min)").fill("5");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(page.getByText("Event type saved.")).toBeVisible();
+    await page.reload();
+    await expect(page.getByLabel("Buffer after (min)")).toHaveValue("5");
+  });
+
+  test("creates a page for an agent with a question, then a Spanish variant", async ({ page }) => {
+    const slug = `e2e-${Date.now().toString(36)}`;
+    await go(page, "/event-types/new");
+    await page.getByRole("button", { name: "Create event type" }).click();
+    await expect(page.getByText("Enter a name.")).toBeVisible();
+
+    await page.getByLabel("Owner").selectOption({ label: "User: Ana Lopez (ana.lopez@bigthinkcapital.com)" });
+    await page.locator('input[name="name"]').fill("E2E consultation");
+    await page.getByLabel("URL slug").fill(slug);
+    await page.getByRole("button", { name: "+ Add question" }).click();
+    await page.getByLabel("Label (English)").first().fill("Company name");
+    await page.getByLabel("Label (Spanish)").first().fill("Nombre de la empresa");
+    await page.getByRole("button", { name: "Create event type" }).click();
+    await page.waitForURL(/\/event-types\/[0-9a-f-]{36}\?created=1/);
+    await page.waitForLoadState("networkidle");
+    await expect(page.getByText("Event type created")).toBeVisible();
+    await expect(page.getByLabel("Key (used in Salesforce mapping)")).toHaveValue("company_name");
+    // The page is Ana's.
+    await expect(page.getByRole("region", { name: "Public links" })).toContainText(`/ana-lopez/${slug}`);
+
+    await page.getByRole("button", { name: "Add Spanish variant" }).click();
+    await page.waitForURL(/\/variants\?created=1/);
+    await page.waitForLoadState("networkidle");
+    await visit(page, page.url(), "admin-variants");
+    await expect(page.getByText("Inherited").first()).toBeVisible();
+    await page.getByRole("switch", { name: "Override Location" }).click();
+    await expect(page.getByText("Location is now overridden on the variant.")).toBeVisible();
+    await expect(page.getByText("Overridden").first()).toBeVisible();
   });
 
   test("team sync: validation, link queue, resolve alert", async ({ page }) => {

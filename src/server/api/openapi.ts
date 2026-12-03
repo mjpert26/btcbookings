@@ -90,12 +90,12 @@ export function openApiDocument() {
       },
       "/event-types": {
         get: { summary: "List booking pages", parameters: queryParams(listEventTypesSchema), responses: { "200": ok("Booking pages"), ...errors } },
-        post: { summary: "Create a booking page", requestBody: json(createEventTypeSchema), responses: { "201": ok("Booking page"), ...errors } },
+        post: { summary: "Create a booking page (admins only)", requestBody: json(createEventTypeSchema), responses: { "201": ok("Booking page"), ...errors } },
       },
       "/event-types/{id}": {
         get: { summary: "Get a booking page", parameters: [idParam("id", "Booking page")], responses: { "200": ok("Booking page"), ...errors } },
-        patch: { summary: "Update a booking page", parameters: [idParam("id", "Booking page")], requestBody: json(updateEventTypeSchema), responses: { "200": ok("Booking page"), ...errors } },
-        delete: { summary: "Delete a booking page without bookings", parameters: [idParam("id", "Booking page")], responses: { "204": { description: "Deleted" }, ...errors } },
+        patch: { summary: "Update a booking page (admins only)", parameters: [idParam("id", "Booking page")], requestBody: json(updateEventTypeSchema), responses: { "200": ok("Booking page"), ...errors } },
+        delete: { summary: "Delete a booking page without bookings (admins only)", parameters: [idParam("id", "Booking page")], responses: { "204": { description: "Deleted" }, ...errors } },
       },
       "/event-types/{id}/slots": {
         get: { summary: "Open start times", parameters: [idParam("id", "Booking page"), ...queryParams(slotsQuerySchema)], responses: { "200": ok("Slots"), ...errors } },

@@ -60,7 +60,8 @@ const settingsSchema = z
     if ((v.partnerNotifyLeadCreated || v.partnerDuplicateCheck) && v.partnerEmailTo.length === 0) {
       ctx.addIssue({ code: "custom", path: ["partnerEmailTo"], message: "Add at least one partner recipient." });
     }
-    if (v.logSkippedConverted && !v.isoAccountId) {
+    // The log is not used in create mode, where its switch is disabled but still posts its value.
+    if (v.logSkippedConverted && !v.isoAccountId && v.leadMode !== "create") {
       ctx.addIssue({ code: "custom", path: ["logSkippedConverted"], message: "Set the Lead source (ISO) first. The log row records it." });
     }
     const sources = new Set<string>();

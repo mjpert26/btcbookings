@@ -239,8 +239,8 @@ function normalizeInput(raw: SfSettingsInput) {
     throw new SfSettingsValidationError("partnerEmailTo: add at least one recipient");
   }
   // The Skipped Converted log row records the page's ISO. The option may be stored in
-  // create mode; the payload builder turns it off there.
-  if (input.logSkippedConverted && !input.isoAccountId) {
+  // create mode, where the payload builder turns it off, so the ISO is not required there.
+  if (input.logSkippedConverted && !input.isoAccountId && input.leadMode !== "create") {
     throw new SfSettingsValidationError("logSkippedConverted: set the Lead source (ISO) first");
   }
   return { ...input, staticValues, ownerFixedId, partnerEmailTo, partnerEmailBcc };

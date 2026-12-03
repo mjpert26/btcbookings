@@ -189,6 +189,10 @@ describe("partner extras settings", () => {
     await expect(save({ partnerEmailTo: ["a@example.com"] })).resolves.toBeTruthy();
     await expect(save({ leadMode: "create", logSkippedConverted: true })).resolves.toBeTruthy();
     expect(await rawRow(ev.id)).toMatchObject({ log_skipped_converted: true, partner_email_to: [] });
+    // The log is not used in create mode, so the ISO is not required there either.
+    await expect(save({ leadMode: "create", logSkippedConverted: true, isoAccountId: null })).resolves.toBeTruthy();
+    expect(await rawRow(ev.id)).toMatchObject({ log_skipped_converted: true });
+    await expect(save({ leadMode: "update_only", logSkippedConverted: true, isoAccountId: null })).rejects.toThrow("logSkippedConverted");
   });
 
   it("records only the changed partner fields in the sf_settings.update audit entry", async () => {
@@ -308,6 +312,10 @@ describe("partner extras admin action", () => {
     expect(res).toMatchObject({ status: "error", fieldErrors: { partnerEmailReplyTo: "Enter a valid email address." } });
     res = await save({ logSkippedConverted: "on", isoAccountId: "" });
     expect(res).toMatchObject({ status: "error", fieldErrors: { logSkippedConverted: "Set the Lead source (ISO) first. The log row records it." } });
+    // In create mode the switch is disabled but still posts its stored value; the log is not
+    // used there, so clearing the ISO must not block the save.
+    res = await save({ leadMode: "create", logSkippedConverted: "on", isoAccountId: "" });
+    expect(res.status).toBe("success");
 
     res = await save({
       partnerNotifyLeadCreated: "on",

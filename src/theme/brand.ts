@@ -30,6 +30,13 @@ export const brand = {
     success: "#15803D",
     warning: "#B45309",
     danger: "#B91C1C",
+    primaryTint: "#E8F1F9", // Selected navigation item and option. BTC Blue text on it: 5.3:1.
+    hoverTint: "#EEF3F8", // Hover and focus tint of navigation items, menu items and table rows. Muted text on it: 6.8:1.
+  },
+  // Cool blue (navy based) shadows: cards, and floating panels (menus, dialogs).
+  shadows: {
+    card: "0 1px 2px rgb(11 61 102 / 0.06), 0 2px 6px rgb(11 61 102 / 0.08)",
+    overlay: "0 18px 48px rgb(11 61 102 / 0.14)",
   },
   fonts: {
     // Loaded with next/font in src/app/layout.tsx.
@@ -37,6 +44,7 @@ export const brand = {
     body: "Inter",
   },
   radius: "0.75rem",
+  radiusCard: "1rem",
 } as const;
 
 export type Brand = typeof brand;

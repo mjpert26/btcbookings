@@ -11,9 +11,12 @@ import { decideLinkRequest, linkDecisionSchema } from "@/server/auth/link-reques
 import { ForbiddenError, setUserActive, type SetUserActiveResult } from "@/server/auth/admin";
 import type { ActionState } from "@/lib/form-state";
 import { fail, ok, requestIpHash, str } from "@/server/ui/form";
-import { ROLE_LABEL, ROLES } from "@/lib/permissions";
+import { ROLES, type Role } from "@/lib/permissions";
 
 const schema = z.object({ userId: z.string().uuid(), role: z.enum(ROLES) });
+
+/** A role with its article, as the messages say it ("an agent", "a manager", "an admin"). */
+const ROLE_WITH_ARTICLE: Record<Role, string> = { user: "an agent", manager: "a manager", admin: "an admin" };
 
 /**
  * Promotes or demotes a user. Demoting the last active admin is refused, which also stops
@@ -33,7 +36,7 @@ export async function setRoleAction(_prev: ActionState, fd: FormData): Promise<A
     const admins = await tx<{ id: string }[]>`select id from app.users where role = 'admin' and is_active order by id for update`;
     const [target] = await tx<{ id: string; email: string; role: string; name: string }[]>`select id, email, role, name from app.users where id = ${userId}`;
     if (!target) return { error: "User not found." };
-    if (target.role === role) return { message: `${target.name} is already ${role === "admin" ? "an admin" : `a ${ROLE_LABEL[role].toLowerCase()}`}.` };
+    if (target.role === role) return { message: `${target.name} is already ${ROLE_WITH_ARTICLE[role]}.` };
     if (target.role === "admin" && role !== "admin" && admins.filter((a) => a.id !== userId).length === 0) {
       return { error: userId === user.id ? "You are the last admin. Promote someone else before demoting yourself." : "At least one admin must remain." };
     }
@@ -48,7 +51,7 @@ export async function setRoleAction(_prev: ActionState, fd: FormData): Promise<A
       after: { role },
       ipHash,
     });
-    return { message: role === "admin" ? `${target.name} is now an admin.` : `${target.name} is now a ${ROLE_LABEL[role].toLowerCase()}.` };
+    return { message: `${target.name} is now ${ROLE_WITH_ARTICLE[role]}.` };
   });
   if ("error" in res) return fail(res.error ?? "Could not change the role.");
   revalidatePath("/admin/users");

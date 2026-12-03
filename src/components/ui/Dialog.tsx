@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { buttonClass, type ButtonSize, type ButtonVariant } from "@/components/ui/Button";
+import { trapTab } from "@/components/ui/focus-trap";
 import { cn } from "@/lib/cn";
 
 const DialogClose = createContext<() => void>(() => {});
@@ -22,9 +23,15 @@ export function DialogCloseButton({ children, variant = "secondary" }: { childre
 }
 
 /**
- * Modal dialog built on the native <dialog> element opened with showModal(), which makes
- * the rest of the page inert (focus stays inside) and closes on Escape. Focus returns to
- * the trigger on close. Tab wrapping is enforced explicitly for older browsers.
+ * Modal dialog built on the native <dialog> element opened with showModal(), which makes the
+ * rest of the page inert and closes on Escape; Tab wraps inside it (trapTab).
+ *
+ * - With `trigger`, the dialog renders its own button and opens from it.
+ * - Without `trigger`, it is controlled by `open` and `onOpenChange`, for example when a menu
+ *   item opens it.
+ *
+ * Focus returns on close to the trigger or, when controlled, to the element that had focus when
+ * the dialog opened (for example the menu button).
  */
 export function Dialog({
   trigger,
@@ -34,19 +41,34 @@ export function Dialog({
   description,
   children,
   className,
+  open: openProp,
+  onOpenChange,
 }: {
-  trigger: ReactNode;
+  trigger?: ReactNode;
   triggerVariant?: ButtonVariant;
   triggerSize?: ButtonSize;
   title: string;
   description?: ReactNode;
   children: ReactNode;
   className?: string;
+  /** Controlled mode: whether the dialog is open. Use with onOpenChange and without trigger. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const id = useId();
   const ref = useRef<HTMLDialogElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
+  const returnTo = useRef<HTMLElement | null>(null);
+  const [openState, setOpenState] = useState(false);
+  const open = openProp ?? openState;
+
+  const setOpen = useCallback(
+    (value: boolean) => {
+      setOpenState(value);
+      onOpenChange?.(value);
+    },
+    [onOpenChange],
+  );
 
   const close = useCallback(() => {
     ref.current?.close();
@@ -54,32 +76,18 @@ export function Dialog({
 
   useEffect(() => {
     const d = ref.current;
-    if (!d) return;
-    if (open && !d.open) d.showModal();
+    if (!d || !open || d.open) return;
+    returnTo.current = triggerRef.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    d.showModal();
   }, [open]);
-
-  function onKeyDown(e: React.KeyboardEvent<HTMLDialogElement>) {
-    if (e.key !== "Tab" || !ref.current) return;
-    const items = ref.current.querySelectorAll<HTMLElement>(
-      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-    );
-    if (!items.length) return;
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first.focus();
-    }
-  }
 
   return (
     <>
-      <button ref={triggerRef} type="button" className={buttonClass(triggerVariant, triggerSize)} onClick={() => setOpen(true)} aria-haspopup="dialog">
-        {trigger}
-      </button>
+      {trigger !== undefined ? (
+        <button ref={triggerRef} type="button" className={buttonClass(triggerVariant, triggerSize)} onClick={() => setOpen(true)} aria-haspopup="dialog">
+          {trigger}
+        </button>
+      ) : null}
       {open ? (
         <dialog
           ref={ref}
@@ -87,14 +95,16 @@ export function Dialog({
           aria-describedby={description ? `${id}-desc` : undefined}
           onClose={() => {
             setOpen(false);
-            triggerRef.current?.focus();
+            returnTo.current?.focus();
           }}
-          onKeyDown={onKeyDown}
+          onKeyDown={(e) => {
+            if (ref.current) trapTab(e, ref.current);
+          }}
           onClick={(e) => {
             if (e.target === ref.current) close();
           }}
           className={cn(
-            "m-auto w-[min(32rem,calc(100vw-2rem))] rounded-brand border border-border bg-surface p-0 text-ink shadow-xl backdrop:bg-navy/50",
+            "m-auto w-[min(32rem,calc(100vw-2rem))] rounded-card border border-border bg-surface p-0 text-ink shadow-overlay backdrop:bg-navy/50",
             className,
           )}
         >

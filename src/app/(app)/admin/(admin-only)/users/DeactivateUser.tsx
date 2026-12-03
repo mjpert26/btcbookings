@@ -7,19 +7,28 @@ import { Notice } from "@/components/ui/Toast";
 import { setUserActiveAction } from "../../_actions/users";
 
 /**
- * Deactivates a user after confirmation. The dialog states what deactivation ends and how many
- * upcoming bookings the user hosts, because deactivation does not move or cancel them.
+ * Confirms deactivating a user. Opened by "Deactivate…" in the row's More actions menu
+ * (UserRowActions), so it is controlled by `open` and rendered outside the menu panel. It states
+ * what deactivation ends and how many upcoming bookings the user hosts, because deactivation does
+ * not move or cancel them.
  */
-export function DeactivateUser({ userId, name, upcomingBookings }: { userId: string; name: string; upcomingBookings: number }) {
+export function DeactivateUser({
+  userId,
+  name,
+  upcomingBookings,
+  open,
+  onOpenChange,
+}: {
+  userId: string;
+  name: string;
+  upcomingBookings: number;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   return (
     <Dialog
-      trigger={
-        <>
-          Deactivate<span className="sr-only"> {name}</span>
-        </>
-      }
-      triggerSize="sm"
-      triggerVariant="ghost"
+      open={open}
+      onOpenChange={onOpenChange}
       title={`Deactivate ${name}?`}
       description="They are signed out everywhere, their API keys and connected apps (such as Claude) stop working, and they cannot sign in again. Round-robin skips them and their personal booking pages stop taking bookings. You can reactivate them later; revoked keys stay revoked."
     >

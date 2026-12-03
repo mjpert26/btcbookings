@@ -17,6 +17,9 @@ import { GET as bookingGET } from "@/app/api/v1/bookings/[id]/route";
 import { POST as cancelPOST } from "@/app/api/v1/bookings/[id]/cancel/route";
 import { POST as reschedulePOST } from "@/app/api/v1/bookings/[id]/reschedule/route";
 import type { BookingInput } from "@/server/booking/types";
+import { loadActiveUser } from "@/server/auth/session";
+import { getBooking, listBookings } from "@/server/api/services/bookings";
+import type { Caller } from "@/server/api/context";
 
 let sql: Sql;
 beforeAll(() => {
@@ -70,6 +73,18 @@ type ToolResult = { isError: boolean; structuredContent: Record<string, unknown>
 async function tool(token: string, name: string, args: Record<string, unknown>): Promise<ToolResult> {
   const res = await mcpPOST(req("/mcp", { method: "POST", token, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }));
   return ((await res.json()) as { result: ToolResult }).result;
+}
+
+/** The caller an API key of this user would give, for the services below the REST routes. */
+async function callerOf(userId: string): Promise<Caller> {
+  return { user: (await loadActiveUser(sql, userId))!, via: "api", tokenId: null, clientId: null };
+}
+
+/** A host who is an admin: only admins can use the REST API and MCP server. */
+async function adminHost() {
+  const host = await makeHost(sql);
+  await sql`update app.users set role = 'admin' where id = ${host.id}`;
+  return host;
 }
 
 function input(owner: BookingInput["owner"], eventSlug: string, start: string): BookingInput {
@@ -143,7 +158,7 @@ describe("booking history: exactly one entry per lifecycle event", () => {
   });
 
   it("records REST create, reschedule and cancel once each, with the caller and channel api", async () => {
-    const host = await makeHost(sql);
+    const host = await adminHost();
     const ev = await makeEvent(sql, { userId: host.id });
     const { key } = await createApiKey(host.id, "rest", { expiresInDays: 30 });
     const created = await bookingsPOST(
@@ -177,7 +192,7 @@ describe("booking history: exactly one entry per lifecycle event", () => {
   });
 
   it("records MCP schedule and reschedule once each with channel mcp", async () => {
-    const host = await makeHost(sql);
+    const host = await adminHost();
     const ev = await makeEvent(sql, { userId: host.id });
     const tok = await mcpToken(host.id);
     const booked = await tool(tok, "schedule_meeting", { eventTypeId: ev.id, start: futureSlot(2, 14), invitee: invitee() });
@@ -192,7 +207,7 @@ describe("booking history: exactly one entry per lifecycle event", () => {
   });
 
   it("records an MCP cancel once with channel mcp, and a repeat cancel records nothing", async () => {
-    const host = await makeHost(sql);
+    const host = await adminHost();
     const ev = await makeEvent(sql, { userId: host.id });
     const tok = await mcpToken(host.id);
     const booked = await tool(tok, "schedule_meeting", { eventTypeId: ev.id, start: futureSlot(2, 14), invitee: invitee() });
@@ -303,21 +318,22 @@ describe("who can read bookings and their history", () => {
     expect(await withUser(agentA.id, (tx) => loadBookingHistory(tx, bookingB))).toEqual([]);
     expect(await withUser(agentB.id, (tx) => loadBookingHistory(tx, bookingB))).toHaveLength(1);
 
+    // Agents' tokens are refused outright: only admins can use the REST API and MCP server.
     const { key } = await createApiKey(agentA.id, "a", { expiresInDays: 30 });
-    expect((await bookingGET(req(`/api/v1/bookings/${bookingB}`, { token: key }), ctx({ id: bookingB }))).status).toBe(404);
-    const listed = (await (await bookingsGET(req("/api/v1/bookings", { token: key }), ctx({}))).json()) as { data: unknown[] };
-    expect(listed.data).toEqual([]);
-
+    expect((await bookingGET(req(`/api/v1/bookings/${bookingB}`, { token: key }), ctx({ id: bookingB }))).status).toBe(403);
+    expect((await bookingsGET(req("/api/v1/bookings", { token: key }), ctx({}))).status).toBe(403);
     const tok = await mcpToken(agentA.id);
-    expect((await tool(tok, "get_booking", { bookingId: bookingB })).isError).toBe(true);
-    expect((await tool(tok, "list_bookings", {})).structuredContent).toEqual({ result: [] });
+    const viaMcp = await mcpPOST(
+      req("/mcp", { method: "POST", token: tok, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_booking", arguments: { bookingId: bookingB } } }) }),
+    );
+    expect(viaMcp.status).toBe(403);
+    // The services behind them read under the caller's row-level security.
+    await expect(getBooking(await callerOf(agentA.id), bookingB)).rejects.toMatchObject({ status: 404 });
+    expect(await listBookings(await callerOf(agentA.id), {})).toEqual([]);
     await expect(loadAuditPage({ id: agentA.id, role: "user" }, {})).rejects.toBeInstanceOf(AuditForbiddenError);
 
-    const { key: keyB } = await createApiKey(agentB.id, "b", { expiresInDays: 30 });
-    const mine = await bookingGET(req(`/api/v1/bookings/${bookingB}`, { token: keyB }), ctx({ id: bookingB }));
-    expect(mine.status).toBe(200);
-    const detail = ((await mine.json()) as { data: { history: { action: string; actorLabel: string }[] } }).data;
-    expect(detail.history).toEqual([expect.objectContaining({ action: "booking.create", actorLabel: "Invitee" })]);
+    const mine = await getBooking(await callerOf(agentB.id), bookingB);
+    expect(mine.history).toEqual([expect.objectContaining({ action: "booking.create", actorLabel: "Invitee" })]);
   });
 
   it("lets app_user write audit entries only as itself, through its own channels and for bookings it can write", async () => {
@@ -350,9 +366,11 @@ describe("who can read bookings and their history", () => {
     for (const u of [manager, admin]) {
       expect(await withUser(u.id, (tx) => tx`select id from app.bookings where id = ${bookingB}`)).toHaveLength(1);
       expect(await withUser(u.id, (tx) => loadBookingHistory(tx, bookingB))).toHaveLength(1);
-      const { key } = await createApiKey(u.id, "k", { expiresInDays: 30 });
-      expect((await bookingGET(req(`/api/v1/bookings/${bookingB}`, { token: key }), ctx({ id: bookingB }))).status).toBe(200);
+      expect((await getBooking(await callerOf(u.id), bookingB)).id).toBe(bookingB);
     }
+    // Only the admin's key works on the REST API.
+    const { key } = await createApiKey(admin.id, "k", { expiresInDays: 30 });
+    expect((await bookingGET(req(`/api/v1/bookings/${bookingB}`, { token: key }), ctx({ id: bookingB }))).status).toBe(200);
     const page = await loadAuditPage({ id: manager.id, role: "manager" }, { entityType: "booking" });
     expect(page.entries.map((e) => e.entityId)).toEqual([bookingB]);
   });

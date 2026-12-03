@@ -78,7 +78,7 @@ const quiet = () => {
 describe("error log writes", () => {
   it("send the REST API 500 before the error is logged", async () => {
     afterMode.defer = true;
-    const u = await makeUser(sql);
+    const u = await makeUser(sql, { role: "admin" });
     const { key } = await createApiKey(u.id, "k", { expiresInDays: 30 });
     const handler = apiRoute(async () => {
       throw new Error("boom");
@@ -139,7 +139,7 @@ describe("error log writes", () => {
 
 describe("request log writes", () => {
   it("never change the response, even when the insert fails or is slow", async () => {
-    const u = await makeUser(sql);
+    const u = await makeUser(sql, { role: "admin" });
     const { key } = await createApiKey(u.id, "k", { expiresInDays: 30 });
 
     // Outside a request the insert runs before returning; a failing insert is swallowed.

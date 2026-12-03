@@ -1,18 +1,17 @@
 import "server-only";
 import { ZodError } from "zod";
 import { NextResponse } from "next/server";
-import { resolveBearer } from "@/server/oauth/server";
-import { loadActiveUser } from "@/server/auth/session";
-import { service } from "@/server/db/client";
 import { rateLimit } from "@/server/http/rate-limit";
 import { ApiError, type Caller } from "@/server/api/context";
+import { ADMIN_ONLY_CODE, ADMIN_ONLY_MESSAGE, authenticateBearer } from "@/server/api/token-auth";
 import { logErrorAfterResponse } from "@/server/errors/log";
 import { logRequest } from "@/server/api/request-log";
 
 /**
  * HTTP plumbing for the REST API (/api/v1). Requests authenticate with an API key
  * ("Authorization: Bearer btc_pat_..."), act as the key's owner with that user's current role,
- * and are limited to RATE_LIMIT requests per minute per key.
+ * and are limited to RATE_LIMIT requests per minute per key. Only admins may use the API: the
+ * key of anyone else gets 403 admin_only (src/server/api/token-auth.ts).
  */
 
 const RATE_LIMIT = 120;
@@ -24,23 +23,6 @@ export function apiJson(body: unknown, status = 200, headers?: Record<string, st
 
 export function apiErrorResponse(err: ApiError, headers?: Record<string, string>): NextResponse {
   return apiJson({ error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) } }, err.status, headers);
-}
-
-function bearer(req: Request): string | null {
-  const h = req.headers.get("authorization") ?? "";
-  const m = /^Bearer\s+(\S+)$/i.exec(h);
-  return m ? m[1] : null;
-}
-
-/** Resolves the API key on the request to a Caller, or null. */
-export async function apiCaller(req: Request): Promise<Caller | null> {
-  const token = bearer(req);
-  if (!token) return null;
-  const t = await resolveBearer(token);
-  if (!t || t.kind !== "api_key") return null;
-  const user = await loadActiveUser(service(), t.userId);
-  if (!user) return null;
-  return { user, via: "api", tokenId: t.tokenId, clientId: null };
 }
 
 export async function readJsonBody(req: Request, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
@@ -81,12 +63,15 @@ export function apiRoute<C = unknown>(handler: Handler<C>, opts: { successStatus
     const res = await (async (): Promise<Response> => {
       const route = new URL(req.url).pathname;
       try {
-        caller = await apiCaller(req);
-        if (!caller) {
+        // API keys only: OAuth access tokens are for the MCP server.
+        const auth = await authenticateBearer(req, "api", (t) => t.kind === "api_key");
+        if (!auth.ok) {
+          if (auth.reason === "admin_only") return apiErrorResponse(new ApiError(403, ADMIN_ONLY_CODE, ADMIN_ONLY_MESSAGE));
           return apiErrorResponse(new ApiError(401, "unauthorized", "Provide a valid API key: Authorization: Bearer btc_pat_..."), {
             "WWW-Authenticate": 'Bearer realm="BTC Scheduler API"',
           });
         }
+        caller = auth.caller;
         const limited = await rateLimit(`api:${caller.tokenId}`, RATE_LIMIT, 60);
         if (!limited.allowed) {
           return apiErrorResponse(new ApiError(429, "rate_limited", "Too many requests."), { "Retry-After": String(limited.retryAfterSeconds) });

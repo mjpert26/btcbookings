@@ -48,12 +48,12 @@ export function openApiDocument() {
       title: "BTC Scheduler API",
       version: "1.0.0",
       description:
-        "Schedule meetings and manage users, booking pages, questions and teams. Every request acts as the API key's user with that user's role: agents see and change only their own data, managers read everything, admins manage everything. Responses wrap results in { data }.",
+        "Schedule meetings and manage users, booking pages, questions and teams. Only admins can use the API: a key whose user is not currently an admin gets 403 with error code admin_only. Every request acts as the API key's user. Responses wrap results in { data }.",
     },
     servers: [{ url: `${env().APP_BASE_URL}/api/v1` }],
     security: [{ apiKey: [] }],
     components: {
-      securitySchemes: { apiKey: { type: "http", scheme: "bearer", description: "An API key from Settings > Integrations (btc_pat_...)." } },
+      securitySchemes: { apiKey: { type: "http", scheme: "bearer", description: "An admin's API key from Settings > Integrations (btc_pat_...)." } },
       responses: {
         Error: {
           description: "Error",

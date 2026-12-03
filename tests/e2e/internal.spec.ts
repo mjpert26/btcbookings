@@ -95,6 +95,17 @@ test.describe("regular user", () => {
     await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Admin" })).toHaveCount(0);
   });
 
+  test("Integrations is not offered or reachable, and connecting an app is refused", async ({ page }) => {
+    await go(page, "/dashboard");
+    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Integrations" })).toHaveCount(0);
+    await page.goto("/settings/integrations");
+    await expect(page).toHaveURL(/\/dashboard\?error=forbidden/);
+    // OAuth consent for an MCP client: a plain refusal, with nothing to approve.
+    await go(page, "/oauth/authorize");
+    await expect(page.getByRole("alert").filter({ hasText: "Only admins can connect apps to BTC Scheduler." })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Allow access" })).toHaveCount(0);
+  });
+
   test("detail pages", async ({ page }) => {
     await go(page, "/bookings");
     await follow(page, page.getByRole("table").getByRole("link").first(), /\/bookings\/[0-9a-f-]{36}/);
@@ -223,6 +234,19 @@ test.describe("admin", () => {
   for (const [url, shot] of pages) {
     test(`renders ${url}`, async ({ page }) => visit(page, url, shot));
   }
+
+  test("integrations: the nav link, and an API key created and revoked", async ({ page }) => {
+    await go(page, "/dashboard");
+    await follow(page, page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Integrations" }), /\/settings\/integrations$/);
+    await visit(page, page.url(), "admin-settings-integrations");
+    await page.getByLabel("Key name").fill("E2E workflows");
+    await page.getByRole("button", { name: "Create API key" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Copy this key now." })).toContainText("btc_pat_");
+    const row = page.getByRole("table", { name: "Your API keys" }).getByRole("row", { name: /E2E workflows/ });
+    await expect(row).toBeVisible();
+    await row.getByRole("button", { name: "Revoke" }).click();
+    await expect(page.getByRole("row", { name: /E2E workflows/ })).toHaveCount(0);
+  });
 
   test("team sync: validation, link queue, resolve alert", async ({ page }) => {
     await go(page, "/admin");
@@ -591,11 +615,12 @@ test.describe("admin signed in as an agent", () => {
     await expect(page.getByRole("button", { name: /Ana Lopez/ })).toBeVisible();
     await visit(page, "/dashboard", "impersonation-dashboard");
 
-    // Outlook and API keys stay with Ana.
+    // Outlook stays with Ana. Integrations is for admins: Ana has no link and no page.
     await expect(page.getByRole("button", { name: "Disconnect Outlook" })).toBeDisabled();
     await expect(page.getByText("Not available while signed in as someone else.").first()).toBeVisible();
-    await go(page, "/settings/integrations");
-    await expect(page.getByRole("button", { name: "Create API key" })).toBeDisabled();
+    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Integrations" })).toHaveCount(0);
+    await page.goto("/settings/integrations");
+    await expect(page).toHaveURL(/\/dashboard\?error=forbidden/);
 
     // An allowed change is saved for Ana.
     await go(page, "/availability");
@@ -613,6 +638,20 @@ test.describe("admin signed in as an agent", () => {
     await go(page, "/admin/audit?action=availability.override_set");
     await expect(page.getByRole("table", { name: "Audit log entries" }).getByText("Mike Perticone as Ana Lopez").first()).toBeVisible();
     await page.screenshot({ path: path.join(SHOTS, "impersonation-audit.png"), fullPage: true });
+  });
+
+  test("signed in as a manager, Integrations is not offered or reachable", async ({ page }) => {
+    await go(page, "/dashboard");
+    await expect(nav(page).getByRole("link", { name: "Integrations" })).toBeVisible();
+    await signInAs(page, "Mara Manager");
+    await expect(nav(page).getByRole("link", { name: "Audit log" })).toBeVisible();
+    await expect(nav(page).getByRole("link", { name: "Integrations" })).toHaveCount(0);
+    await page.goto("/settings/integrations");
+    await expect(page).toHaveURL(/\/dashboard\?error=forbidden/);
+    await page.getByRole("button", { name: "Return to admin" }).click();
+    await page.waitForURL(/\/admin\/users$/);
+    await page.waitForLoadState("networkidle");
+    await expect(nav(page).getByRole("link", { name: "Integrations" })).toBeVisible();
   });
 
   test("the banner counts down and stays current across nav-link navigation", async ({ page }) => {
@@ -832,6 +871,41 @@ test.describe("admin signed in as an agent", () => {
   });
 });
 
+test.describe("manager", () => {
+  // The seed has no manager session; one is added for Mara Manager through the database.
+  const token = `manager-e2e-${Date.now()}`;
+  test.beforeAll(async () => {
+    if (!DB_URL) return;
+    const db = postgres(DB_URL, { max: 1, onnotice: () => {} });
+    try {
+      await db`insert into app.sessions (id, user_id, expires_at)
+               values (encode(sha256(${token}::bytea), 'hex'), '55555555-5555-4555-8555-555555555555', now() + interval '1 hour')`;
+    } finally {
+      await db.end();
+    }
+  });
+  test.afterAll(async () => {
+    if (!DB_URL) return;
+    const db = postgres(DB_URL, { max: 1, onnotice: () => {} });
+    try {
+      await db`delete from app.sessions where id = encode(sha256(${token}::bytea), 'hex')`;
+    } finally {
+      await db.end();
+    }
+  });
+
+  test("Integrations is not offered or reachable", async ({ page }) => {
+    test.skip(!DB_URL, "E2E_INTERNAL_DATABASE_URL is required to add a manager session");
+    await signIn(page, token);
+    await go(page, "/dashboard");
+    const main = page.getByRole("navigation", { name: "Main" });
+    await expect(main.getByRole("link", { name: "Audit log" })).toBeVisible();
+    await expect(main.getByRole("link", { name: "Integrations" })).toHaveCount(0);
+    await page.goto("/settings/integrations");
+    await expect(page).toHaveURL(/\/dashboard\?error=forbidden/);
+  });
+});
+
 test.describe("not found", () => {
   // The browser logs a console error for every 404 document.
   test.use({ allowedConsoleErrors: [/status of 404/] });
@@ -855,8 +929,16 @@ test.describe("mobile @mobile", () => {
     await toggle.click();
     await expect(page.getByRole("button", { name: "Close menu" })).toHaveAttribute("aria-expanded", "true");
     await page.screenshot({ path: path.join(SHOTS, "mobile-nav-open.png"), fullPage: false });
+    await expect(page.getByRole("navigation", { name: "Main mobile" }).getByRole("link", { name: "Integrations" })).toHaveCount(0);
     await follow(page, page.getByRole("navigation", { name: "Main mobile" }).getByRole("link", { name: "Availability" }), /\/availability/);
     await page.screenshot({ path: path.join(SHOTS, "mobile-availability.png"), fullPage: true });
+  });
+
+  test("admin navigation includes Integrations @mobile", async ({ page }) => {
+    await signIn(page, ADMIN!);
+    await go(page, "/dashboard");
+    await page.getByRole("button", { name: "Open menu" }).click();
+    await follow(page, page.getByRole("navigation", { name: "Main mobile" }).getByRole("link", { name: "Integrations" }), /\/settings\/integrations$/);
   });
 
   test("mobile sign-in @mobile", async ({ page }) => {

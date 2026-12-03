@@ -210,7 +210,7 @@ Deactivation does not move or cancel their bookings, and it does not disconnect 
 
 The REST API (`PATCH /api/v1/users/{id}` with `{"isActive": false}`) and the MCP `update_user` tool do the same, in the same transaction, audited as `user.update` with the counts.
 
-**Reactivate** on the same page makes the user active again. Revoked keys and tokens stay revoked: the person signs in again and creates new API keys. A key or session that a request in flight created during the deactivation is revoked at reactivation.
+**Reactivate** on the same page makes the user active again. Revoked keys and tokens stay revoked: an admin signs in again and creates new API keys (only admins can have API keys and connected apps). A key or session that a request in flight created during the deactivation is revoked at reactivation.
 
 **Entra account disabled or deleted.** When a background token refresh gets `AADSTS50057`, `AADSTS50034` or `AADSTS50053` from Entra, the app revokes the person's sessions, API keys and OAuth tokens, marks the Outlook connection broken and records an `EntraAccountGone` entry in Admin > Errors that names their page slug (also posted as an admin alert). The user stays active, so a mistaken or temporary Entra state does not take their pages offline. `AADSTS50053` is also returned for a locked account, so confirm with IT, then deactivate as above.
 
@@ -224,7 +224,7 @@ To see what an agent or manager sees and make changes for them, use **Admin > Us
 
 - Only active agents and managers can be signed in as; never admins, deactivated users or yourself.
 - The person is not notified. Their own views, including booking history, show the change as theirs.
-- Not available while signed in as someone: connecting, reconnecting or disconnecting their Outlook, creating or revoking their API keys, disconnecting their connected apps, approving an app, and every admin-only page and action. Ask the person to do these themselves. Signed in as a manager, you still see the manager's read-only Audit log and Time off, as the manager does.
+- Not available while signed in as someone: connecting, reconnecting or disconnecting their Outlook, and every admin-only page and action, including Settings > Integrations (API keys, connected apps and approving an app are for admins only, and you can only sign in as agents and managers). Ask the person to do the Outlook ones themselves. Signed in as a manager, you still see the manager's read-only Audit log and Time off, as the manager does.
 - Everything else has its normal effects, attributed to the person: invitee emails, Outlook updates through their connection, Salesforce jobs and Slack messages.
 
 **Who acted as whom.** Admin > Audit log shows "Admin Name as Agent Name" in the Who column for every change made while signed in as someone; filter Action on `user.impersonate` for the starts and ends. In SQL:

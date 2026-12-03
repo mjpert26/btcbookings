@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { brand } from "@/theme/brand";
 import { cn } from "@/lib/cn";
+import { canUseIntegrations } from "@/lib/permissions";
 
 type NavUser = { name: string; email: string; slug: string; role: "user" | "admin" | "manager"; photoUrl: string | null };
 
@@ -15,8 +16,8 @@ const LINKS = [
   { href: "/event-types", label: "Event types" },
   { href: "/availability", label: "Availability" },
   { href: "/teams", label: "Teams" },
-  { href: "/settings/integrations", label: "Integrations" },
 ];
+const INTEGRATIONS = { href: "/settings/integrations", label: "Integrations" };
 
 function initials(name: string): string {
   return name
@@ -41,13 +42,15 @@ export function AppNav({ user }: { user: NavUser }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
-  // Managers can open the read-only audit log; the rest of /admin is for admins.
+  // Integrations (API keys and connected apps) is for admins. Managers can open the read-only
+  // audit log; the rest of /admin is for admins.
+  const base = canUseIntegrations(user.role) ? [...LINKS, INTEGRATIONS] : LINKS;
   const links =
     user.role === "admin"
-      ? [...LINKS, { href: "/admin", label: "Admin" }]
+      ? [...base, { href: "/admin", label: "Admin" }]
       : user.role === "manager"
-        ? [...LINKS, { href: "/admin/audit", label: "Audit log" }]
-        : LINKS;
+        ? [...base, { href: "/admin/audit", label: "Audit log" }]
+        : base;
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
 
   // Close menus on navigation.

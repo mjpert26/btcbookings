@@ -6,9 +6,9 @@ import { createApiKey, registerClient } from "@/server/oauth/server";
 import { assertNotImpersonating, type SessionUser } from "@/server/auth/session";
 
 /**
- * Settings behind Settings > Integrations (every user: API keys and connected apps) and
+ * Settings behind Settings > Integrations (admins: their own API keys and connected apps) and
  * Admin > Integrations (admins: allowed callback URLs, OAuth clients, all tokens). Runs under
- * RLS as the signed-in user; admin functions also check app.is_admin(). All changes are audited.
+ * RLS as the signed-in user; every change also checks app.is_admin(). All changes are audited.
  */
 
 export class IntegrationError extends Error {
@@ -18,9 +18,13 @@ export class IntegrationError extends Error {
   }
 }
 
-async function assertAdmin(user: SessionUser): Promise<void> {
+/** Thrown to a non-admin by the Settings > Integrations functions (canUseIntegrations()). */
+const INTEGRATIONS_ADMIN_ONLY = "Only admins can use API keys and connected apps.";
+
+/** Checks app.is_admin() in the database: the user's current role, not the one passed in. */
+async function assertAdmin(user: SessionUser, message = "Admin access required."): Promise<void> {
   const ok = await withUser(user.id, async (tx) => (await tx<{ ok: boolean }[]>`select app.is_admin() as ok`)[0]?.ok);
-  if (!ok) throw new IntegrationError("Admin access required.");
+  if (!ok) throw new IntegrationError(message);
 }
 
 export type ApiKeyRow = { id: string; name: string | null; prefix: string; created_at: Date; last_used_at: Date | null; expires_at: Date | null };
@@ -75,6 +79,7 @@ export async function myIntegrations(user: SessionUser): Promise<{ keys: ApiKeyR
 
 export async function createMyApiKey(user: SessionUser, name: string, expiresInDays: number): Promise<{ key: string; prefix: string }> {
   assertNotImpersonating(user);
+  await assertAdmin(user, INTEGRATIONS_ADMIN_ONLY);
   const label = name.trim().slice(0, 100);
   if (!label) throw new IntegrationError("Name the key so you can recognize it later.");
   const created = await createApiKey(user.id, label, { expiresInDays });
@@ -84,9 +89,10 @@ export async function createMyApiKey(user: SessionUser, name: string, expiresInD
   return { key: created.key, prefix: created.prefix };
 }
 
-/** Revokes one of the user's API keys, or any token when the user is an admin. */
+/** Revokes a token: the admin's own key (Settings > Integrations) or anyone's (Admin > Integrations). */
 export async function revokeToken(user: SessionUser, tokenId: string): Promise<boolean> {
   assertNotImpersonating(user);
+  await assertAdmin(user, INTEGRATIONS_ADMIN_ONLY);
   return withUser(user.id, async (tx) => {
     const rows = await tx<{ id: string; prefix: string; user_id: string }[]>`
       update app.api_tokens set revoked_at = now() where id = ${tokenId} and revoked_at is null returning id, prefix, user_id
@@ -100,6 +106,7 @@ export async function revokeToken(user: SessionUser, tokenId: string): Promise<b
 /** Disconnects an app for the user: every token it holds for them stops working. */
 export async function disconnectApp(user: SessionUser, clientId: string): Promise<number> {
   assertNotImpersonating(user);
+  await assertAdmin(user, INTEGRATIONS_ADMIN_ONLY);
   return withUser(user.id, async (tx) => {
     const rows = await tx`
       update app.api_tokens set revoked_at = now()

@@ -63,7 +63,7 @@ describe("POST /mcp with a JSON-RPC batch", () => {
   });
 
   it("rejects empty and notification-only batches the same way", async () => {
-    const user = await makeUser(sql);
+    const user = await makeUser(sql, { role: "admin" });
     const { key } = await createApiKey(user.id, "batch", { expiresInDays: 30 });
     for (const body of [[], [{ jsonrpc: "2.0", method: "notifications/initialized" }], [{ jsonrpc: "2.0", id: 1, method: "ping" }]]) {
       const res = await post(key, body);

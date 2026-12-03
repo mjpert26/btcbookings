@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { brand } from "@/theme/brand";
 import { getSessionUser } from "@/server/auth/session";
 import { OAuthError, validateAuthorizeRequest } from "@/server/oauth/server";
-import { can, ROLE_LABEL } from "@/lib/permissions";
+import { can, canUseIntegrations, CONNECT_APPS_ADMIN_ONLY, ROLE_LABEL } from "@/lib/permissions";
 import { IMPERSONATION_BLOCKED } from "@/lib/impersonation";
 import { Consent } from "./Consent";
 
@@ -38,6 +38,8 @@ export default async function AuthorizePage({ searchParams }: PageProps<"/oauth/
   if (user.impersonator) {
     // An admin signed in as someone cannot connect an app to that person's account.
     problem = IMPERSONATION_BLOCKED;
+  } else if (!canUseIntegrations(user.role)) {
+    problem = CONNECT_APPS_ADMIN_ONLY;
   } else {
     try {
       request = await validateAuthorizeRequest(params);
@@ -77,7 +79,9 @@ export default async function AuthorizePage({ searchParams }: PageProps<"/oauth/
             <p role="alert" className="mt-3 text-sm text-danger">
               {problem}
             </p>
-            <p className="mt-3 text-sm text-muted">Start the connection again from the app you were using. If the app&apos;s callback URL is new, an admin can allow it under Admin &gt; Integrations.</p>
+            {problem === CONNECT_APPS_ADMIN_ONLY ? null : (
+              <p className="mt-3 text-sm text-muted">Start the connection again from the app you were using. If the app&apos;s callback URL is new, an admin can allow it under Admin &gt; Integrations.</p>
+            )}
           </>
         )}
       </section>

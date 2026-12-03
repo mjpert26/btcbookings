@@ -5,6 +5,7 @@ import { service } from "@/server/db/client";
 import { writeAudit } from "@/server/audit";
 import { issuer } from "@/server/oauth/config";
 import { createAuthCode, OAuthError, validateAuthorizeRequest } from "@/server/oauth/server";
+import { canUseIntegrations, CONNECT_APPS_ADMIN_ONLY } from "@/lib/permissions";
 
 export type ConsentResult = { redirectTo: string } | { error: string };
 
@@ -23,6 +24,8 @@ export async function decideAuthorization(query: string, decision: "allow" | "de
     if (err instanceof ImpersonationBlockedError) return { error: err.message };
     throw err;
   }
+  // Only admins may connect apps; the consent screen offers a non-admin neither button.
+  if (!canUseIntegrations(user.role)) return { error: CONNECT_APPS_ADMIN_ONLY };
   let req;
   try {
     req = await validateAuthorizeRequest(new URLSearchParams(query));

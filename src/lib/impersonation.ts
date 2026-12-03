@@ -1,0 +1,56 @@
+import { ROLE_LABEL, type Role } from "@/lib/permissions";
+
+/**
+ * Admin "Sign in as": rules shared by the server and the UI. See
+ * docs/superpowers/specs/2026-12-03-admin-sign-in-as-design.md.
+ */
+
+/** Hard limit of one "Sign in as". There is no renewal. */
+export const IMPERSONATION_MINUTES = 60;
+
+/** Shown wherever an action is not available while an admin is signed in as someone else. */
+export const IMPERSONATION_BLOCKED = "Not available while signed in as someone else.";
+
+/** Why a "Sign in as" was refused. */
+export type StartRefusal = "not_admin" | "already_impersonating" | "target_not_found" | "target_inactive" | "target_is_admin" | "self";
+
+export const START_REFUSAL_MESSAGE: Record<StartRefusal, string> = {
+  not_admin: "Only admins can sign in as someone else.",
+  already_impersonating: "Return to admin before signing in as someone else.",
+  target_not_found: "User not found.",
+  target_inactive: "Deactivated users cannot be signed in as.",
+  target_is_admin: "Admins cannot be signed in as.",
+  self: "You cannot sign in as yourself.",
+};
+
+/** True for the users an admin may sign in as: active agents and managers. */
+export function canBeImpersonated(target: { role: Role; isActive: boolean }): boolean {
+  return target.isActive && (target.role === "user" || target.role === "manager");
+}
+
+/**
+ * Why `starter` may not sign in as `target`, or null when allowed. `starter.impersonator` is
+ * set when the request is already signed in as someone else.
+ */
+export function impersonationRefusal(
+  starter: { id: string; role: Role; impersonator: unknown },
+  target: { id: string; role: Role; isActive: boolean } | null,
+): StartRefusal | null {
+  if (starter.impersonator) return "already_impersonating";
+  if (starter.role !== "admin") return "not_admin";
+  if (!target) return "target_not_found";
+  if (target.id === starter.id) return "self";
+  if (target.role === "admin") return "target_is_admin";
+  if (!target.isActive) return "target_inactive";
+  return null;
+}
+
+/** Whole minutes left before `expiresAt`, rounded up, never negative. */
+export function minutesLeft(expiresAt: Date, now: Date): number {
+  return Math.max(0, Math.ceil((expiresAt.getTime() - now.getTime()) / 60_000));
+}
+
+/** The banner text shown on every internal page while an admin is signed in as someone else. */
+export function impersonationBannerText(target: { name: string; role: Role }, minutes: number): string {
+  return `You're signed in as ${target.name} (${ROLE_LABEL[target.role]}). Changes are recorded under your name. ${minutes} min left.`;
+}

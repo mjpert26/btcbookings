@@ -54,7 +54,7 @@ const dispatchJobs = () =>
   `;
 
 function session(id: string, role: SessionUser["role"]): SessionUser {
-  return { id, email: `${id}@bigthinkcapital.com`, name: "User", slug: id, role, timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: null };
+  return { id, email: `${id}@bigthinkcapital.com`, name: "User", slug: id, role, timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: null, impersonator: null };
 }
 
 describe("webhook events", () => {

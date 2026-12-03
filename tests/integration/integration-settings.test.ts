@@ -42,7 +42,7 @@ afterEach(() => {
 });
 
 function session(u: { id: string; email: string }, role: SessionUser["role"]): SessionUser {
-  return { id: u.id, email: u.email, name: "Admin", slug: u.id, role, timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: null };
+  return { id: u.id, email: u.email, name: "Admin", slug: u.id, role, timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: null, impersonator: null };
 }
 
 async function adminSession(): Promise<SessionUser> {

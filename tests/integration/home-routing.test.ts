@@ -55,7 +55,7 @@ const ORIGIN = "http://localhost:3000";
 const TOKEN = "lookup-token-0123456789-abcdefghijklmnop";
 
 function signIn(u: { id: string; email: string }, role: SessionUser["role"]) {
-  current.user = { id: u.id, email: u.email, name: "Signed In", slug: "signed-in", role, timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: "healthy" };
+  current.user = { id: u.id, email: u.email, name: "Signed In", slug: "signed-in", role, timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: "healthy", impersonator: null };
 }
 
 function form(fields: Record<string, string>): FormData {
@@ -538,7 +538,7 @@ describe("app.home_routing: migration and row-level security", () => {
 
   it("accepts N8N_LOOKUP_TOKEN as an encrypted Admin > Settings secret", async () => {
     const admin = await makeUser(sql, { role: "admin" });
-    const user: SessionUser = { id: admin.id, email: admin.email, name: "A", slug: "a", role: "admin", timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: "healthy" };
+    const user: SessionUser = { id: admin.id, email: admin.email, name: "A", slug: "a", role: "admin", timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: "healthy", impersonator: null };
     await setIntegrationSetting(user, "N8N_LOOKUP_TOKEN", TOKEN);
     const [row] = await sql<{ is_secret: boolean; value_plain: string | null; last4: string }[]>`
       select is_secret, value_plain, last4 from app.integration_settings where key = 'N8N_LOOKUP_TOKEN'

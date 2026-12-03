@@ -71,7 +71,7 @@ beforeEach(async () => {
 afterEach(() => setEmailTransport(null));
 
 function signIn(u: { id: string; email: string }, role: SessionUser["role"] = "admin") {
-  current.user = { id: u.id, email: u.email, name: "Signed In", slug: "signed-in", role, timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: "healthy" };
+  current.user = { id: u.id, email: u.email, name: "Signed In", slug: "signed-in", role, timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: "healthy", impersonator: null };
 }
 
 function form(fields: Record<string, string>): FormData {

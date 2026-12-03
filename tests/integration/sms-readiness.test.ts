@@ -103,11 +103,11 @@ async function sendblueWebhookSecretUnreadable() {
 
 async function adminSession(): Promise<SessionUser> {
   const u = await makeUser(sql, { role: "admin", name: "Ada Admin" });
-  return { id: u.id, email: u.email, name: "Ada Admin", slug: u.id, role: "admin", timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: null };
+  return { id: u.id, email: u.email, name: "Ada Admin", slug: u.id, role: "admin", timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: null, impersonator: null };
 }
 
 function signIn(u: { id: string; email: string }) {
-  current.user = { id: u.id, email: u.email, name: "Signed In", slug: "signed-in", role: "user", timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: "healthy" };
+  current.user = { id: u.id, email: u.email, name: "Signed In", slug: "signed-in", role: "user", timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: "healthy", impersonator: null };
 }
 
 function form(fields: Record<string, string | string[]>): FormData {

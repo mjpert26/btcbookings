@@ -5,10 +5,11 @@ import { service, type Db } from "@/server/db/client";
 import { randomToken, sha256Hex } from "@/server/crypto/random";
 import { hashIp } from "@/server/http/ip";
 import { can, type Capability, type Role } from "@/lib/permissions";
+import { IMPERSONATION_BLOCKED } from "@/lib/impersonation";
 import { loginUrl, REQUEST_PATH_HEADER } from "@/server/auth/request-path";
+import { sessionCookieName } from "@/server/auth/cookies";
+import { currentImpersonation } from "@/server/auth/impersonation";
 
-export const SESSION_COOKIE = "__Host-btc_session";
-const DEV_SESSION_COOKIE = "btc_session";
 export const SESSION_TTL_DAYS = 14;
 
 export type SessionUser = {
@@ -21,11 +22,31 @@ export type SessionUser = {
   languages: string[];
   photoUrl: string | null;
   calendarStatus: "healthy" | "broken" | "disconnected" | null;
+  /**
+   * The admin who is signed in as this user ("Sign in as") and when that ends. Null otherwise,
+   * and always null for API and MCP token users.
+   */
+  impersonator: { id: string; name: string; expiresAt: Date } | null;
 };
 
-// __Host- cookies require Secure, which browsers reject on plain http://localhost.
-function cookieName(): string {
-  return process.env.NODE_ENV === "production" ? SESSION_COOKIE : DEV_SESSION_COOKIE;
+type UserRow = Omit<SessionUser, "photoUrl" | "calendarStatus" | "impersonator"> & {
+  photo_url: string | null;
+  calendar_status: SessionUser["calendarStatus"];
+};
+
+function toSessionUser(row: UserRow): SessionUser {
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    slug: row.slug,
+    role: row.role,
+    timezone: row.timezone,
+    languages: row.languages,
+    photoUrl: row.photo_url,
+    calendarStatus: row.calendar_status,
+    impersonator: null,
+  };
 }
 
 export async function createSession(db: Db, userId: string): Promise<string> {
@@ -37,7 +58,7 @@ export async function createSession(db: Db, userId: string): Promise<string> {
             ${(h.get("user-agent") ?? "").slice(0, 300)}, ${hashIp(h)})
   `;
   const jar = await cookies();
-  jar.set(cookieName(), token, {
+  jar.set(sessionCookieName(), token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
@@ -49,24 +70,22 @@ export async function createSession(db: Db, userId: string): Promise<string> {
 
 export async function destroySession(): Promise<void> {
   const jar = await cookies();
-  const token = jar.get(cookieName())?.value;
+  const token = jar.get(sessionCookieName())?.value;
   if (token) await service()`delete from app.sessions where id = ${sha256Hex(token)}`;
-  jar.delete(cookieName());
+  jar.delete(sessionCookieName());
 }
 
-/** Returns the signed-in user, or null. Sessions slide: last_seen_at updates at most every 5 minutes. */
+/**
+ * Returns the signed-in user, or null. Sessions slide: last_seen_at updates at most every 5
+ * minutes. While an admin is signed in as someone else (currentImpersonation()), returns that
+ * user with `impersonator` set, so pages and actions see and change what that user can.
+ */
 export async function getSessionUser(): Promise<SessionUser | null> {
   const jar = await cookies();
-  const token = jar.get(cookieName())?.value;
+  const token = jar.get(sessionCookieName())?.value;
   if (!token || token.length > 100) return null;
   const sql = service();
-  const rows = await sql<
-    (Omit<SessionUser, "photoUrl" | "calendarStatus"> & {
-      photo_url: string | null;
-      calendar_status: SessionUser["calendarStatus"];
-      last_seen_at: Date;
-    })[]
-  >`
+  const rows = await sql<(UserRow & { last_seen_at: Date })[]>`
     select u.id, u.email, u.name, u.slug, u.role, u.timezone, u.languages, u.photo_url,
            cc.status as calendar_status, s.last_seen_at
     from app.sessions s
@@ -79,17 +98,12 @@ export async function getSessionUser(): Promise<SessionUser | null> {
   if (Date.now() - new Date(row.last_seen_at).getTime() > 5 * 60_000) {
     await sql`update app.sessions set last_seen_at = now() where id = ${sha256Hex(token)}`;
   }
-  return {
-    id: row.id,
-    email: row.email,
-    name: row.name,
-    slug: row.slug,
-    role: row.role,
-    timezone: row.timezone,
-    languages: row.languages,
-    photoUrl: row.photo_url,
-    calendarStatus: row.calendar_status,
-  };
+  const own = toSessionUser(row);
+  const active = await currentImpersonation();
+  if (!active || active.adminUserId !== own.id) return own;
+  const target = await loadActiveUser(sql, active.targetUserId);
+  if (!target) return own;
+  return { ...target, impersonator: { id: own.id, name: own.name, expiresAt: active.expiresAt } };
 }
 
 /**
@@ -105,26 +119,39 @@ export async function requireUser(): Promise<SessionUser> {
 
 /** Loads an active user by id in the SessionUser shape (used for API and MCP tokens). */
 export async function loadActiveUser(db: Db, userId: string): Promise<SessionUser | null> {
-  const [row] = await db<
-    (Omit<SessionUser, "photoUrl" | "calendarStatus"> & { photo_url: string | null; calendar_status: SessionUser["calendarStatus"] })[]
-  >`
+  const [row] = await db<UserRow[]>`
     select u.id, u.email, u.name, u.slug, u.role, u.timezone, u.languages, u.photo_url, cc.status as calendar_status
     from app.users u
     left join app.calendar_connections cc on cc.user_id = u.id
     where u.id = ${userId} and u.is_active
   `;
-  if (!row) return null;
-  return {
-    id: row.id,
-    email: row.email,
-    name: row.name,
-    slug: row.slug,
-    role: row.role,
-    timezone: row.timezone,
-    languages: row.languages,
-    photoUrl: row.photo_url,
-    calendarStatus: row.calendar_status,
-  };
+  return row ? toSessionUser(row) : null;
+}
+
+/** Thrown by assertNotImpersonating(). The message is the hint the UI shows. */
+export class ImpersonationBlockedError extends Error {
+  constructor() {
+    super(IMPERSONATION_BLOCKED);
+    this.name = "ImpersonationBlockedError";
+  }
+}
+
+/**
+ * Refuses an action that is blocked while an admin is signed in as someone else: Outlook,
+ * sign-in, API keys, connected apps and OAuth consent.
+ */
+export function assertNotImpersonating(user: Pick<SessionUser, "impersonator">): void {
+  if (user.impersonator) throw new ImpersonationBlockedError();
+}
+
+/**
+ * requireUser() for actions that are blocked while an admin is signed in as someone else. Such
+ * a request is sent to /dashboard?error=impersonation_blocked.
+ */
+export async function requireRealUser(): Promise<SessionUser> {
+  const user = await requireUser();
+  if (user.impersonator) redirect("/dashboard?error=impersonation_blocked");
+  return user;
 }
 
 /** Requires a signed-in user whose role grants the capability. Signed-out visitors return here after sign-in. */

@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectTestDb, makeUser, truncateAll } from "../helpers/db";
 import { withUser, type Sql } from "@/server/db/client";
+import { sha256Hex } from "@/server/crypto/random";
+import type { ActionState } from "@/lib/form-state";
 
 /**
  * Admin "Sign in as" (docs/superpowers/specs/2026-12-03-admin-sign-in-as-design.md) against
@@ -36,6 +38,14 @@ vi.mock("next/navigation", () => ({
 }));
 
 const { writeAudit, withAuditContext } = await import("@/server/audit");
+const { startImpersonation, currentImpersonation, endImpersonation } = await import("@/server/auth/impersonation");
+const { getSessionUser, requireAdmin } = await import("@/server/auth/session");
+const { setRoleAction } = await import("@/app/(app)/admin/_actions/users");
+
+/** Development cookie names (tests do not run with NODE_ENV=production). */
+const SESSION = "btc_session";
+const IMPERSONATION = "btc_impersonation";
+const IDLE: ActionState = { status: "idle" };
 
 let sql: Sql;
 beforeAll(() => {
@@ -56,6 +66,63 @@ async function stamps(action: string) {
   return sql<{ actor_user_id: string | null; impersonator_user_id: string | null }[]>`
     select actor_user_id, impersonator_user_id from app.audit_log where action = ${action} order by created_at
   `;
+}
+
+function form(fields: Record<string, string>): FormData {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields)) fd.append(k, v);
+  return fd;
+}
+
+/** Signs the user in for the session code: a session row and its cookie. Returns the raw token. */
+async function signIn(userId: string): Promise<string> {
+  const token = `session-${userId}-${Math.random().toString(36).slice(2)}`;
+  await sql`insert into app.sessions (id, user_id, expires_at) values (${sha256Hex(token)}, ${userId}, now() + interval '1 day')`;
+  jar.values.set(SESSION, token);
+  return token;
+}
+
+/** Signs the admin in and starts signing them in as the target. Returns the admin's session token. */
+async function impersonate(adminId: string, targetId: string): Promise<string> {
+  const token = await signIn(adminId);
+  const res = await startImpersonation((await getSessionUser())!, targetId);
+  expect(res.ok).toBe(true);
+  return token;
+}
+
+/** app.impersonations, oldest first. */
+async function rows() {
+  return sql<{ admin_user_id: string; target_user_id: string; end_reason: string | null; ended: boolean }[]>`
+    select admin_user_id, target_user_id, end_reason, ended_at is not null as ended from app.impersonations order by started_at
+  `;
+}
+
+/** Entries with this action, oldest first. */
+async function auditOf(action: string) {
+  return sql<{ actor_user_id: string | null; entity_id: string | null; after: Record<string, unknown> | null; via: string | null; impersonator_user_id: string | null }[]>`
+    select actor_user_id, entity_id, after, via, impersonator_user_id from app.audit_log where action = ${action} order by created_at
+  `;
+}
+
+/** A personal event type owned by the user. */
+async function eventTypeFor(ownerId: string): Promise<string> {
+  const [et] = await sql<{ id: string }[]>`
+    insert into app.event_types (owner_user_id, slug, name) values (${ownerId}, ${`e-${Math.random().toString(36).slice(2, 8)}`}, 'Intro') returning id
+  `;
+  return et.id;
+}
+
+/** A confirmed booking three days ahead on the event type, hosted by the user. */
+async function bookingFor(hostId: string, eventTypeId: string): Promise<string> {
+  const [b] = await sql<{ id: string }[]>`
+    insert into app.bookings (event_type_id, status, start_at, end_at, invitee_name, invitee_email, invitee_timezone, location_type, manage_token_hash)
+    values (${eventTypeId}, 'confirmed', now() + interval '3 days', now() + interval '3 days 30 minutes',
+            'Ivy Invitee', 'ivy@example.com', 'UTC', 'teams', ${`h-${Math.random()}`})
+    returning id
+  `;
+  await sql`insert into app.booking_hosts (booking_id, user_id, blocked_range)
+            values (${b.id}, ${hostId}, tstzrange(now() + interval '3 days', now() + interval '3 days 30 minutes'))`;
+  return b.id;
 }
 
 describe("audit stamp at the database level", () => {
@@ -88,5 +155,200 @@ describe("audit stamp at the database level", () => {
       writeAudit(sql, { actorUserId: agent.id, action: "test.context", entityType: "test" }),
     );
     expect(await stamps("test.context")).toEqual([{ actor_user_id: agent.id, impersonator_user_id: admin.id }]);
+  });
+});
+
+describe("starting", () => {
+  it("signs an admin in as an agent: a 60-minute row bound to the admin's session, an httpOnly cookie and an audit entry", async () => {
+    const admin = await makeUser(sql, { role: "admin", name: "Ada Admin" });
+    const agent = await makeUser(sql, { name: "Al Agent" });
+    const session = await signIn(admin.id);
+    const res = await startImpersonation((await getSessionUser())!, agent.id);
+    if (!res.ok) throw new Error(res.reason);
+    expect(res.targetUserId).toBe(agent.id);
+
+    const cookie = jar.set.find((c) => c.name === IMPERSONATION)!;
+    expect(cookie.value).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(cookie.options).toEqual({ httpOnly: true, secure: false, sameSite: "lax", path: "/", maxAge: 3600 });
+    // The admin's own session cookie is untouched.
+    expect(jar.values.get(SESSION)).toBe(session);
+
+    const [row] = await sql<{ id: string; admin_user_id: string; admin_session_id: string; target_user_id: string; minutes: number; ip_hash: string; user_agent: string }[]>`
+      select id, admin_user_id, admin_session_id, target_user_id,
+             extract(epoch from expires_at - started_at)::int / 60 as minutes, ip_hash, user_agent
+      from app.impersonations
+    `;
+    expect(row).toMatchObject({
+      id: sha256Hex(cookie.value),
+      admin_user_id: admin.id,
+      admin_session_id: sha256Hex(session),
+      target_user_id: agent.id,
+      minutes: 60,
+      user_agent: "vitest-browser",
+    });
+    expect(row.ip_hash).toMatch(/^[0-9a-f]{32}$/);
+
+    const [entry] = await auditOf("user.impersonate_start");
+    expect(entry).toMatchObject({ actor_user_id: admin.id, entity_id: agent.id, via: "web", impersonator_user_id: null, after: { targetRole: "user" } });
+    expect(entry.after!.expiresAt).toBe(res.expiresAt.toISOString());
+  });
+
+  it("allows a manager as the target", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const manager = await makeUser(sql, { role: "manager" });
+    await impersonate(admin.id, manager.id);
+    expect((await auditOf("user.impersonate_start"))[0].after).toMatchObject({ targetRole: "manager" });
+  });
+
+  it("refuses admins, deactivated users, oneself, unknown ids, non-admins, a request without its session and a nested start", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const otherAdmin = await makeUser(sql, { role: "admin" });
+    const manager = await makeUser(sql, { role: "manager" });
+    const agent = await makeUser(sql);
+    const gone = await makeUser(sql);
+    await sql`update app.users set is_active = false where id = ${gone.id}`;
+
+    await signIn(admin.id);
+    const me = (await getSessionUser())!;
+    expect(await startImpersonation(me, otherAdmin.id)).toEqual({ ok: false, reason: "target_is_admin" });
+    expect(await startImpersonation(me, gone.id)).toEqual({ ok: false, reason: "target_inactive" });
+    expect(await startImpersonation(me, admin.id)).toEqual({ ok: false, reason: "self" });
+    expect(await startImpersonation(me, "00000000-0000-4000-8000-000000000000")).toEqual({ ok: false, reason: "target_not_found" });
+    expect(await startImpersonation(me, "not-a-uuid")).toEqual({ ok: false, reason: "target_not_found" });
+
+    // The role is checked on the request's own session, not only on the object passed in.
+    jar.values.delete(SESSION);
+    expect(await startImpersonation(me, agent.id)).toEqual({ ok: false, reason: "not_admin" });
+
+    await signIn(manager.id);
+    expect(await startImpersonation((await getSessionUser())!, agent.id)).toEqual({ ok: false, reason: "not_admin" });
+    expect(await rows()).toEqual([]);
+    expect(jar.set.filter((c) => c.name === IMPERSONATION)).toEqual([]);
+
+    // Nested: while signed in as the agent, another start is refused.
+    await impersonate(admin.id, agent.id);
+    const asAgent = (await getSessionUser())!;
+    expect(asAgent.impersonator?.id).toBe(admin.id);
+    expect(await startImpersonation(asAgent, manager.id)).toEqual({ ok: false, reason: "already_impersonating" });
+    expect(await rows()).toHaveLength(1);
+  });
+
+  it("ends an open impersonation of the same session as 'replaced', with an end entry", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const first = await makeUser(sql);
+    const second = await makeUser(sql);
+    await impersonate(admin.id, first.id);
+    // The browser lost the cookie, so the request is the admin again.
+    jar.values.delete(IMPERSONATION);
+    const me = (await getSessionUser())!;
+    expect(me.impersonator).toBeNull();
+    expect((await startImpersonation(me, second.id)).ok).toBe(true);
+    expect(await rows()).toEqual([
+      { admin_user_id: admin.id, target_user_id: first.id, end_reason: "replaced", ended: true },
+      { admin_user_id: admin.id, target_user_id: second.id, end_reason: null, ended: false },
+    ]);
+    expect((await auditOf("user.impersonate_end")).map((e) => [e.entity_id, e.after!.reason])).toEqual([[first.id, "replaced"]]);
+  });
+});
+
+describe("effective user", () => {
+  it("returns the person with the impersonator set; row-level security shows only their rows", async () => {
+    const admin = await makeUser(sql, { role: "admin", name: "Ada Admin" });
+    const agent = await makeUser(sql, { name: "Al Agent" });
+    const other = await makeUser(sql, { name: "Olga Other" });
+    const mine = await eventTypeFor(agent.id);
+    const theirs = await eventTypeFor(other.id);
+    const myBooking = await bookingFor(agent.id, mine);
+    await bookingFor(other.id, theirs);
+    await impersonate(admin.id, agent.id);
+
+    const user = (await getSessionUser())!;
+    expect(user).toMatchObject({ id: agent.id, name: "Al Agent", role: "user", impersonator: { id: admin.id, name: "Ada Admin" } });
+    expect(user.impersonator!.expiresAt.getTime()).toBeGreaterThan(Date.now() + 59 * 60_000);
+
+    const seen = await withUser(user, async (tx) => ({
+      eventTypes: (await tx<{ id: string }[]>`select id from app.event_types`).map((r) => r.id),
+      bookings: (await tx<{ id: string }[]>`select id from app.bookings`).map((r) => r.id),
+    }));
+    expect(seen).toEqual({ eventTypes: [mine], bookings: [myBooking] });
+  });
+
+  it("refuses admin pages and actions, because the effective user is never an admin", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    await impersonate(admin.id, agent.id);
+    await expect(requireAdmin()).rejects.toThrow("redirect:/dashboard?error=forbidden");
+    await expect(setRoleAction(IDLE, form({ userId: agent.id, role: "admin" }))).rejects.toThrow("redirect:/dashboard?error=forbidden");
+    const [row] = await sql<{ role: string }[]>`select role from app.users where id = ${agent.id}`;
+    expect(row.role).toBe("user");
+  });
+});
+
+describe("ending", () => {
+  it("ignores an expired row, ends it once as 'expired' and makes the request the admin again", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    await impersonate(admin.id, agent.id);
+    await sql`update app.impersonations set started_at = now() - interval '61 minutes', expires_at = now() - interval '1 minute'`;
+    expect(await getSessionUser()).toMatchObject({ id: admin.id, impersonator: null });
+    expect(await getSessionUser()).toMatchObject({ id: admin.id, impersonator: null });
+    expect(await rows()).toEqual([{ admin_user_id: admin.id, target_user_id: agent.id, end_reason: "expired", ended: true }]);
+    expect(await auditOf("user.impersonate_end")).toEqual([
+      { actor_user_id: admin.id, entity_id: agent.id, after: { reason: "expired", durationSeconds: 3600 }, via: "web", impersonator_user_id: null },
+    ]);
+  });
+
+  const changes: [string, (ids: { admin: string; agent: string }) => Promise<unknown>][] = [
+    ["the person is deactivated", (ids) => sql`update app.users set is_active = false where id = ${ids.agent}`],
+    ["the person becomes an admin", (ids) => sql`update app.users set role = 'admin' where id = ${ids.agent}`],
+    ["the admin is demoted", (ids) => sql`update app.users set role = 'manager' where id = ${ids.admin}`],
+  ];
+  for (const [when, change] of changes) {
+    it(`ignores the row and ends it as 'invalid', without an entry, when ${when}`, async () => {
+      const admin = await makeUser(sql, { role: "admin" });
+      const agent = await makeUser(sql);
+      await impersonate(admin.id, agent.id);
+      await change({ admin: admin.id, agent: agent.id });
+      expect(await getSessionUser()).toMatchObject({ id: admin.id, impersonator: null });
+      expect((await rows())[0]).toMatchObject({ end_reason: "invalid", ended: true });
+      expect(await auditOf("user.impersonate_end")).toEqual([]);
+    });
+  }
+
+  it("ignores the row when the admin is deactivated; the admin's own session fails too", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    await impersonate(admin.id, agent.id);
+    await sql`update app.users set is_active = false where id = ${admin.id}`;
+    expect(await getSessionUser()).toBeNull();
+    expect(await currentImpersonation()).toBeNull();
+    expect((await rows())[0]).toMatchObject({ end_reason: "invalid", ended: true });
+  });
+
+  it("ignores a copied impersonation cookie presented with another session", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    const other = await makeUser(sql);
+    await impersonate(admin.id, agent.id);
+    // Another browser: its own session cookie and the copied impersonation cookie.
+    await signIn(other.id);
+    expect(await getSessionUser()).toMatchObject({ id: other.id, impersonator: null });
+    expect((await rows())[0]).toMatchObject({ end_reason: "invalid", ended: true });
+  });
+
+  it("endImpersonation ends the row as 'returned', writes the end entry, deletes the cookie and is idempotent", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    await impersonate(admin.id, agent.id);
+    expect(await endImpersonation("returned")).toBe(true);
+    expect(jar.deleted).toContain(IMPERSONATION);
+    expect(jar.values.has(IMPERSONATION)).toBe(false);
+    expect(await getSessionUser()).toMatchObject({ id: admin.id, impersonator: null });
+    expect(await endImpersonation("returned")).toBe(false);
+    const ends = await auditOf("user.impersonate_end");
+    expect(ends).toHaveLength(1);
+    expect(ends[0]).toMatchObject({ actor_user_id: admin.id, entity_id: agent.id, via: "web", after: { reason: "returned" } });
+    expect(ends[0].after!.durationSeconds).toEqual(expect.any(Number));
+    expect((await rows())[0]).toMatchObject({ end_reason: "returned", ended: true });
   });
 });

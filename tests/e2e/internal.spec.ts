@@ -913,24 +913,30 @@ test.describe("not found", () => {
 });
 
 test.describe("mobile @mobile", () => {
-  test("navigation disclosure @mobile", async ({ page }) => {
+  test("navigation drawer @mobile", async ({ page }) => {
     await signIn(page, USER!);
     await go(page, "/dashboard");
     const toggle = page.getByRole("button", { name: "Open menu" });
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await toggle.click();
-    await expect(page.getByRole("button", { name: "Close menu" })).toHaveAttribute("aria-expanded", "true");
+    const drawer = page.getByRole("dialog", { name: "Menu" });
+    await expect(drawer.getByRole("button", { name: "Close menu" })).toBeFocused();
     await page.screenshot({ path: path.join(SHOTS, "mobile-nav-open.png"), fullPage: false });
-    await expect(page.getByRole("navigation", { name: "Main mobile" }).getByRole("link", { name: "Integrations" })).toHaveCount(0);
-    await follow(page, page.getByRole("navigation", { name: "Main mobile" }).getByRole("link", { name: "Availability" }), /\/availability/);
+    const main = drawer.getByRole("navigation", { name: "Main" });
+    await expect(main.getByRole("link", { name: "Integrations" })).toHaveCount(0);
+    await follow(page, main.getByRole("link", { name: "Availability" }), /\/availability/);
+    await expect(drawer).toHaveCount(0);
     await page.screenshot({ path: path.join(SHOTS, "mobile-availability.png"), fullPage: true });
   });
 
-  test("admin navigation includes Integrations @mobile", async ({ page }) => {
+  test("admin drawer: Integrations is Admin > Integrations; API keys are in the account menu @mobile", async ({ page }) => {
     await signIn(page, ADMIN!);
     await go(page, "/dashboard");
     await page.getByRole("button", { name: "Open menu" }).click();
-    await follow(page, page.getByRole("navigation", { name: "Main mobile" }).getByRole("link", { name: "Integrations" }), /\/settings\/integrations$/);
+    const drawer = page.getByRole("dialog", { name: "Menu" });
+    await expect(drawer.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Integrations" })).toHaveAttribute("href", "/admin/integrations");
+    await drawer.getByRole("button", { name: /Account menu/ }).click();
+    await follow(page, page.getByRole("menuitem", { name: "API keys and apps" }), /\/settings\/integrations$/);
   });
 
   test("mobile sign-in @mobile", async ({ page }) => {

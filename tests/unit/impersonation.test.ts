@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { canBeImpersonated, impersonationBannerText, impersonationRefusal, minutesLeft } from "@/lib/impersonation";
+import {
+  canBeImpersonated,
+  impersonationBannerText,
+  impersonationRefusal,
+  minutesLeft,
+  signedInAsState,
+  wholeMinutes,
+} from "@/lib/impersonation";
 
 const admin = { id: "a", role: "admin" as const, impersonator: null };
 const target = (over: Partial<{ id: string; role: "user" | "manager" | "admin"; isActive: boolean }> = {}) => ({
@@ -55,5 +62,26 @@ describe("impersonationBannerText", () => {
     expect(impersonationBannerText({ name: "Max Manager", role: "manager" }, 1)).toBe(
       "You're signed in as Max Manager (Manager). Changes are recorded under your name. 1 min left.",
     );
+  });
+});
+
+describe("wholeMinutes", () => {
+  it("rounds milliseconds up to whole minutes and never goes below zero", () => {
+    expect(wholeMinutes(3_600_000)).toBe(60);
+    expect(wholeMinutes(599_999)).toBe(10);
+    expect(wholeMinutes(1)).toBe(1);
+    expect(wholeMinutes(0)).toBe(0);
+    expect(wholeMinutes(-5_000)).toBe(0);
+  });
+});
+
+describe("signedInAsState", () => {
+  it("differs between the admin, each person signed in as and each start", () => {
+    const expiresAt = new Date("2026-12-03T16:00:00Z");
+    const asAna = signedInAsState({ id: "ana", impersonator: { expiresAt } });
+    expect(signedInAsState({ id: "admin", impersonator: null })).toBe("admin|");
+    expect(asAna).toBe("ana|2026-12-03T16:00:00.000Z");
+    expect(signedInAsState({ id: "ana", impersonator: { expiresAt: new Date("2026-12-03T16:05:00Z") } })).not.toBe(asAna);
+    expect(signedInAsState({ id: "carla", impersonator: { expiresAt } })).not.toBe(asAna);
   });
 });

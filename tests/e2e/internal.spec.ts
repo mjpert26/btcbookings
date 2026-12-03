@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import postgres from "postgres";
 
 /**
  * Smoke tests for the internal (employee and admin) UI.
@@ -12,11 +13,14 @@ import path from "node:path";
  * The interaction tests change data, so run them against a disposable database.
  *
  * E2E_SHOT_DIR (default test-results/shots) receives a full-page screenshot per page.
+ * E2E_INTERNAL_DATABASE_URL (optional) is the app's database; the one test that changes data
+ * directly (ending a Sign in as hour early) is skipped without it.
  * Every test also fails on browser console errors, such as hydration mismatches (fixtures.ts).
  */
 const USER = process.env.E2E_USER_TOKEN;
 const ADMIN = process.env.E2E_ADMIN_TOKEN;
 const SHOTS = process.env.E2E_SHOT_DIR ?? "test-results/shots";
+const DB_URL = process.env.E2E_INTERNAL_DATABASE_URL;
 mkdirSync(SHOTS, { recursive: true });
 
 test.skip(!USER || !ADMIN, "E2E_USER_TOKEN and E2E_ADMIN_TOKEN are required");
@@ -430,6 +434,18 @@ test.describe("admin", () => {
 test.describe("admin signed in as an agent", () => {
   test.beforeEach(async ({ page }) => signIn(page, ADMIN!));
 
+  const banner = (page: Page) => page.getByRole("status").filter({ hasText: "You're signed in as" });
+  const nav = (page: Page) => page.getByRole("navigation", { name: "Main" });
+
+  /** Admin > Users > Sign in as `name`; waits for the dashboard. */
+  async function signInAs(page: Page, name: string) {
+    await go(page, "/admin/users");
+    await page.getByRole("button", { name: `Sign in as ${name}` }).click();
+    await page.waitForURL(/\/dashboard$/);
+    await page.waitForLoadState("networkidle");
+    await expect(banner(page)).toContainText(`You're signed in as ${name}`);
+  }
+
   test("signs in as Ana: banner, her dashboard, blocked controls, an audited change, return", async ({ page }) => {
     await go(page, "/admin/users");
     await page.getByRole("button", { name: "Sign in as Ana Lopez" }).click();
@@ -466,6 +482,53 @@ test.describe("admin signed in as an agent", () => {
     await go(page, "/admin/audit?action=availability.override_set");
     await expect(page.getByRole("table", { name: "Audit log entries" }).getByText("Mike Perticone as Ana Lopez").first()).toBeVisible();
     await page.screenshot({ path: path.join(SHOTS, "impersonation-audit.png"), fullPage: true });
+  });
+
+  test("the banner counts down and stays current across nav-link navigation", async ({ page }) => {
+    await page.clock.install();
+    await signInAs(page, "Ana Lopez");
+    await expect(banner(page)).toContainText("60 min left.");
+    await page.clock.fastForward("50:00");
+    await expect(banner(page)).toContainText("10 min left.");
+    // Layouts do not re-render on client-side navigation; the banner keeps counting.
+    await follow(page, nav(page).getByRole("link", { name: "Bookings" }), /\/bookings$/);
+    await expect(banner(page)).toContainText("10 min left.");
+  });
+
+  test("after the hour, the app is the admin again without a reload", async ({ page }) => {
+    test.skip(!DB_URL, "E2E_INTERNAL_DATABASE_URL is required to end the hour early");
+    await page.clock.install();
+    await signInAs(page, "Ana Lopez");
+    // The server's hour is over; the browser's clock reaches it a moment later.
+    const db = postgres(DB_URL!, { max: 1, onnotice: () => {} });
+    try {
+      await db`update app.impersonations set started_at = now() - interval '61 minutes', expires_at = now() - interval '1 minute' where ended_at is null`;
+    } finally {
+      await db.end();
+    }
+    await page.clock.fastForward("01:00:30");
+    await expect(banner(page)).toHaveCount(0);
+    await expect(nav(page).getByRole("link", { name: "Admin" })).toBeVisible();
+    await follow(page, nav(page).getByRole("link", { name: "Dashboard" }), /\/dashboard$/);
+    await expect(page.locator("main h1")).toContainText("Mike");
+  });
+
+  test("another tab follows Sign in as and Return to admin without a reload", async ({ page, context }) => {
+    await go(page, "/dashboard");
+    await expect(nav(page).getByRole("link", { name: "Admin" })).toBeVisible();
+
+    const other = await context.newPage();
+    await signInAs(other, "Carla Diaz");
+    await expect(banner(page)).toContainText("You're signed in as Carla Diaz (Agent).");
+    await expect(nav(page).getByRole("link", { name: "Admin" })).toHaveCount(0);
+    await follow(page, nav(page).getByRole("link", { name: "Bookings" }), /\/bookings$/);
+    await expect(banner(page)).toContainText("You're signed in as Carla Diaz (Agent).");
+
+    await other.getByRole("button", { name: "Return to admin" }).click();
+    await other.waitForURL(/\/admin\/users$/);
+    await expect(banner(page)).toHaveCount(0);
+    await expect(nav(page).getByRole("link", { name: "Admin" })).toBeVisible();
+    await other.close();
   });
 });
 

@@ -45,9 +45,23 @@ export function impersonationRefusal(
   return null;
 }
 
+/** Whole minutes in `ms`, rounded up, never negative. */
+export function wholeMinutes(ms: number): number {
+  return Math.max(0, Math.ceil(ms / 60_000));
+}
+
 /** Whole minutes left before `expiresAt`, rounded up, never negative. */
 export function minutesLeft(expiresAt: Date, now: Date): number {
-  return Math.max(0, Math.ceil((expiresAt.getTime() - now.getTime()) / 60_000));
+  return wholeMinutes(expiresAt.getTime() - now.getTime());
+}
+
+/**
+ * Identifies who the app is showing in a browser: the effective user and, while an admin is
+ * signed in as them, when that ends. Open tabs compare it to notice a Sign in as or Return to
+ * admin made in another tab. Holds no secret.
+ */
+export function signedInAsState(user: { id: string; impersonator: { expiresAt: Date } | null }): string {
+  return `${user.id}|${user.impersonator ? user.impersonator.expiresAt.toISOString() : ""}`;
 }
 
 /** The banner text shown on every internal page while an admin is signed in as someone else. */

@@ -3,8 +3,9 @@ import { requireUser } from "@/server/auth/session";
 import { AppNav } from "@/components/app/AppNav";
 import { ImpersonationBanner } from "@/components/app/ImpersonationBanner";
 import { ReconnectBanner } from "@/components/app/ReconnectBanner";
+import { SignedInAsWatcher } from "@/components/app/SignedInAsWatcher";
 import { ToastProvider } from "@/components/ui/Toast";
-import { impersonationBannerText, minutesLeft } from "@/lib/impersonation";
+import { signedInAsState } from "@/lib/impersonation";
 import { returnToAdminAction } from "./_actions/impersonation";
 
 export const dynamic = "force-dynamic";
@@ -12,12 +13,17 @@ export const dynamic = "force-dynamic";
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
   const needsReconnect = user.calendarStatus !== "healthy";
-  // While an admin is signed in as this user, every page says so and offers the way back.
-  const banner = user.impersonator ? impersonationBannerText(user, minutesLeft(user.impersonator.expiresAt, new Date())) : null;
+  // While an admin is signed in as this user, every page says so and offers the way back. The
+  // banner counts down on the client, because this layout does not re-render on navigation.
+  const now = new Date();
+  const msLeft = user.impersonator ? user.impersonator.expiresAt.getTime() - now.getTime() : 0;
   return (
     <ToastProvider>
       <div className="flex min-h-screen flex-1 flex-col">
-        {banner ? <ImpersonationBanner text={banner} returnAction={returnToAdminAction} /> : null}
+        {user.role === "admin" || user.impersonator ? <SignedInAsWatcher state={signedInAsState(user)} /> : null}
+        {user.impersonator ? (
+          <ImpersonationBanner key={msLeft} name={user.name} role={user.role} msLeft={msLeft} returnAction={returnToAdminAction} />
+        ) : null}
         <AppNav user={{ name: user.name, email: user.email, slug: user.slug, role: user.role, photoUrl: user.photoUrl }} />
         {needsReconnect ? (
           <Suspense fallback={null}>

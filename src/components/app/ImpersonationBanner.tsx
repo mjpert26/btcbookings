@@ -1,13 +1,63 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { impersonationBannerText, wholeMinutes } from "@/lib/impersonation";
+import type { Role } from "@/lib/permissions";
+
+/** How often the minutes left are recomputed, and how often an overdue refresh is retried. */
+const TICK_MS = 15_000;
+
 /**
  * Shown at the top of every internal page while an admin is signed in as someone else
- * ("Sign in as"). A server component: the text, including the minutes left, is rendered on the
- * server, so nothing can differ at hydration. It is a status region and does not take focus.
+ * ("Sign in as"). It is a status region and does not take focus.
+ *
+ * Layouts do not re-render on client-side navigation, so the banner keeps its own count:
+ * `msLeft` is measured on the server when the layout renders (so a wrong client clock does not
+ * matter), the first render uses the same whole minutes as the server (so hydration matches),
+ * and the count is recomputed every 15 seconds. When the time is up it refreshes the route; the
+ * server then ends the impersonation and renders the admin again. The layout gives it a new key
+ * on every render, so a refresh restarts the count from the server's value.
  */
-export function ImpersonationBanner({ text, returnAction }: { text: string; returnAction: () => Promise<void> }) {
+export function ImpersonationBanner({
+  name,
+  role,
+  msLeft,
+  returnAction,
+}: {
+  name: string;
+  role: Role;
+  msLeft: number;
+  returnAction: () => Promise<void>;
+}) {
+  const router = useRouter();
+  const [minutes, setMinutes] = useState(() => wholeMinutes(msLeft));
+
+  useEffect(() => {
+    const deadline = Date.now() + msLeft;
+    let refreshedAt = 0;
+    const refresh = () => {
+      refreshedAt = Date.now();
+      router.refresh();
+    };
+    const tick = () => {
+      const left = deadline - Date.now();
+      setMinutes(wholeMinutes(left));
+      // Still shown after the deadline: the last refresh failed or the server's clock is behind.
+      if (left <= 0 && Date.now() - refreshedAt >= TICK_MS) refresh();
+    };
+    const interval = window.setInterval(tick, TICK_MS);
+    const expiry = window.setTimeout(refresh, Math.max(0, msLeft) + 1000);
+    return () => {
+      window.clearInterval(interval);
+      window.clearTimeout(expiry);
+    };
+  }, [msLeft, router]);
+
   return (
     <div role="status" className="border-b border-warning bg-warning text-white">
       <div className="mx-auto flex max-w-7xl flex-col gap-2 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
-        <p className="text-sm font-semibold">{text}</p>
+        <p className="text-sm font-semibold">{impersonationBannerText({ name, role }, minutes)}</p>
         <form action={returnAction}>
           <button
             type="submit"

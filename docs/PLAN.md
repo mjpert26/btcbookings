@@ -164,7 +164,7 @@ Inputs: the resolved event type settings, the schedule with overrides, busy bloc
 4. Drop slots earlier than `now + min_notice` and hosts at their per-day cap (counted in the host's local day).
 5. Mode rules: individual means the owner is free. Round-robin means at least one eligible member is free. Collective means every required member is free.
 
-Added 2026-12-02. All-day events are cached as dates at UTC midnight and block the host's whole local day in `users.timezone` (FB-04). A team event type without its own schedule steps the slot grid from each host's schedule and ends each host's booking window at the end of the local day in that host's schedule zone (FB-12); hosts whose hours start at different minutes can therefore produce interleaved start times. The busy cache covers today minus 1 day to the longest active booking window plus 7 days (5.1).
+Added 2026-12-02, changed 2026-12-03. All-day events block the host's whole local day in `users.timezone` (FB-04): the delta sync, the window sync and the live getSchedule check store them from local midnight to local midnight in that zone, and the slot engine anchors them again in the host's zone. A team event type without its own schedule steps the slot grid from each host's schedule and ends each host's booking window at the end of the local day in that host's schedule zone (FB-12); hosts whose hours start at different minutes can therefore produce interleaved start times. The busy cache covers today minus 1 day to the longest active booking window plus 7 days (5.1).
 
 ### 4.2 Round-robin assignment (inside the booking transaction)
 

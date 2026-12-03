@@ -1,8 +1,8 @@
 import type { Page } from "@playwright/test";
-import { expect, test } from "./fixtures";
-import { mkdirSync } from "node:fs";
 import path from "node:path";
 import postgres from "postgres";
+import { expect, test } from "./fixtures";
+import { ADMIN, DB_URL, SHOTS, USER, follow, go, signIn, visit } from "./internal-helpers";
 
 /**
  * Smoke tests for the internal (employee and admin) UI.
@@ -16,46 +16,10 @@ import postgres from "postgres";
  * E2E_INTERNAL_DATABASE_URL (optional) is the app's database; the tests that change data
  * directly (ending a Sign in as early) are skipped without it.
  * Every test also fails on browser console errors, such as hydration mismatches (fixtures.ts).
+ * Shared helpers are in internal-helpers.ts; more specs are in *.internal.spec.ts.
  */
-const USER = process.env.E2E_USER_TOKEN;
-const ADMIN = process.env.E2E_ADMIN_TOKEN;
-const SHOTS = process.env.E2E_SHOT_DIR ?? "test-results/shots";
-const DB_URL = process.env.E2E_INTERNAL_DATABASE_URL;
-mkdirSync(SHOTS, { recursive: true });
 
 test.skip(!USER || !ADMIN, "E2E_USER_TOKEN and E2E_ADMIN_TOKEN are required");
-
-async function signIn(page: Page, token: string) {
-  const base = new URL(test.info().project.use.baseURL ?? "http://localhost:3100");
-  await page.context().addCookies([{ name: "btc_session", value: token, domain: base.hostname, path: "/", httpOnly: true, sameSite: "Lax" }]);
-}
-
-/** Navigates and waits until the client bundle has loaded and hydrated. */
-async function go(page: Page, url: string) {
-  await page.goto(url);
-  await page.waitForLoadState("networkidle");
-}
-
-/** Clicks a link and waits for the resulting page to load. */
-async function follow(page: Page, link: ReturnType<Page["getByRole"]>, url: RegExp) {
-  await link.click();
-  await page.waitForURL(url);
-  await page.waitForLoadState("networkidle");
-}
-
-/** Visits a page, fails on server errors or uncaught client errors, and saves a screenshot. */
-async function visit(page: Page, url: string, shot: string) {
-  const errors: string[] = [];
-  page.on("pageerror", (e) => errors.push(e.message));
-  const res = await page.goto(url);
-  expect(res?.status(), `${url} status`).toBeLessThan(400);
-  await expect(page.locator("body")).not.toContainText("Application error");
-  await expect(page.locator("body")).not.toContainText("Unhandled Runtime Error");
-  await expect(page.locator("main")).toBeVisible();
-  await page.waitForLoadState("networkidle");
-  await page.screenshot({ path: path.join(SHOTS, `${shot}.png`), fullPage: true });
-  expect(errors, `client errors on ${url}`).toEqual([]);
-}
 
 test.describe("signed out", () => {
   test("sign-in page and error codes", async ({ page }) => {

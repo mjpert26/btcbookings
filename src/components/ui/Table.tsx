@@ -14,21 +14,21 @@ export function Table({ caption, children, className, captionVisible = false }: 
 }
 
 export function THead({ children }: { children: ReactNode }) {
-  return <thead className="border-b border-border bg-surface-alt text-xs uppercase tracking-wide text-muted">{children}</thead>;
+  return <thead className="border-b border-border text-xs uppercase tracking-[0.06em] text-muted">{children}</thead>;
 }
 
 export function TBody({ children }: { children: ReactNode }) {
-  return <tbody className="divide-y divide-border">{children}</tbody>;
+  return <tbody className="divide-y divide-border/70">{children}</tbody>;
 }
 
 export function TR({ className, ...props }: ComponentProps<"tr">) {
-  return <tr className={cn("align-top hover:bg-surface-alt/60", className)} {...props} />;
+  return <tr className={cn("align-top transition-colors hover:bg-hover-tint/60", className)} {...props} />;
 }
 
 export function TH({ className, scope = "col", ...props }: ComponentProps<"th">) {
-  return <th scope={scope} className={cn("px-4 py-2.5 font-semibold", className)} {...props} />;
+  return <th scope={scope} className={cn("px-4 py-3.5 font-semibold first:pl-5 last:pr-5", className)} {...props} />;
 }
 
 export function TD({ className, ...props }: ComponentProps<"td">) {
-  return <td className={cn("px-4 py-3 text-ink", className)} {...props} />;
+  return <td className={cn("px-4 py-3.5 text-ink first:pl-5 last:pr-5", className)} {...props} />;
 }

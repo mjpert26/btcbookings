@@ -15,7 +15,12 @@
   --btc-success: #15803d;
   --btc-warning: #b45309;
   --btc-danger: #b91c1c;
+  --btc-primary-tint: #e8f1f9;
+  --btc-hover-tint: #eef3f8;
+  --btc-shadow-card: 0 1px 2px rgb(11 61 102 / 0.06), 0 2px 6px rgb(11 61 102 / 0.08);
+  --btc-shadow-overlay: 0 18px 48px rgb(11 61 102 / 0.14);
   --btc-radius: 0.75rem;
+  --btc-radius-card: 1rem;
 }
 
 @theme inline {
@@ -32,7 +37,12 @@
   --color-success: var(--btc-success);
   --color-warning: var(--btc-warning);
   --color-danger: var(--btc-danger);
+  --color-primary-tint: var(--btc-primary-tint);
+  --color-hover-tint: var(--btc-hover-tint);
+  --shadow-card: var(--btc-shadow-card);
+  --shadow-overlay: var(--btc-shadow-overlay);
   --radius-brand: var(--btc-radius);
+  --radius-card: var(--btc-radius-card);
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   --font-heading: var(--font-montserrat), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
 }

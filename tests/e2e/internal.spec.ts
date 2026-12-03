@@ -649,6 +649,41 @@ test.describe("admin signed in as an agent", () => {
     await other.close();
   });
 
+  test("a refresh keeps keyboard focus on Return to admin and restarts the count from the server", async ({ page, context }) => {
+    await page.clock.install();
+    await signInAs(page, "Carla Diaz");
+    // A fresh load, so that Tab starts at the top of the page.
+    await go(page, "/dashboard");
+    // The browser's clock runs 20 minutes ahead of the server's.
+    await page.clock.fastForward("20:00");
+    await expect(banner(page)).toContainText("40 min left.");
+
+    const returnButton = page.getByRole("button", { name: "Return to admin" });
+    for (let i = 0; i < 5 && !(await returnButton.evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press("Tab");
+    await expect(returnButton).toBeFocused();
+    await returnButton.evaluate((el) => Object.assign(window, { __e2eReturnButton: el }));
+
+    // Another document of the app announces a different state, so this tab's watcher refreshes once.
+    const refreshed = page.waitForResponse((r) => r.request().headers()["rsc"] === "1" && r.url().includes("/dashboard"));
+    const other = await context.newPage();
+    await other.goto("/robots.txt");
+    await other.evaluate(() => {
+      const channel = new BroadcastChannel("btc-signed-in-as");
+      channel.postMessage("someone-else|");
+      channel.close();
+    });
+    await refreshed;
+    await other.close();
+
+    // The server measured the minutes left again; the banner was updated in place.
+    await expect(banner(page)).toContainText("60 min left.");
+    expect(await page.evaluate(() => document.activeElement === (window as unknown as { __e2eReturnButton: Element }).__e2eReturnButton)).toBe(true);
+    await expect(returnButton).toBeFocused();
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/\/admin\/users$/);
+    await expect(banner(page)).toHaveCount(0);
+  });
+
   test("with four tabs open, each other tab refreshes once per Sign in as and Return to admin", async ({ page, context }) => {
     const paths = ["/admin/users", "/dashboard", "/bookings", "/admin/settings"];
     const tabs = [page, ...(await Promise.all(paths.slice(1).map(() => context.newPage())))];

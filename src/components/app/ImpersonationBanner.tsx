@@ -16,8 +16,10 @@ const TICK_MS = 15_000;
  * `msLeft` is measured on the server when the layout renders (so a wrong client clock does not
  * matter), the first render uses the same whole minutes as the server (so hydration matches),
  * and the count is recomputed every 15 seconds. When the time is up it refreshes the route; the
- * server then ends the impersonation and renders the admin again. The layout gives it a new key
- * on every render, so a refresh restarts the count from the server's value.
+ * server then ends the impersonation and renders the admin again. A refresh passes a new
+ * `msLeft`, and the effect restarts the count from it. The layout keys the banner by the end
+ * time, not by `msLeft`, so a refresh updates it in place and keyboard focus on Return to admin
+ * survives; a new Sign in as mounts a new banner.
  */
 export function ImpersonationBanner({
   name,
@@ -32,6 +34,14 @@ export function ImpersonationBanner({
 }) {
   const router = useRouter();
   const [minutes, setMinutes] = useState(() => wholeMinutes(msLeft));
+  // A refresh renders the layout again with the server's new measure: show it at once (set
+  // during render, React's pattern for state that follows a prop); the effect below then
+  // restarts the count from it.
+  const [measured, setMeasured] = useState(msLeft);
+  if (measured !== msLeft) {
+    setMeasured(msLeft);
+    setMinutes(wholeMinutes(msLeft));
+  }
 
   useEffect(() => {
     const deadline = Date.now() + msLeft;

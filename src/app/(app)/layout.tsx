@@ -14,7 +14,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const user = await requireUser();
   const needsReconnect = user.calendarStatus !== "healthy";
   // While an admin is signed in as this user, every page says so and offers the way back. The
-  // banner counts down on the client, because this layout does not re-render on navigation.
+  // banner counts down on the client, because this layout does not re-render on navigation. It
+  // is keyed by the end time: a refresh (new msLeft) updates it in place and keeps focus on
+  // Return to admin; a new Sign in as mounts a new one.
   const now = new Date();
   const msLeft = user.impersonator ? user.impersonator.expiresAt.getTime() - now.getTime() : 0;
   return (
@@ -22,7 +24,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <div className="flex min-h-screen flex-1 flex-col">
         {user.role === "admin" || user.impersonator ? <SignedInAsWatcher state={signedInAsState(user)} /> : null}
         {user.impersonator ? (
-          <ImpersonationBanner key={msLeft} name={user.name} role={user.role} msLeft={msLeft} returnAction={returnToAdminAction} />
+          <ImpersonationBanner key={user.impersonator.expiresAt.toISOString()} name={user.name} role={user.role} msLeft={msLeft} returnAction={returnToAdminAction} />
         ) : null}
         <AppNav user={{ name: user.name, email: user.email, slug: user.slug, role: user.role, photoUrl: user.photoUrl }} />
         {needsReconnect ? (

@@ -144,14 +144,21 @@ Empty values are left out. `Lead__c`, `Prior_ISO__c` and `OwnerId` are not set (
 ## Operations
 
 - **Where results appear.** Admin > Salesforce jobs lists, under each lead job's Lead status, the skip reason, the problems n8n reported (including a failed Skipped Converted row), what the duplicate check found and one line per partner email note. They come from the job `result`: with the duplicate check on it holds `partnerCheck` (what n8n found), and with an email option on it holds `partnerEmails`: one note per enabled option, either `{family, template, jobId}` (an email was queued; `jobId` is null when it had already been queued) or `{family, skipped}` with the reason from the decision table. The `partner_email` job itself ends with `{sent, providerId}` or `{skipped}`. A dead `partner_email` job is counted on the Admin overview as "Partner email", recorded in the error log and reported by the alerts cron; the overview does not offer a retry for it.
-- **Test send.** Before pointing a page at a partner, set its recipients to an internal address, turn the option on, book a test meeting (a `Testing__c` Lead), confirm the email, then change the recipients to the partner address. Without `RESEND_API_KEY` the job logs a redacted line and succeeds without sending.
+- **Test send.** Before pointing a page at a partner:
+  1. Use a test page that partners and merchants do not use, with the same Salesforce settings as the partner page. Give it a temporary static value `Testing__c` = `true`, so that the Leads its bookings create are test Leads.
+  2. Set the recipients to an internal address and turn the option on.
+  3. Book with a test email address. For **Meeting Booked**, that address must have no Lead in Salesforce: the email is sent only when the booking creates a Lead (`created`), not when it updates an existing one. For a **duplicate notice**, book once to create the test Lead, then book again with the same address; the second booking gets the notice that matches the Lead's last note (usually Lead Not Accepted, because the first booking just added a note).
+  4. Confirm the email, then delete the test Leads with their notes, tasks and `Lead_Log_Detail__c` rows and the Redis keys ([`docs/n8n-workflows.md`](n8n-workflows.md), Import and test, step 7), and remove the static value.
+  5. On the partner page, set the partner's recipients and turn the option on.
+
+  Without `RESEND_API_KEY` the job logs a redacted line and succeeds without sending.
 - **Turning off.** Turning an option off stops emails still queued for that page. Emptying the recipients requires turning both email options off first.
 - **Integration user access.** The user behind the SF Token Broker needs read access to `Lead.Last_Note__c`, `OpportunityContactRole`, `Contact.Email`/`Phone` and `Opportunity.Last_Note_Days__c`, and create access on `Lead_Log_Detail__c`.
 
 ## Rollout
 
 1. Deploy the app and the migration. With every option off, nothing changes.
-2. The operator reviews the `n8n/sf-lead-create.json` change and, with the owner's approval, updates the live workflow (`f53rD8OvnumcQXXU`) from the file: check the Redis credential on the Redis nodes and the token broker id, check the integration user's field access (above), and run the import tests for both branches ([`docs/n8n-workflows.md`](n8n-workflows.md), Import and test). Either side can be deployed first: the current workflow ignores the new options, the new workflow treats absent options as false, and a response without `partnerCheck` sends no duplicate notice.
+2. The operator reviews the `n8n/sf-lead-create.json` change and, with the owner's approval, updates the live workflow (`f53rD8OvnumcQXXU`) in place from the file, keeping its id, as described in [`docs/n8n-workflows.md`](n8n-workflows.md), "Updating the live workflow": back up the current version, replace the nodes, connections and settings, check the Redis credentials, the token broker and shared writer ids and the settings, check the integration user's field access (above), run the import tests for both branches (Import and test, steps 4 to 7) through the test URL, then activate. The backup is the rollback. Either side can be deployed first: the current workflow ignores the new options, the new workflow treats absent options as false, and a response without `partnerCheck` sends no duplicate notice.
 3. Admins enable the options per page (audited):
    - Pono: Meeting Booked, first with an internal recipient; confirm the email; then the partner address.
    - Klendify pages (including Video Call and Canada, each with its own ISO): duplicate check plus recipients.

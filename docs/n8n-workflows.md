@@ -2,7 +2,7 @@
 
 BTC Scheduler talks to Salesforce only through n8n on api.bigthinkcapital.com. All three workflows authenticate to Salesforce through the existing SF Token Broker sub-workflow (`7wen5ULQg7DBlCvC`). Importable JSON is in `/n8n`.
 
-All BTC Scheduler workflows live in the n8n folder **book.bigthinkcapital.com** in Mike Perticone's personal project (`tPYBDOQFrX8Bp1vZ`), the project that owns the SF Token Broker. Import new versions there.
+All BTC Scheduler workflows live in the n8n folder **book.bigthinkcapital.com** in Mike Perticone's personal project (`tPYBDOQFrX8Bp1vZ`), the project that owns the SF Token Broker. Import new workflows there. Update a workflow that already exists in place, keeping its id (see [Updating the live workflow](#updating-the-live-workflow)); importing a new version would create a second workflow.
 
 | Workflow | File | Webhook or trigger | n8n id (api.bigthinkcapital.com) |
 |---|---|---|---|
@@ -15,7 +15,7 @@ Status on 2026-11-16: all three were imported through the n8n API into Mike Pert
 - Lead Create and the poller read `BTC_SCHEDULER_N8N_SIGNING_SECRET`, `BTC_SCHEDULER_SIGNING_SECRET` and `BTC_SCHEDULER_BASE_URL` from the n8n server environment, which needs a restart of the n8n instance.
 - The lookup needs the Header Auth credential "BTC Scheduler lookup token" selected on its webhook node (the imported placeholder credential id is not valid) and the same token set as `N8N_LOOKUP_TOKEN` in Admin > Settings. No restart is needed.
 
-The partner extras change to `n8n/sf-lead-create.json` (partner duplicate check and Skipped Converted log, [`docs/partner-extras.md`](partner-extras.md)) is in the repository file only. The operator updates the live workflow `f53rD8OvnumcQXXU` from the file after review and with the owner's approval.
+The partner extras change to `n8n/sf-lead-create.json` (partner duplicate check and Skipped Converted log, [`docs/partner-extras.md`](partner-extras.md)) is in the repository file only. The operator updates the live workflow `f53rD8OvnumcQXXU` in place from the file after review and with the owner's approval, following [Updating the live workflow](#updating-the-live-workflow).
 
 ## Salesforce leads
 
@@ -279,11 +279,29 @@ The two flows must not act on the same booking. BTC Scheduler bookings never go 
 - **Caller policies.** Both sub-workflows must accept calls from this workflow's owner:
   - SF Token Broker (`7wen5ULQg7DBlCvC`): its caller policy is `workflowsFromSameOwner`, so this workflow must be owned by the same n8n project as the broker.
   - Calendly — SF Meeting Booked (shared) (`yVjvBOx5E3Zc36rX`): in its workflow settings, "This workflow can be called by" must allow this workflow (workflows from the same owner, with this workflow in the same project, or a list of workflow ids that includes this workflow's id after import). Otherwise **Write Meeting Booked** fails and matched Leads come back as a retryable `error`.
-- Recommended workflow settings after import: the instance's standard error workflow (the shared writer uses `Q3Ld5IrQCtGimErY`), and consider not saving successful execution data, since payloads contain invitee contact details.
+- Workflow settings in the file: the instance's standard error workflow (`Q3Ld5IrQCtGimErY`, also used by the shared writer), caller policy `workflowsFromSameOwner`, and successful execution data not saved, since payloads contain invitee contact details. Check them after an import or an update.
 
 App environment: `N8N_BASE_URL`, `N8N_LEAD_WEBHOOK_PATH`, `N8N_SIGNING_SECRET`, `SF_LEAD_MAX_ATTEMPTS`. Lead modes add no environment variables.
 
+### Updating the live workflow
+
+The live workflow keeps its id `f53rD8OvnumcQXXU` and its webhook path. Do not use Import from File for an update: it creates a second workflow with a new id and the same webhook path (`btc-scheduler/lead`, webhook id `7790ad81-3b7d-5746-8990-7a3df524985e`). Only one active workflow can serve that path, and the id in the table above, and any caller policy that lists workflow ids, would then point at the old copy.
+
+1. **Back up.** Export the current version of `f53rD8OvnumcQXXU` (in the editor: Download; or `GET /api/v1/workflows/f53rD8OvnumcQXXU` with an n8n API key) and keep the file with the change record.
+2. **Deactivate** the workflow if it is active. While it is inactive n8n answers 404, and the app keeps the lead jobs and retries them on the lead retry schedule.
+3. **Replace in place, keeping the id.** Either `PUT /api/v1/workflows/f53rD8OvnumcQXXU` with the `name`, `nodes`, `connections` and `settings` of `n8n/sf-lead-create.json` (the public API takes only these fields; leave out `pinData`, `meta` and `tags`), or, in the editor, open the workflow, delete all nodes, paste the file's nodes, and set the workflow settings by hand.
+4. **Check the result** in the editor:
+   - The eight Redis nodes use the credential "api n8n redis" (`4i3m00SkLAc8SzwE`): **Idempotency Lookup**, **Remember Result**, **Remember Update**, **Replay Partner Check**, **Partner Check Lookup**, **Remember Partner Check**, **Lead Log Lookup**, **Remember Lead Log**.
+   - **Get SF Token** calls `7wen5ULQg7DBlCvC` and **Write Meeting Booked** calls `yVjvBOx5E3Zc36rX`. No node has a Salesforce credential.
+   - Workflow settings as in the file: error workflow `Q3Ld5IrQCtGimErY`, caller policy `workflowsFromSameOwner`, successful executions not saved (`saveDataSuccessExecution: none`), time zone America/New_York.
+   - The workflow is still in the project that owns the token broker, and it is the only workflow with the webhook path `btc-scheduler/lead` (no copy was imported).
+5. **Test** with Import and test steps 4 to 7 below, through the test URL, while the workflow is still inactive.
+6. **Activate** the workflow.
+7. **Roll back** if needed: deactivate, put the exported backup back the same way (step 3), check it (step 4) and activate it. The app needs no change: the earlier workflow ignores the partner options it does not know, and a response without `partnerCheck` sends no duplicate notice. Until the new version is back, pages with partner options on get no duplicate notices, no recent Lead protection and no Skipped Converted rows.
+
 ### Import and test
+
+A first import of a workflow that does not exist yet. To update `f53rD8OvnumcQXXU`, follow [Updating the live workflow](#updating-the-live-workflow) and use steps 4 to 7 here for the tests.
 
 1. In n8n, Workflows, Import from File, select `n8n/sf-lead-create.json`, into the project that owns the SF Token Broker. Confirm the Redis credential bindings (**Idempotency Lookup**, **Remember Result**, **Remember Update**, **Replay Partner Check**, **Partner Check Lookup**, **Remember Partner Check**, **Lead Log Lookup**, **Remember Lead Log**), that **Get SF Token** points at `7wen5ULQg7DBlCvC` and that **Write Meeting Booked** points at `yVjvBOx5E3Zc36rX`.
 2. Allow this workflow to call the shared writer (see Caller policies).
@@ -303,7 +321,7 @@ App environment: `N8N_BASE_URL`, `N8N_LEAD_WEBHOOK_PATH`, `N8N_SIGNING_SECRET`, 
    Expected for `create`: `created` with a Lead Id. Sending the same body again returns `existing` with the same Id. A changed body or old timestamp returns 401. A second booking id with the same email returns `duplicate`.
 5. Test `match_or_create` with a new booking id, `"mode":"match_or_create"`, the same test email and a real `meeting.hostEmail` (an active Salesforce user): expect `updated` with the test Lead's Id, a "Meeting Booked" note and task on the Lead and a `Lead_Log_Detail__c` row. Repeating the body returns `updated` from Redis without new writes. A new booking id with `"isReschedule":true` adds a "Meeting Booked - Rescheduled" note. With an email that has no Lead, `update_only` returns `skipped` (`no_open_lead`) and `match_or_create` returns `created`.
 6. Partner extras, with `Testing__c` Leads only:
-   - Duplicate check: send `"options":{..., "partnerDuplicateCheck":true}` with a new booking id and the email of a test Lead. Expect `partnerCheck.kind` `lead_recent` or `lead_stale` with that Lead's Id and `matchedBy: "email"`; with the test Lead's phone in `mobilePhone` and another email, `matchedBy: "phone"`; with an unknown email and phone, `none`. Sending the same body again returns the same `partnerCheck` from Redis. For a recent Lead in `match_or_create`, check that the Lead kept its owner and ISO.
+   - Duplicate check: send `"options":{..., "partnerDuplicateCheck":true}` with a new booking id and the email of a test Lead. Expect `partnerCheck.kind` `lead_recent` or `lead_stale` with that Lead's Id and `matchedBy: "email"`; with the test Lead's phone in `mobilePhone` and another email, `matchedBy: "phone"`; with an unknown email and phone, `none`. Sending the same body again returns the same `partnerCheck` from Redis. For a recent Lead in `match_or_create`, check that the Lead kept its owner and ISO. Then send a new booking id with `"isReschedule":true`, `"partnerDuplicateCheck":false` and `"partnerProtectLeadId"` set to that Lead's Id: expect `updated`, and the Lead still keeps its owner and ISO.
    - Skipped Converted: with `"options":{..., "logSkippedConverted":true}`, a `match_or_create` body and the email of a converted test Lead, expect `skipped` (`converted_lead`), `problems: []` and one `Lead_Log_Detail__c` row with Outcome `Skipped Converted`, the page ISO and the converted Lead's Id in `Lead_Id_Text__c`. Sending the same body again adds no second row.
 7. Run the first live tests in a sandbox, or in production only with approval, using `Testing__c = true` and a recognisable test email, then delete the test Leads, their notes, tasks and `Lead_Log_Detail__c` rows (including `Skipped Converted` rows), and the Redis keys (`btc-scheduler:lead:<uuid>`, `btc-scheduler:partner-check:<uuid>`, `btc-scheduler:lead-log:<uuid>`).
 8. Activate the workflow, then turn on Salesforce for one event type and choose its lead handling.

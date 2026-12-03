@@ -649,6 +649,59 @@ test.describe("admin signed in as an agent", () => {
     await other.close();
   });
 
+  test("with four tabs open, each other tab refreshes once per Sign in as and Return to admin", async ({ page, context }) => {
+    const paths = ["/admin/users", "/dashboard", "/bookings", "/admin/settings"];
+    const tabs = [page, ...(await Promise.all(paths.slice(1).map(() => context.newPage())))];
+    // RSC requests that are not prefetches, and the refreshes among them: requests for the page
+    // the tab shows. A refresh that redirects (Admin > Settings is admin-only) adds the router's
+    // requests for the new page.
+    const requests = tabs.map(() => 0);
+    const refreshes = tabs.map(() => 0);
+    const pathOf = (url: string) => {
+      const u = new URL(url);
+      u.searchParams.delete("_rsc");
+      return u.pathname + u.search;
+    };
+    tabs.forEach((tab, i) =>
+      tab.on("request", (r) => {
+        const h = r.headers();
+        if (h["rsc"] !== "1" || h["next-router-prefetch"] || h["next-router-segment-prefetch"]) return;
+        requests[i]++;
+        if (pathOf(r.url()) === pathOf(tab.url())) refreshes[i]++;
+      }),
+    );
+    const counts = () => `refreshes ${refreshes.join(",")}, requests ${requests.join(",")}`;
+    for (const [i, tab] of tabs.entries()) await go(tab, paths[i]);
+    /** Waits until every tab shows `who`, then for any refresh still on its way. */
+    const settled = async (who: "Carla" | "admin") => {
+      for (const tab of tabs) {
+        if (who === "Carla") await expect(banner(tab)).toContainText("You're signed in as Carla Diaz (Agent).");
+        else await expect(banner(tab)).toHaveCount(0);
+        await expect(nav(tab).getByRole("link", { name: "Admin" })).toHaveCount(who === "Carla" ? 0 : 1);
+      }
+      await page.waitForTimeout(3_000);
+    };
+
+    requests.fill(0);
+    refreshes.fill(0);
+    await page.getByRole("button", { name: "Sign in as Carla Diaz" }).click();
+    await page.waitForURL(/\/dashboard$/);
+    await settled("Carla");
+    // Before, a tab refreshed again for each other tab that announced the same change.
+    expect(refreshes.slice(1), counts()).toEqual([1, 1, 1]);
+    expect(requests.slice(1).every((n) => n <= 3), counts()).toBe(true);
+    await expect(tabs[3]).toHaveURL(/\/dashboard\?error=forbidden$/);
+
+    requests.fill(0);
+    refreshes.fill(0);
+    await page.getByRole("button", { name: "Return to admin" }).click();
+    await page.waitForURL(/\/admin\/users$/);
+    await settled("admin");
+    expect(refreshes.slice(1), counts()).toEqual([1, 1, 1]);
+    expect(requests.slice(1).every((n) => n <= 3), counts()).toBe(true);
+    for (const tab of tabs.slice(1)) await tab.close();
+  });
+
   test("Sign out while signed in as someone returns to Admin > Users, still signed in", async ({ page }) => {
     await signInAs(page, "Mara Manager");
     // Mara's read-only Audit log stays available; admin-only pages do not.

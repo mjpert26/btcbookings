@@ -17,7 +17,8 @@ const STATE_URL = "/api/auth/state";
  * while an admin is signed in as someone; `state` comes from signedInAsState().
  *
  * - Each tab announces its state on a BroadcastChannel whenever it changes. A tab that hears a
- *   different state refreshes, so a Sign in as or Return to admin in one tab reaches the others.
+ *   different state refreshes, once per announced state, so a Sign in as or Return to admin in
+ *   one tab reaches the others.
  * - When a tab becomes visible or focused again (at most every 5 seconds, and not while the
  *   browser is offline) it asks GET /api/auth/state who is signed in and refreshes only when
  *   that differs from its own state. This covers changes made while it was in the background
@@ -39,8 +40,15 @@ export function SignedInAsWatcher({ state }: { state: string }) {
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return;
     const channel = new BroadcastChannel(CHANNEL);
+    // The announced state this tab already refreshed for. Every other tab announces the new
+    // state once its own refresh commits, which can be before this tab's refresh does; those
+    // repeats are ignored, so each tab refreshes once per change instead of once per tab. This
+    // effect runs again, which resets it, when the tab's own state changes.
+    let requested: unknown = null;
     channel.onmessage = (e: MessageEvent) => {
-      if (e.data !== state) router.refresh();
+      if (e.data === state || e.data === requested) return;
+      requested = e.data;
+      router.refresh();
     };
     channel.postMessage(state);
     return () => channel.close();

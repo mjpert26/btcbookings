@@ -25,8 +25,13 @@ export const AGENT_REMINDER_CHOICES = [
 export type MerchantChannelValue = (typeof MERCHANT_REMINDER_CHANNELS)[number]["value"];
 export type AgentChannelValue = (typeof AGENT_REMINDER_CHANNELS)[number]["value"];
 
-/** Defaults for a new booking page: merchant email reminders only. */
-export const DEFAULT_MERCHANT_CHANNELS: MerchantChannelValue[] = ["email"];
+/**
+ * Defaults for a new booking page: merchant reminders by email and text message, no agent
+ * reminders. Merchant texts go only to people who check the consent box on the booking form.
+ * The column default of app.event_types.merchant_reminder_channels matches (migration
+ * 20261203170000_merchant_sms_default.sql).
+ */
+export const DEFAULT_MERCHANT_CHANNELS: MerchantChannelValue[] = ["email", "sms"];
 export const DEFAULT_AGENT_CHANNELS: AgentChannelValue[] = [];
 export const DEFAULT_AGENT_OFFSETS: number[] = [15];
 

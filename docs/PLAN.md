@@ -288,7 +288,7 @@ Branding is set up as a single theme file in Phase 1 so assets can be swapped in
 
 ## 9. Out of scope for v1 (future work)
 
-Payments. Google Calendar. SMS reminders (possibly SendBlue later). General routing forms and pre-booking qualification. Routing by Salesforce owner is now in scope through the public home page (2026-11-16): a visitor's email is looked up in Salesforce and the visitor is sent to their account manager, their renewal book's page or the new-business page (`docs/home-page.md`). Languages beyond English and Spanish (i18n is built so that adding one is configuration).
+Payments. Google Calendar. General routing forms and pre-booking qualification. Routing by Salesforce owner is now in scope through the public home page (2026-11-16): a visitor's email is looked up in Salesforce and the visitor is sent to their account manager, their renewal book's page or the new-business page (`docs/home-page.md`). Languages beyond English and Spanish (i18n is built so that adding one is configuration).
 
 ## 10. Risks
 
@@ -319,7 +319,7 @@ Sections above refer to these by number.
 
 ## 12. Assumed defaults (non-blocking)
 
-Reminders at 24 hours and 1 hour. Slot interval equals the duration, with a 15-minute minimum. Booking window 30 days. Minimum notice 4 hours. Outlook conflict policy `flag`. Removal policy `keep_bookings`. Queue poll every 2 minutes. Mass-removal threshold 50 percent. Job max attempts 8, with backoff from 30 seconds up to 1 hour.
+Reminders at 24 hours and 1 hour, to merchants by email and by text message (texts only with the merchant's consent; on by default since 2026-12-03, `docs/reminders.md`). Slot interval equals the duration, with a 15-minute minimum. Booking window 30 days. Minimum notice 4 hours. Outlook conflict policy `flag`. Removal policy `keep_bookings`. Queue poll every 2 minutes. Mass-removal threshold 50 percent. Job max attempts 8, with backoff from 30 seconds up to 1 hour.
 
 ## 13. Decisions (2026-10-02)
 

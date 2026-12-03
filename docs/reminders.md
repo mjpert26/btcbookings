@@ -8,16 +8,20 @@ Each booking page has a **Reminders** section in the editor (`/event-types/<id>`
 
 | Setting | Column on `app.event_types` | Choices | Default |
 |---|---|---|---|
-| Merchant reminders | `merchant_reminder_channels` | Email, Text message (SMS) | Email |
+| Merchant reminders | `merchant_reminder_channels` | Email, Text message (SMS) | Email and Text message (SMS) |
 | Merchant reminder times | `reminder_offsets_min` | 1 week, 2 days, 1 day, 4 hours, 2 hours, 1 hour, 30 minutes, 15 minutes before | 1 day and 1 hour before |
 | Agent reminders | `agent_reminder_channels` | Email, Slack direct message, Text message (SMS) | None |
 | Agent reminder times | `agent_reminder_offsets_min` | 5, 15, 30, 60 minutes, 1 day before | 15 minutes before |
 
-The defaults match the behaviour before agent and SMS reminders existed: merchants get email reminders at the configured times and nothing else is sent until a channel is turned on.
+Merchant text reminders are on by default on every booking page (decided 2026-12-03). They go at the same times as the email reminders, and only to merchants who check the consent box on the booking form (see below). Agent reminders stay off until a channel is turned on.
+
+- New pages start with Email and Text message for merchants on every create path: the editor (personal and team pages), the REST API and the MCP `create_booking_page` tool, and the Calendly import (`DEFAULT_MERCHANT_CHANNELS` in `src/lib/reminders.ts`). The column default is the same (`'{email,sms}'`). A Spanish variant copies its parent's channels. In the editor the creator can untick Text message before saving.
+- Existing pages: migration `20261203170000_merchant_sms_default.sql` added `sms` to every page that did not have it, keeping its other channels (`{email}` became `{email,sms}`; a page with no merchant reminders, `{}`, became `{sms}`) and leaving `reminder_offsets_min` unchanged. It writes one summary audit entry (`event_type.update_reminders_bulk`, no actor, via `system`, with the number of pages changed) and changes nothing when run again. It is safe to apply before or after the code that sets the default deploys.
+- A page owner can still turn merchant texts off in the editor.
 
 Reminder settings belong to each booking page row, like `reminder_offsets_min` always has; they are not an inheritable variant group. A Spanish variant copies the English page's reminder settings when it is created and can be changed on its own afterwards.
 
-Changes to reminder settings are recorded in the audit log as `event_type.update_reminders`, with only the fields that changed.
+Changes to reminder settings are recorded in the audit log as `event_type.update_reminders`, with only the fields that changed. The migration that turned merchant texts on for every page wrote one `event_type.update_reminders_bulk` entry instead of one per page.
 
 Changes also apply to bookings that already exist. Reminder jobs are created when the booking is made, but every handler reloads the booking's event type settings before sending and skips the job when its channel is no longer enabled (`channel_disabled`) or its time is no longer selected (`offset_disabled`). Turning a channel or time on does not add reminders to existing bookings; only new bookings get them.
 
@@ -40,11 +44,11 @@ On a page whose merchant reminders include text messages, and only while the SMS
 - Checking the box and entering a phone number stores the time in `app.bookings.sms_consent_at`. Without a phone number nothing is stored.
 - A reschedule copies `sms_consent_at` to the new booking.
 - Bookings made through the REST API or the MCP `schedule_meeting` tool record consent only when the caller sends `invitee.smsConsent: true`, which it must do only when the invitee agreed.
-- The merchant `sms_send` job skips bookings without consent (`no_consent`). Bookings made before consent was recorded, including all imported bookings, have no consent and get no merchant texts.
+- Merchant `sms_send` jobs are created only for bookings with consent, so a booking without consent gets its email reminders and no text jobs. The job also checks consent again before sending and skips bookings without it (`no_consent`). Bookings made before consent was recorded, including all imported bookings, have no consent and get no merchant texts.
 
 ## Scheduling and cancellation
 
-Reminder jobs are created in the same transaction as the booking (`src/server/booking/side-effects.ts`), one job per booking, channel, recipient and offset:
+Reminder jobs are created in the same transaction as the booking (`src/server/booking/side-effects.ts`), one job per booking, channel, recipient and offset. Merchant text jobs are created only when the booking has SMS consent:
 
 | Job kind | Idempotency key |
 |---|---|
@@ -80,7 +84,7 @@ Texts go through **Twilio** when `TWILIO_ACCOUNT_SID` is set, and through **Send
 
 While the provider is not ready:
 
-- the event type editor does not let anyone turn on a text message channel (merchant or agent), and the server refuses a save that would turn one on. Channels already saved stay on, so unrelated edits still save;
+- the event type editor does not let anyone turn on a text message channel (merchant or agent), and the server refuses a save that would turn one on. Channels already saved stay on, so unrelated edits still save. A new page counts the default channels as saved, so it is created with merchant texts on; agent texts still cannot be turned on;
 - the public booking form does not show the SMS consent checkbox;
 - reminder texts (merchant and agent) are held back: the job finishes with `result.skipped = "sms_not_configured"` (with the provider and the missing settings) and records one `SmsNotConfiguredError` entry (route `sms_send`) in Admin > Errors. A setting that cannot be read makes the job retry instead.
 

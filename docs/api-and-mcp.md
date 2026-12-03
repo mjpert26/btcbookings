@@ -127,7 +127,7 @@ curl -X POST "$APP_BASE_URL/api/v1/bookings" \
   -d '{"eventTypeId":"<id>","start":"2026-11-03T15:00:00Z","invitee":{"name":"Pat","email":"pat@example.com","timezone":"America/New_York"}}'
 ```
 
-On booking pages that send merchant reminders by text, the invitee is texted only when the request includes `invitee.phone` and `invitee.smsConsent: true`. Send `smsConsent: true` only when the invitee agreed to receive reminder texts at that number. The same field applies to the MCP `schedule_meeting` tool. See [reminders.md](reminders.md#merchant-consent-for-text-messages).
+On booking pages that send merchant reminders by text (every page by default, including pages created with `POST /event-types` or `create_booking_page`), the invitee is texted only when the request includes `invitee.phone` and `invitee.smsConsent: true`. Send `smsConsent: true` only when the invitee agreed to receive reminder texts at that number. The same field applies to the MCP `schedule_meeting` tool. See [reminders.md](reminders.md#merchant-consent-for-text-messages).
 
 ## Request log and limits
 

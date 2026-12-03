@@ -38,7 +38,7 @@ Do not use **Take everything live** on Admin > Import during the launch. It now 
 | 7 | Give every page that will go live its Salesforce settings: **Admin > Lead routing > Apply settings in bulk**, then question mappings per page (`docs/n8n-workflows.md`, "Bulk settings"). A page without settings never sends its bookings to Salesforce. | No page planned for go-live is counted "without Salesforce settings" |
 | 8 | Apply the launch migrations (next section), then deploy a commit with a green CI run. | Production runs the new commit; **Project > Settings > Cron Jobs** in Vercel lists the eight crons in `vercel.json`, including `/api/cron/graph-delta-jobs` and `/api/cron/alerts` |
 | 9 | In Admin > Settings, set `SLACK_ADMIN_NOTIFY_CHANNEL` (admin alerts) and `SLACK_BOOKINGS_CHANNEL` and `SLACK_HOST_DMS` (booking notifications), and invite the bot to those channels (`docs/slack-setup.md`). Resolve stale entries in Admin > Errors. | A test alert or booking post arrives |
-| 10 | Give hostless team pages hosts or leave them off; configure home page routing if the root URL will be shared (`docs/home-page.md`); enter company holidays as time off (Admin > Time off); keep SMS reminders off until the provider is ready. | Each item closed |
+| 10 | Give hostless team pages hosts or leave them off; configure home page routing if the root URL will be shared (`docs/home-page.md`); enter company holidays as time off (Admin > Time off); merchant SMS reminders are on by default on every page once the provider is ready (`docs/reminders.md`). | Each item closed |
 
 ### Day before (T-1)
 
@@ -46,7 +46,7 @@ Do not use **Take everything live** on Admin > Import during the launch. It now 
 |---|---|---|
 | 11 | Run the production smoke tests on the final deployment (booking, Spanish page, reschedule, cancel, reminder, Turnstile), from a phone off the office network. | All pass, Admin > Errors has no new entries, test data is cleaned up |
 | 12 | Fresh Calendly import with invitees (`docs/calendly-import.md`): pull, snapshot, dry run, review the warnings, apply. | The imported upcoming count is close to Calendly's active count |
-| 13 | Send the rep announcement: sign in at `https://book.bigthinkcapital.com/login` (this also connects Outlook); the Agent quick start; the support channel and hours; do not cancel Calendly meetings; do not change your links until your page is live; leave SMS off; add holiday time off. | Message sent |
+| 13 | Send the rep announcement: sign in at `https://book.bigthinkcapital.com/login` (this also connects Outlook); the Agent quick start; the support channel and hours; do not cancel Calendly meetings; do not change your links until your page is live; merchants who tick the consent box get text reminders; add holiday time off. | Message sent |
 | 14 | Note the latest backup time and the rollback target. | Recorded |
 
 ### Launch day (T0)

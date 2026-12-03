@@ -996,3 +996,448 @@ describe("n8n/sf-lead-create.json: Replay Stored Result with the partner check",
     expect(((await run({ partnerDuplicateCheck: true }, "{bad")).json.response as { partnerCheck: unknown }).partnerCheck).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Graph walk: whole runs through the connections, from Verify Signature to Respond. Code
+// nodes run as above; IF nodes evaluate their condition; Salesforce (HTTP), Redis and the
+// sub-workflows are stubbed. Proves that a payload with both partner options off, absent or
+// explicitly false, takes the same nodes, makes the same Salesforce calls and Redis writes
+// and returns the same response as before the partner extras (plus partnerCheck: null).
+// ---------------------------------------------------------------------------
+
+type WalkStubs = {
+  /** Redis contents before the run, by key. */
+  redis?: Record<string, string>;
+  /** Output of each HTTP Request node, by node name. */
+  http?: Record<string, unknown>;
+  /** Output of the shared Meeting Booked writer. */
+  writer?: Record<string, unknown>;
+};
+
+type Walk = {
+  path: string[];
+  httpCode: number;
+  response: Record<string, unknown> & { problems: string[] };
+  /** Redis keys written, in order. */
+  redisWrites: string[];
+  /** Salesforce calls as "<node> <method>", in order. */
+  calls: string[];
+  ran: Record<string, Record<string, unknown>>;
+};
+
+type IfParams = { conditions: { conditions: { leftValue: string; rightValue?: string; operator: { operation: string } }[] } };
+
+const WRITER_OK = { ok: true, skipped: false, problems: [], patch_ok: true, note_ok: true, task_ok: true, rep_resolved: true };
+
+function evaluate(expression: string, ran: Record<string, unknown>, json: unknown): unknown {
+  return new Function("$", "$json", `return (${expression});`)(dollar(ran), json);
+}
+
+function renderWith(template: string, ran: Record<string, unknown>, json: unknown): string {
+  if (!template.startsWith("=")) return template;
+  return template.slice(1).replace(/\{\{([\s\S]+?)\}\}/g, (_m, e: string) => {
+    const v = evaluate(e, ran, json);
+    return typeof v === "string" ? v : JSON.stringify(v);
+  });
+}
+
+async function walk(body: Record<string, unknown>, stubs: WalkStubs = {}): Promise<Walk> {
+  const raw = JSON.stringify(body);
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig = "sha256=" + createHmac("sha256", SECRET).update(`${ts}.${raw}`).digest("hex");
+  const redis: Record<string, string> = { ...stubs.redis };
+  const ran: Record<string, Record<string, unknown>> = {};
+  const path: string[] = [];
+  const redisWrites: string[] = [];
+  const calls: string[] = [];
+  let name = "Verify Signature";
+  let input: Record<string, unknown> = { headers: { "x-btc-timestamp": ts, "x-btc-signature": sig, "idempotency-key": String(body.bookingId) } };
+  for (let step = 0; step < 100; step++) {
+    const n = node(name);
+    path.push(name);
+    let out: Record<string, unknown>;
+    let output = 0;
+    switch (n.type) {
+      case "n8n-nodes-base.code": {
+        const fn = new AsyncFunction("$", "$input", "$env", "require", jsCode(name));
+        const current = input;
+        const items = (await fn.call(
+          { helpers: { getBinaryDataBuffer: async () => Buffer.from(raw, "utf8") } },
+          dollar(ran),
+          { first: () => ({ json: current, binary: { data: {} } }) },
+          { BTC_SCHEDULER_N8N_SIGNING_SECRET: SECRET },
+          (m: string) => {
+            if (m !== "crypto") throw new Error(`unexpected require(${m})`);
+            return nodeCrypto;
+          },
+        )) as Item[];
+        expect(items, name).toHaveLength(1);
+        out = items[0].json;
+        break;
+      }
+      case "n8n-nodes-base.if": {
+        const c = (n.parameters as unknown as IfParams).conditions.conditions[0];
+        const v = evaluate(/^=\{\{([\s\S]+)\}\}$/.exec(c.leftValue)![1], ran, input);
+        const op = c.operator.operation;
+        let pass: boolean;
+        if (op === "true") pass = v === true;
+        else if (op === "notEmpty") pass = v !== null && v !== undefined && String(v) !== "";
+        else if (op === "equals") pass = String(v) === c.rightValue;
+        else throw new Error(`${name}: unsupported IF operation ${op}`);
+        output = pass ? 0 : 1;
+        out = input;
+        break;
+      }
+      case "n8n-nodes-base.redis": {
+        const p = n.parameters as { operation: string; key: string; value?: string; propertyName?: string };
+        const key = renderWith(p.key, ran, input);
+        if (p.operation === "get") {
+          out = { ...input, [p.propertyName!]: key in redis ? redis[key] : null };
+        } else {
+          // A Redis SET passes its input item through.
+          redis[key] = renderWith(p.value!, ran, input);
+          redisWrites.push(key);
+          out = input;
+        }
+        break;
+      }
+      case "n8n-nodes-base.httpRequest": {
+        calls.push(`${name} ${(n.parameters.method as string | undefined) ?? "GET"}`);
+        // The expressions must render with the data of this run.
+        renderWith(n.parameters.url as string, ran, input);
+        if (typeof n.parameters.jsonBody === "string") renderWith(n.parameters.jsonBody, ran, input);
+        const stub = stubs.http?.[name];
+        if (stub === undefined) throw new Error(`No stub for ${name}`);
+        out = stub as Record<string, unknown>;
+        break;
+      }
+      case "n8n-nodes-base.executeWorkflow":
+        out = name === "Get SF Token" ? { access_token: "token" } : (stubs.writer ?? WRITER_OK);
+        break;
+      case "n8n-nodes-base.respondToWebhook": {
+        const p = n.parameters as { responseBody: string; options: { responseCode: string } };
+        return {
+          path,
+          httpCode: Number(renderWith(p.options.responseCode, ran, input)),
+          response: JSON.parse(renderWith(p.responseBody, ran, input)) as Walk["response"],
+          redisWrites,
+          calls,
+          ran,
+        };
+      }
+      default:
+        throw new Error(`Unhandled node type ${n.type}`);
+    }
+    ran[name] = out;
+    const next = targets(name, output);
+    expect(next, `${name} output ${output}`).toHaveLength(1);
+    name = next[0];
+    input = out;
+  }
+  throw new Error("The walk did not reach Respond");
+}
+
+describe("n8n/sf-lead-create.json: graph walk", () => {
+  const LEAD_KEY = `btc-scheduler:lead:${BOOKING}`;
+  const CHECK_KEY = `btc-scheduler:partner-check:${BOOKING}`;
+  const LOG_KEY = `btc-scheduler:lead-log:${BOOKING}`;
+  const OPP = "006Hp00000AbCdEIAA";
+  const records = (...r: unknown[]) => ({ statusCode: 200, body: { totalSize: r.length, done: true, records: r } });
+  const existing = (Id: string, IsConverted: boolean) => ({ Id, Email: "ana@example.com", IsConverted, Status: "Open", csbs__ISO__c: "001Hp00002zzzzzIAA" });
+  const written = { statusCode: 201, body: { id: "a0X000000000001", success: true, errors: [] } };
+  const http = {
+    // Resolve Owner returns the body only (no full response).
+    "Resolve Owner": { totalSize: 1, done: true, records: [{ Id: "005Hp00000AbCdEIAA", Name: "Rep One" }] },
+    "Create Lead": { statusCode: 201, body: { id: LEAD, success: true, errors: [] } },
+    "Add Campaign Member": written,
+    "Create ContentNote": written,
+    "Link Note To Lead": written,
+    "Create Task": written,
+  };
+  const followUps = { createTask: true, createNote: true, setMeetingBookedFields: true };
+  const body = (over: Record<string, unknown> = {}) => payload({ campaignId: "701Hp000001AbCdIAK", ...over, options: { ...followUps } });
+
+  const START = ["Verify Signature", "Signature Valid?", "Idempotency Lookup", "Already Processed?"];
+  const TOKEN = ["Get SF Token", "Partner Check?", "Match Existing Lead?"];
+  const MATCH = ["Find Existing Lead", "Decide Action", "Use Existing Lead?"];
+  const INSERT = ["Owner By Email?", "Resolve Owner", "Build Lead Body", "Create Lead", "Classify Lead Response", "Remember Result?"];
+  const END = ["Final Result", "Respond"];
+  const SKIP = [...START, ...TOKEN, ...MATCH, "Create New Lead?", "Log Skipped Converted?", ...END];
+  // The partner nodes an options-off run passes: two IF nodes that are false and the replay's Redis read.
+  const PASSED_OFF = ["Partner Check?", "Log Skipped Converted?", "Replay Partner Check"];
+
+  type Case = {
+    label: string;
+    body: Record<string, unknown>;
+    stubs: WalkStubs;
+    path: string[];
+    calls: string[];
+    redisWrites: string[];
+    httpCode: number;
+    response: Record<string, unknown>;
+  };
+  const off: Case[] = [
+    {
+      label: "create mode, Lead created",
+      body: body({ mode: "create" }),
+      stubs: { http },
+      path: [
+        ...START,
+        ...TOKEN,
+        ...INSERT,
+        "Remember Result",
+        "Lead Created?",
+        "Add To Campaign?",
+        "Add Campaign Member",
+        "Create Note?",
+        "Encode Note",
+        "Create ContentNote",
+        "Link Note To Lead",
+        "Create Task?",
+        "Create Task",
+        "Write Meeting Booked?",
+        ...END,
+      ],
+      calls: ["Resolve Owner GET", "Create Lead POST", "Add Campaign Member POST", "Create ContentNote POST", "Link Note To Lead POST", "Create Task POST"],
+      redisWrites: [LEAD_KEY],
+      httpCode: 200,
+      response: { status: "created", leadId: LEAD, problems: [] },
+    },
+    {
+      label: "create mode, duplicate",
+      body: body({ mode: "create" }),
+      stubs: {
+        http: {
+          ...http,
+          "Create Lead": {
+            statusCode: 400,
+            body: [{ errorCode: "DUPLICATES_DETECTED", message: "dup", duplicateResult: { matchResults: [{ matchRecords: [{ record: { Id: LEAD2 } }] }] } }],
+          },
+        },
+      },
+      path: [...START, ...TOKEN, ...INSERT, "Remember Result", "Lead Created?", ...END],
+      calls: ["Resolve Owner GET", "Create Lead POST"],
+      redisWrites: [LEAD_KEY],
+      httpCode: 200,
+      response: { status: "duplicate", leadId: LEAD2, matchedRecordId: LEAD2, error: "Duplicate rule matched", problems: [] },
+    },
+    {
+      label: "create mode, Salesforce 503",
+      body: body({ mode: "create" }),
+      stubs: { http: { ...http, "Create Lead": { statusCode: 503, body: "unavailable" } } },
+      path: [...START, ...TOKEN, ...INSERT, ...END],
+      calls: ["Resolve Owner GET", "Create Lead POST"],
+      redisWrites: [],
+      httpCode: 503,
+      response: { status: "error", retryable: true, problems: [] },
+    },
+    {
+      label: "match_or_create, open Lead updated",
+      body: body(),
+      stubs: { http: { ...http, "Find Existing Lead": records(existing(LEAD, false)) } },
+      path: [...START, ...TOKEN, ...MATCH, "Build Writer Input", "Write Meeting Booked", "Remember Update?", "Remember Update", ...END],
+      calls: ["Find Existing Lead GET"],
+      redisWrites: [LEAD_KEY],
+      httpCode: 200,
+      response: { status: "updated", leadId: LEAD, problems: [] },
+    },
+    {
+      label: "match_or_create, converted Lead skipped",
+      body: body(),
+      stubs: { http: { ...http, "Find Existing Lead": records(existing(LEAD2, true)) } },
+      path: SKIP,
+      calls: ["Find Existing Lead GET"],
+      redisWrites: [],
+      httpCode: 200,
+      response: { status: "skipped", reason: "converted_lead", matchedConvertedId: LEAD2, problems: [] },
+    },
+    {
+      label: "reschedule, converted Lead skipped",
+      body: body({ isReschedule: true }),
+      stubs: { http: { ...http, "Find Existing Lead": records(existing(LEAD2, true)) } },
+      path: SKIP,
+      calls: ["Find Existing Lead GET"],
+      redisWrites: [],
+      httpCode: 200,
+      response: { status: "skipped", reason: "converted_lead", problems: [] },
+    },
+    {
+      label: "update_only, no Lead",
+      body: body({ mode: "update_only" }),
+      stubs: { http: { ...http, "Find Existing Lead": records() } },
+      path: SKIP,
+      calls: ["Find Existing Lead GET"],
+      redisWrites: [],
+      httpCode: 200,
+      response: { status: "skipped", reason: "no_open_lead", matchedConvertedId: null, problems: [] },
+    },
+    {
+      label: "match_or_create, no Lead so one is created",
+      body: body(),
+      stubs: { http: { ...http, "Find Existing Lead": records() } },
+      path: [
+        ...START,
+        ...TOKEN,
+        ...MATCH,
+        "Create New Lead?",
+        ...INSERT,
+        "Remember Result",
+        "Lead Created?",
+        "Add To Campaign?",
+        "Add Campaign Member",
+        "Create Note?",
+        "Create Task?",
+        "Write Meeting Booked?",
+        "Build Writer Input",
+        "Write Meeting Booked",
+        "Remember Update?",
+        ...END,
+      ],
+      calls: ["Find Existing Lead GET", "Resolve Owner GET", "Create Lead POST", "Add Campaign Member POST"],
+      redisWrites: [LEAD_KEY],
+      httpCode: 200,
+      response: { status: "created", leadId: LEAD, problems: [] },
+    },
+    {
+      label: "match_or_create, lookup 503",
+      body: body(),
+      stubs: { http: { ...http, "Find Existing Lead": { statusCode: 503, body: "unavailable" } } },
+      path: SKIP,
+      calls: ["Find Existing Lead GET"],
+      redisWrites: [],
+      httpCode: 503,
+      response: { status: "error", error: "Lead lookup failed: HTTP_503", retryable: true, problems: [] },
+    },
+    {
+      label: "match_or_create, writer failed",
+      body: body(),
+      stubs: { http: { ...http, "Find Existing Lead": records(existing(LEAD, false)) }, writer: { error: { message: "boom" } } },
+      path: [...START, ...TOKEN, ...MATCH, "Build Writer Input", "Write Meeting Booked", "Remember Update?", ...END],
+      calls: ["Find Existing Lead GET"],
+      redisWrites: [],
+      httpCode: 503,
+      response: { status: "error", error: "Meeting Booked writer failed: boom", retryable: true, problems: [] },
+    },
+    {
+      label: "replay of a created Lead",
+      body: body(),
+      stubs: { redis: { [LEAD_KEY]: JSON.stringify({ status: "created", leadId: LEAD }) }, http },
+      path: [...START, "Replay Partner Check", "Replay Stored Result", "Respond"],
+      calls: [],
+      redisWrites: [],
+      httpCode: 200,
+      response: { status: "existing", leadId: LEAD, problems: [] },
+    },
+    {
+      label: "replay of an unreadable record",
+      body: body(),
+      stubs: { redis: { [LEAD_KEY]: "{bad" }, http },
+      path: [...START, "Replay Partner Check", "Replay Stored Result", "Respond"],
+      calls: [],
+      redisWrites: [],
+      httpCode: 422,
+      response: { status: "error", error: "unreadable idempotency record in Redis", retryable: false, problems: [] },
+    },
+  ];
+
+  const forms: [string, Record<string, unknown>][] = [
+    ["options absent", {}],
+    ["options false", { logSkippedConverted: false, partnerDuplicateCheck: false, partnerProtectLeadId: null }],
+  ];
+  for (const c of off) {
+    for (const [form, options] of forms) {
+      it(`takes the base path with the partner options off: ${c.label} (${form})`, async () => {
+        const r = await walk({ ...c.body, options: { ...(c.body.options as object), ...options } }, c.stubs);
+        expect(r.path).toEqual(c.path);
+        expect(r.path.filter((x) => x in PARTNER_NODES && !PASSED_OFF.includes(x))).toEqual([]);
+        expect(r.calls).toEqual(c.calls);
+        expect(r.redisWrites).toEqual(c.redisWrites);
+        expect(r.httpCode).toBe(c.httpCode);
+        expect(r.response).toMatchObject({ ...c.response, partnerCheck: null });
+        if (r.ran["Build Writer Input"]) expect(r.ran["Build Writer Input"]).toMatchObject({ iso_id: ISO, set_owner: true });
+      });
+    }
+  }
+
+  describe("with the partner options on", () => {
+    const on = (options: Record<string, unknown>, over: Record<string, unknown> = {}) =>
+      payload({ ...over, options: { createTask: false, createNote: false, setMeetingBookedFields: false, ...options } });
+    const partnerLead = (note: unknown, Id = LEAD) => records({ Id, Email: "ana@example.com", Phone: "+13055550100", Last_Note__c: note, CreatedDate: "2026-11-01T00:00:00.000+0000" });
+    const WRITES = ["Create Lead", "Write Meeting Booked", "Log Skipped Converted"];
+
+    it("runs the check before any write and keeps the owner and ISO of a recent matched Lead", async () => {
+      const r = await walk(on({ partnerDuplicateCheck: true }), {
+        http: { ...http, "Find Partner Lead": partnerLead(1), "Find Partner Opportunity": records(), "Find Existing Lead": records(existing(LEAD, false)) },
+      });
+      const firstWrite = r.path.findIndex((x) => WRITES.includes(x));
+      expect(r.path.indexOf("Remember Partner Check")).toBeGreaterThan(r.path.indexOf("Classify Partner Check"));
+      expect(r.path.indexOf("Remember Partner Check")).toBeLessThan(r.path.indexOf("Find Existing Lead"));
+      expect(r.path.indexOf("Find Existing Lead")).toBeLessThan(firstWrite);
+      expect(r.ran["Build Writer Input"]).toMatchObject({ iso_id: "", existing_iso: "", set_owner: false });
+      expect(r.response).toMatchObject({ status: "updated", problems: [], partnerCheck: { kind: "lead_recent", recordId: LEAD, matchedBy: "email" } });
+      expect(r.redisWrites).toEqual([CHECK_KEY, LEAD_KEY]);
+    });
+
+    it("answers 503 on a transient check failure, with no write", async () => {
+      const r = await walk(on({ partnerDuplicateCheck: true }), { http: { ...http, "Find Partner Lead": { statusCode: 503, body: "x" }, "Find Partner Opportunity": records() } });
+      expect(r.httpCode).toBe(503);
+      expect(r.response).toMatchObject({ status: "error", retryable: true, partnerCheck: null });
+      expect(r.path).not.toContain("Find Existing Lead");
+      expect(r.calls).toEqual(["Find Partner Lead GET", "Find Partner Opportunity GET"]);
+      expect(r.redisWrites).toEqual([]);
+    });
+
+    it("reuses a stored check on a retry and on a replay", async () => {
+      const stored = JSON.stringify({ kind: "opp_recent", recordType: "opportunity", recordId: OPP, noteDays: 2, matchedBy: null, error: null, retryable: false });
+      const retry = await walk(on({ partnerDuplicateCheck: true }), { redis: { [CHECK_KEY]: stored }, http: { ...http, "Find Existing Lead": records() } });
+      expect(retry.calls).not.toContain("Find Partner Lead GET");
+      expect(retry.response).toMatchObject({ status: "created", problems: [], partnerCheck: { kind: "opp_recent", recordId: OPP } });
+      const replay = await walk(on({ partnerDuplicateCheck: true }), {
+        redis: { [CHECK_KEY]: stored, [LEAD_KEY]: JSON.stringify({ status: "created", leadId: LEAD }) },
+        http,
+      });
+      expect(replay.calls).toEqual([]);
+      expect(replay.response).toMatchObject({ status: "existing", partnerCheck: { kind: "opp_recent" } });
+    });
+
+    it("reports an unavailable check, also when it comes from Redis", async () => {
+      const unavailable = "Partner duplicate check unavailable: Partner duplicate check failed: INVALID_FIELD";
+      const r = await walk(on({ partnerDuplicateCheck: true }, { mode: "create" }), {
+        http: { ...http, "Find Partner Lead": { statusCode: 400, body: [{ errorCode: "INVALID_FIELD" }] }, "Find Partner Opportunity": records() },
+      });
+      expect(r.response).toMatchObject({ status: "created", partnerCheck: { kind: "unavailable" } });
+      expect(r.response.problems).toEqual([unavailable]);
+      const again = await walk(on({ partnerDuplicateCheck: true }), {
+        redis: { [CHECK_KEY]: JSON.stringify(r.ran["Classify Partner Check"]) },
+        http: { ...http, "Find Existing Lead": records(existing(LEAD, false)) },
+      });
+      expect(again.calls).toEqual(["Find Existing Lead GET"]);
+      expect(again.response.problems).toEqual([unavailable]);
+    });
+
+    it("writes the Skipped Converted row once", async () => {
+      const first = await walk(on({ logSkippedConverted: true }), { http: { ...http, "Find Existing Lead": records(existing(LEAD2, true)), "Log Skipped Converted": written } });
+      expect(first.calls).toEqual(["Find Existing Lead GET", "Log Skipped Converted POST"]);
+      expect(first.redisWrites).toEqual([LOG_KEY]);
+      expect(first.response).toMatchObject({ status: "skipped", reason: "converted_lead", problems: [] });
+      const again = await walk(on({ logSkippedConverted: true }), {
+        redis: { [LOG_KEY]: JSON.stringify({ ok: true, id: "a0X000000000001" }) },
+        http: { ...http, "Find Existing Lead": records(existing(LEAD2, true)) },
+      });
+      expect(again.calls).toEqual(["Find Existing Lead GET"]);
+      expect(again.response.problems).toEqual([]);
+      // Only a converted-Lead skip writes the row.
+      const none = await walk(on({ logSkippedConverted: true }, { mode: "update_only" }), { http: { ...http, "Find Existing Lead": records() } });
+      expect(none.path).not.toContain("Lead Log Lookup");
+    });
+
+    it("keeps the owner and ISO of the protected Lead on a reschedule", async () => {
+      const r = await walk(on({ partnerDuplicateCheck: false, partnerProtectLeadId: LEAD }, { isReschedule: true }), {
+        http: { ...http, "Find Existing Lead": records(existing(LEAD, false)) },
+      });
+      expect(r.path.filter((x) => x in PARTNER_NODES)).toEqual(["Partner Check?"]);
+      expect(r.ran["Build Writer Input"]).toMatchObject({ lead_id: LEAD, iso_id: "", existing_iso: "", set_owner: false, is_reschedule: true });
+      expect(r.response).toMatchObject({ status: "updated", leadId: LEAD, partnerCheck: null });
+    });
+  });
+});

@@ -279,13 +279,14 @@ describe("starting", () => {
     await signIn(admin.id);
     const me = (await getSessionUser())!;
 
-    // Hold the admin's user row so that each start's insert (whose foreign key check locks that
-    // row) waits. Without serialization both starts pass the 'replaced' update before either
-    // inserts, and both rows stay open.
+    // Hold the targets' user rows so that each start's insert (whose foreign key check locks the
+    // target's row) waits. Without serialization both starts pass the 'replaced' update before
+    // either inserts, and both rows stay open. (The admin's row is not held: each start locks it
+    // first, before the session, so holding it would stop both starts before the session lock.)
     let release!: () => void;
     const released = new Promise<void>((resolve) => (release = resolve));
     const holder = sql.begin(async (tx) => {
-      await tx`select 1 from app.users where id = ${admin.id} for update`;
+      await tx`select 1 from app.users where id in (${first.id}, ${second.id}) for update`;
       await released;
     });
     const starts = Promise.all([startImpersonation(me, first.id), startImpersonation(me, second.id)]);

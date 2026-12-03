@@ -15,6 +15,14 @@ import type { Role } from "@/lib/permissions";
  * session row are never changed. The impersonation cookie holds a random token whose SHA-256
  * hex is the row id. Every write uses the service connection; start and end are audited as the
  * admin. The user is not notified (spec D3).
+ *
+ * Lock order. Deactivating an admin (setUserActive(), updateUser()) locks the active admins'
+ * app.users rows FOR UPDATE and then deletes the admin's sessions, whose impersonation rows
+ * cascade. Inserting an impersonation row or an audit entry for the admin locks the admin's
+ * users row FOR KEY SHARE through the foreign keys. Every transaction here that writes those
+ * therefore locks the admin's users row first (lockUserRows()), then the session row, then the
+ * impersonation rows, so it cannot deadlock with a deactivation: whichever comes second waits.
+ * destroySession() follows the same order.
  */
 
 export type StartResult = { ok: true; targetUserId: string; expiresAt: Date } | { ok: false; reason: StartRefusal };
@@ -28,6 +36,17 @@ type EndedRow = { admin_user_id: string; target_user_id: string; duration_second
 /** A raw token from a cookie, or null when it is missing or implausibly long. */
 function readToken(value: string | undefined): string | null {
   return value && value.length <= 100 ? value : null;
+}
+
+/**
+ * Locks these app.users rows FOR KEY SHARE, in id order: the first lock of every transaction
+ * that writes impersonation rows, their audit entries or deletes a session (see "Lock order"
+ * above). It does not block other key-share locks or updates of non-key columns, only a
+ * deactivation's FOR UPDATE, which then waits for this transaction (or this one for it).
+ */
+export async function lockUserRows(tx: Tx, userIds: string[]): Promise<void> {
+  if (!userIds.length) return;
+  await tx`select 1 from app.users where id = any(${userIds}::uuid[]) order by id for key share`;
 }
 
 async function auditEnd(tx: Tx, row: EndedRow, reason: EndReason): Promise<void> {
@@ -44,8 +63,9 @@ async function auditEnd(tx: Tx, row: EndedRow, reason: EndReason): Promise<void>
 /**
  * Starts signing `admin` in as `targetUserId` for 60 minutes. The request must carry the
  * admin's own valid session; the target must be an active agent or manager other than the
- * admin. In one transaction it locks the admin's session row, so that starts in one session
- * run one at a time (two quick clicks or two tabs), closes expired rows of the session, ends any
+ * admin. In one transaction it locks the admin's users row (lock order, above) and then the
+ * admin's session row, so that starts in one session run one at a time (two quick clicks or
+ * two tabs), closes expired rows of the session, ends any
  * other open row of the session ('replaced'), inserts the new row and writes
  * user.impersonate_start. A unique index allows one open row per session. Then it sets the
  * impersonation cookie. Call only from a server action or route handler.
@@ -77,7 +97,10 @@ export async function startImpersonation(admin: { id: string; role: Role; impers
   const userAgent = (h.get("user-agent") ?? "").slice(0, 300);
   const token = randomToken(32);
   const expiresAt = await serviceTx(async (tx) => {
-    // Serializes starts in this session; destroySession() takes the same lock first.
+    // The admin's users row first: a deactivation that got there first has finished (and
+    // deleted the session) by the time this returns; one that comes later waits for this.
+    await lockUserRows(tx, [admin.id]);
+    // Serializes starts in this session; destroySession() takes the same locks in this order.
     const [locked] = await tx`select 1 from app.sessions where id = ${sessionId} for update`;
     if (!locked) return null;
     await closeExpiredImpersonations(tx, { adminSessionId: sessionId });
@@ -187,10 +210,21 @@ export async function endImpersonation(reason: "returned" | "signed_out"): Promi
  * before a new start. `adminSessionId` limits it to one session.
  */
 export async function closeExpiredImpersonations(tx: Tx, opts: { adminSessionId?: string } = {}): Promise<number> {
+  const ofSession = () => (opts.adminSessionId ? tx`and admin_session_id = ${opts.adminSessionId}` : tx``);
+  // Lock order (above): the admins' users rows before the impersonation rows. Callers that
+  // pass a session already hold its admin's row; taking it again is harmless.
+  const admins = await tx<{ admin_user_id: string }[]>`
+    select distinct admin_user_id from app.impersonations
+    where ended_at is null and expires_at <= now() ${ofSession()}
+  `;
+  if (!admins.length) return 0;
+  const adminIds = admins.map((a) => a.admin_user_id);
+  await lockUserRows(tx, adminIds);
+  // Only rows of the locked admins; a row that expires meanwhile is closed next time.
   const ended = await tx<EndedRow[]>`
     update app.impersonations set ended_at = now(), end_reason = 'expired'
-    where ended_at is null and expires_at <= now()
-      ${opts.adminSessionId ? tx`and admin_session_id = ${opts.adminSessionId}` : tx``}
+    where ended_at is null and expires_at <= now() ${ofSession()}
+      and admin_user_id = any(${adminIds}::uuid[])
     returning admin_user_id, target_user_id,
               extract(epoch from least(now(), expires_at) - started_at)::int as duration_seconds
   `;
@@ -201,6 +235,10 @@ export async function closeExpiredImpersonations(tx: Tx, opts: { adminSessionId?
 /** Ends one open row with `reason` and writes user.impersonate_end. False when nothing was open. */
 async function endById(id: string, reason: EndReason, adminSessionId?: string): Promise<boolean> {
   return serviceTx(async (tx) => {
+    // Lock order (above): the admin's users row before the impersonation row.
+    const [open] = await tx<{ admin_user_id: string }[]>`select admin_user_id from app.impersonations where id = ${id} and ended_at is null`;
+    if (!open) return false;
+    await lockUserRows(tx, [open.admin_user_id]);
     const [row] = await tx<EndedRow[]>`
       update app.impersonations set ended_at = now(), end_reason = ${reason}
       where id = ${id} and ended_at is null

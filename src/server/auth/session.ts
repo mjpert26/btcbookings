@@ -8,7 +8,7 @@ import { can, type Capability, type Role } from "@/lib/permissions";
 import { IMPERSONATION_BLOCKED } from "@/lib/impersonation";
 import { loginUrl, REQUEST_PATH_HEADER } from "@/server/auth/request-path";
 import { authCookieDeletion, authCookieOptions, impersonationCookieName, sessionCookieName } from "@/server/auth/cookies";
-import { closeExpiredImpersonations, currentImpersonation } from "@/server/auth/impersonation";
+import { closeExpiredImpersonations, currentImpersonation, lockUserRows } from "@/server/auth/impersonation";
 
 export const SESSION_TTL_DAYS = 14;
 
@@ -72,8 +72,14 @@ export async function destroySession(): Promise<void> {
   if (token && token.length <= 100) {
     const id = sha256Hex(token);
     await serviceTx(async (tx) => {
-      // Same lock order as startImpersonation(): the session row, then its impersonations.
-      await tx`select 1 from app.sessions where id = ${id} for update`;
+      // Same lock order as startImpersonation(): the user's row, the session row, then its
+      // impersonations. Deactivating the user locks that row first and then deletes the
+      // session; this way one of the two waits for the other instead of deadlocking.
+      const [owner] = await tx<{ user_id: string }[]>`select user_id from app.sessions where id = ${id}`;
+      if (!owner) return;
+      await lockUserRows(tx, [owner.user_id]);
+      const [locked] = await tx`select 1 from app.sessions where id = ${id} for update`;
+      if (!locked) return;
       await closeExpiredImpersonations(tx, { adminSessionId: id });
       await tx`delete from app.sessions where id = ${id}`;
     });

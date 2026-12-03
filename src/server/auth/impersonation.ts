@@ -44,9 +44,11 @@ async function auditEnd(tx: Tx, row: EndedRow, reason: EndReason): Promise<void>
 /**
  * Starts signing `admin` in as `targetUserId` for 60 minutes. The request must carry the
  * admin's own valid session; the target must be an active agent or manager other than the
- * admin. In one transaction it closes expired rows of the session, ends any other open row of
- * the session ('replaced'), inserts the new row and writes user.impersonate_start. Then it sets
- * the impersonation cookie. Call only from a server action or route handler.
+ * admin. In one transaction it locks the admin's session row, so that starts in one session
+ * run one at a time (two quick clicks or two tabs), closes expired rows of the session, ends any
+ * other open row of the session ('replaced'), inserts the new row and writes
+ * user.impersonate_start. A unique index allows one open row per session. Then it sets the
+ * impersonation cookie. Call only from a server action or route handler.
  */
 export async function startImpersonation(admin: { id: string; role: Role; impersonator: unknown }, targetUserId: string): Promise<StartResult> {
   const sql = service();
@@ -75,6 +77,9 @@ export async function startImpersonation(admin: { id: string; role: Role; impers
   const userAgent = (h.get("user-agent") ?? "").slice(0, 300);
   const token = randomToken(32);
   const expiresAt = await serviceTx(async (tx) => {
+    // Serializes starts in this session; destroySession() takes the same lock first.
+    const [locked] = await tx`select 1 from app.sessions where id = ${sessionId} for update`;
+    if (!locked) return null;
     await closeExpiredImpersonations(tx, { adminSessionId: sessionId });
     const replaced = await tx<EndedRow[]>`
       update app.impersonations set ended_at = now(), end_reason = 'replaced'
@@ -100,6 +105,7 @@ export async function startImpersonation(admin: { id: string; role: Role; impers
     });
     return row.expires_at;
   });
+  if (!expiresAt) return { ok: false, reason: "not_admin" };
 
   jar.set(impersonationCookieName(), token, authCookieOptions(IMPERSONATION_MINUTES * 60));
   return { ok: true, targetUserId: target.id, expiresAt };

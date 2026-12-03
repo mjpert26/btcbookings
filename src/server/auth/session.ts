@@ -72,6 +72,8 @@ export async function destroySession(): Promise<void> {
   if (token && token.length <= 100) {
     const id = sha256Hex(token);
     await serviceTx(async (tx) => {
+      // Same lock order as startImpersonation(): the session row, then its impersonations.
+      await tx`select 1 from app.sessions where id = ${id} for update`;
       await closeExpiredImpersonations(tx, { adminSessionId: id });
       await tx`delete from app.sessions where id = ${id}`;
     });

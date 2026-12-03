@@ -271,6 +271,51 @@ describe("starting", () => {
     ]);
     expect((await auditOf("user.impersonate_end")).map((e) => [e.entity_id, e.after!.reason])).toEqual([[first.id, "replaced"]]);
   });
+
+  it("serializes two starts in the same session: one stays open, the other is ended as 'replaced'", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const first = await makeUser(sql);
+    const second = await makeUser(sql);
+    await signIn(admin.id);
+    const me = (await getSessionUser())!;
+
+    // Hold the admin's user row so that each start's insert (whose foreign key check locks that
+    // row) waits. Without serialization both starts pass the 'replaced' update before either
+    // inserts, and both rows stay open.
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const holder = sql.begin(async (tx) => {
+      await tx`select 1 from app.users where id = ${admin.id} for update`;
+      await released;
+    });
+    const starts = Promise.all([startImpersonation(me, first.id), startImpersonation(me, second.id)]);
+    for (let i = 0; i < 100; i++) {
+      const [{ n }] = await sql<{ n: number }[]>`
+        select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'
+      `;
+      if (n >= 2) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    release();
+    await holder;
+    expect((await starts).map((r) => r.ok)).toEqual([true, true]);
+
+    const all = await rows();
+    expect(all.filter((r) => !r.ended)).toHaveLength(1);
+    expect(all.filter((r) => r.end_reason === "replaced")).toHaveLength(1);
+    expect((await auditOf("user.impersonate_end")).map((e) => e.after!.reason)).toEqual(["replaced"]);
+  });
+
+  it("allows at most one open impersonation per admin session in the database", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const first = await makeUser(sql);
+    const second = await makeUser(sql);
+    const token = await impersonate(admin.id, first.id);
+    await expect(sql`
+      insert into app.impersonations (id, admin_user_id, admin_session_id, target_user_id, expires_at)
+      values ('second-open-row', ${admin.id}, ${sha256Hex(token)}, ${second.id}, now() + interval '60 minutes')
+    `).rejects.toThrow(/impersonations_one_open_per_session/);
+  });
 });
 
 describe("effective user", () => {

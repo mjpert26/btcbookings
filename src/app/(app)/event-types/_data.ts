@@ -60,18 +60,35 @@ export async function teamMembers(tx: Tx, teamId: string): Promise<TeamMemberOpt
   `;
 }
 
-export async function scheduleOptions(tx: Tx, teamId: string | null): Promise<{ id: string; name: string; owner: string }[]> {
+/**
+ * Schedules a page can use. A personal page offers its owner's schedules (an admin editing
+ * someone's page sees that person's, not their own); a team page offers the team's and the
+ * signed-in user's. The page's current schedule is always included, so saving never drops it.
+ */
+export async function scheduleOptions(
+  tx: Tx,
+  page: { ownerUserId: string | null; teamId: string | null; scheduleId?: string | null },
+): Promise<{ id: string; name: string; owner: string }[]> {
   return tx<{ id: string; name: string; owner: string }[]>`
     select s.id, s.name, coalesce(t.name, u.name, '') as owner
     from app.availability_schedules s
     left join app.teams t on t.id = s.owner_team_id
     left join app.users u on u.id = s.owner_user_id
-    where s.owner_user_id = app.current_user_id() ${teamId ? tx`or s.owner_team_id = ${teamId}` : tx``}
+    where ${page.ownerUserId ? tx`s.owner_user_id = ${page.ownerUserId}` : tx`s.owner_user_id = app.current_user_id()`}
+      ${page.teamId ? tx`or s.owner_team_id = ${page.teamId}` : tx``}
+      ${page.scheduleId ? tx`or s.id = ${page.scheduleId}` : tx``}
     order by s.is_default desc, s.name
   `;
 }
 
-/** Teams the current user may create team event types for. */
+/** Active users an admin can create a booking page for, other than themselves. */
+export async function ownerUserOptions(tx: Tx, exceptUserId: string): Promise<{ id: string; name: string; email: string }[]> {
+  return tx<{ id: string; name: string; email: string }[]>`
+    select id, name, email from app.users where is_active and id <> ${exceptUserId} order by name, email
+  `;
+}
+
+/** Teams the current user may create team event types for (every team, for an admin). */
 export async function manageableTeams(tx: Tx): Promise<{ id: string; name: string; slug: string }[]> {
   return tx<{ id: string; name: string; slug: string }[]>`
     select id, name, slug from app.teams where app.is_team_admin(id) order by name

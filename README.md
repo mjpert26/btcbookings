@@ -210,9 +210,9 @@ The per-minute crons need the Vercel Pro plan. After a deploy that changes `verc
 
 AI assistants connect to the MCP server at `<APP_BASE_URL>/mcp`, usually through the BTC MCP Gateway (`https://mcp.bigthinkcapital.com/mcp`, system `btc_scheduler`), signing in with Microsoft through OAuth 2.1. Scripts use the REST API at `<APP_BASE_URL>/api/v1` with an API key. Both act as the signed-in user with their role:
 
-- **Agent:** their own bookings and pages.
+- **Agent:** their own bookings; reads their own and their teams' booking pages.
 - **Manager:** reads everything.
-- **Admin:** manages everything.
+- **Admin:** manages everything, including every booking page (only admins create or change pages).
 
 Every change is audited with its channel. Each authenticated request is recorded in `app.api_request_log` (caller, key or app, route, JSON-RPC methods, status and duration; never bodies) for 30 days. Users manage their API keys and connected apps, and see their recent requests, under **Settings > Integrations**. Admins manage the allowed OAuth callback URLs and clients, and see all recent requests, under **Admin > Integrations**. For setup (including the gateway registration), the tool list and the endpoints, see [`docs/api-and-mcp.md`](docs/api-and-mcp.md).
 
@@ -241,7 +241,9 @@ Roles are global: `admin`, `manager` (reads everything, changes nothing that bel
 - Insert into the seed table (applies at next sign-in): `insert into app.admin_seeds (email) values ('name@bigthinkcapital.com');`
 - An existing admin uses **Admin > Users** to change the role (audited).
 
-Team admins (manage one team's members and settings, but not Salesforce, Slack or queue links) are assigned on the team page.
+Team admins (manage one team's members and settings, but not its booking pages, Salesforce, Slack or queue links) are assigned on the team page.
+
+Only admins create, edit, turn on or off and delete booking pages, personal and team pages alike (**Event types > New event type** has an Owner picker for any active user or team). Agents and managers see their pages on **Event types** and copy their links. The REST API and MCP page tools follow the same rule.
 
 To remove someone's access, deactivate them at **Admin > Users** (or `PATCH /api/v1/users/{id}` with `{"isActive": false}`). See [Operations](#operations).
 

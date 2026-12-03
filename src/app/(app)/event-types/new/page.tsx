@@ -1,23 +1,29 @@
 import type { Metadata } from "next";
-import { requireUser } from "@/server/auth/session";
 import { withSessionUser } from "@/server/db/client";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { smsChannelsAvailable } from "@/server/sms/readiness";
 import { EventTypeForm } from "../EventTypeForm";
 import { createEventTypeAction } from "../_actions";
-import { manageableTeams, scheduleOptions } from "../_data";
+import { manageableTeams, ownerUserOptions, scheduleOptions } from "../_data";
+import { requirePageAdmin } from "../_access";
 import { NEW_EVENT_TYPE } from "../_values";
 
 export const metadata: Metadata = { title: "New event type" };
 
 export default async function NewEventTypePage({ searchParams }: { searchParams: Promise<{ team?: string }> }) {
-  const user = await requireUser();
+  const user = await requirePageAdmin();
   const sp = await searchParams;
-  const { teams, schedules } = await withSessionUser(user, async (tx) => ({
+  const { teams, users, schedules } = await withSessionUser(user, async (tx) => ({
     teams: await manageableTeams(tx),
-    schedules: await scheduleOptions(tx, null),
+    users: await ownerUserOptions(tx, user.id),
+    schedules: await scheduleOptions(tx, { ownerUserId: user.id, teamId: null }),
   }));
-  const ownerOptions = [{ value: "me", label: `Me (${user.name})` }, ...teams.map((t) => ({ value: t.id, label: `Team: ${t.name}` }))];
+  // "user:<id>" is another active user; a bare id is a team (see readOwner in ../_actions.ts).
+  const ownerOptions = [
+    { value: "me", label: `Me (${user.name})` },
+    ...users.map((u) => ({ value: `user:${u.id}`, label: `User: ${u.name} (${u.email})` })),
+    ...teams.map((t) => ({ value: t.id, label: `Team: ${t.name}` })),
+  ];
   const defaultOwner = sp.team && teams.some((t) => t.id === sp.team) ? sp.team : "me";
   const smsAvailable = await smsChannelsAvailable();
 

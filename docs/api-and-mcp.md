@@ -11,11 +11,11 @@ Both act as the signed-in user, with that user's current role and permissions. B
 
 | Role | Bookings | Booking pages | Users | Audit log |
 |---|---|---|---|---|
-| Agent (`user`) | Own bookings only | Own pages and pages of teams they belong to; create and edit their own | Directory | No |
-| Manager (`manager`) | All (read) | All (read); create and edit their own | Directory | Read |
-| Admin (`admin`) | All | All | Add users, change roles, deactivate | Read |
+| Agent (`user`) | Own bookings only | Own pages and pages of teams they belong to (read) | Directory | No |
+| Manager (`manager`) | All (read) | All (read) | Directory | Read |
+| Admin (`admin`) | All | All: create (for themselves, any active user with `ownerUserId`, or a team with `teamId`), edit, turn on or off, delete, questions | Add users, change roles, deactivate | Read |
 
-Team admins also manage their teams' members and pages. The matrix lives in `src/lib/permissions.ts`.
+Only admins create or change booking pages; other roles get `403 forbidden` ("Only admins can create or change booking pages."). Team admins also manage their teams' members, but not their teams' pages. The matrix lives in `src/lib/permissions.ts`.
 
 ## MCP server
 
@@ -61,8 +61,8 @@ Streamable HTTP, stateless and JSON-only. `POST /mcp` takes one JSON-RPC message
 | `schedule_meeting` | Book a meeting (Outlook event and invitee email, as on the public page) | All |
 | `cancel_booking`, `reschedule_booking` | As host, page owner, team admin or admin | All (RLS decides) |
 | `list_booking_pages`, `get_booking_page` | Booking pages with public URLs | All |
-| `create_booking_page`, `update_booking_page`, `delete_booking_page` | Manage pages | All (RLS decides) |
-| `add_question`, `update_question`, `remove_question`, `set_questions` | Booking form questions | All (RLS decides) |
+| `create_booking_page`, `update_booking_page`, `delete_booking_page` | Manage pages (create for any active user with `ownerUserId`, or a team with `teamId`) | Admin |
+| `add_question`, `update_question`, `remove_question`, `set_questions` | Booking form questions | Admin |
 | `list_teams`, `get_team`, `add_team_member`, `remove_team_member` | Teams | All (team admins and admins can change) |
 | `list_users` | User directory | All |
 | `create_user`, `update_user` | Add users, change roles and active state | Admin |

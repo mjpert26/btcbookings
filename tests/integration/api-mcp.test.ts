@@ -274,19 +274,30 @@ describe("REST API", () => {
     expect(await list(keyM)).toHaveLength(2);
   });
 
-  it("creates and edits booking pages and questions, schedules a meeting, and audits field changes", async () => {
+  it("lets an admin create and edit booking pages and questions, schedules a meeting, and audits field changes", async () => {
     const host = await makeHost(sql);
+    const admin = await makeUser(sql, { role: "admin", name: "Admin" });
     const { key } = await createApiKey(host.id, "rest", { expiresInDays: 30 });
+    const { key: adminKey } = await createApiKey(admin.id, "rest-admin", { expiresInDays: 30 });
+    const body = JSON.stringify({ name: "Intro", slug: "intro", durations: [15, 30], isActive: true, minNoticeMin: 0 });
+
+    // Only admins create and change booking pages, for themselves or anyone else.
+    const refused = await eventTypesPOST(req("/api/v1/event-types", { method: "POST", token: key, body }), ctx({}));
+    expect(refused.status).toBe(403);
+    expect(await sql`select 1 from app.event_types`).toHaveLength(0);
     const created = await eventTypesPOST(
-      req("/api/v1/event-types", { method: "POST", token: key, body: JSON.stringify({ name: "Intro", slug: "intro", durations: [15, 30], isActive: true, minNoticeMin: 0 }) }),
+      req("/api/v1/event-types", { method: "POST", token: adminKey, body: JSON.stringify({ ...JSON.parse(body), ownerUserId: host.id }) }),
       ctx({}),
     );
     expect(created.status).toBe(201);
-    const page = ((await created.json()) as { data: { id: string; defaultDuration: number; url: string } }).data;
+    const page = ((await created.json()) as { data: { id: string; defaultDuration: number; url: string; owner: { id: string } } }).data;
     expect(page.defaultDuration).toBe(15);
     expect(page.url).toContain("/intro");
+    expect(page.owner.id).toBe(host.id);
 
-    const patched = await eventTypePATCH(req(`/api/v1/event-types/${page.id}`, { method: "PATCH", token: key, body: JSON.stringify({ name: "Intro call", bufferAfterMin: 10 }) }), ctx({ id: page.id }));
+    const ownerEdit = await eventTypePATCH(req(`/api/v1/event-types/${page.id}`, { method: "PATCH", token: key, body: JSON.stringify({ name: "Mine now" }) }), ctx({ id: page.id }));
+    expect(ownerEdit.status).toBe(403);
+    const patched = await eventTypePATCH(req(`/api/v1/event-types/${page.id}`, { method: "PATCH", token: adminKey, body: JSON.stringify({ name: "Intro call", bufferAfterMin: 10 }) }), ctx({ id: page.id }));
     expect(patched.status).toBe(200);
     const [audit] = await sql<{ before: Record<string, unknown>; after: Record<string, unknown> }[]>`
       select before, after from app.audit_log where action = 'event_type.update' and entity_id = ${page.id}`;
@@ -294,7 +305,7 @@ describe("REST API", () => {
     expect(audit.before).toEqual({ name: "Intro", bufferAfterMin: 0 });
 
     const q = await questionsPOST(
-      req(`/api/v1/event-types/${page.id}/questions`, { method: "POST", token: key, body: JSON.stringify({ question: { key: "company", type: "text", label: { en: "Company" }, required: true } }) }),
+      req(`/api/v1/event-types/${page.id}/questions`, { method: "POST", token: adminKey, body: JSON.stringify({ question: { key: "company", type: "text", label: { en: "Company" }, required: true } }) }),
       ctx({ id: page.id }),
     );
     expect(q.status).toBe(201);
@@ -342,7 +353,7 @@ describe("REST API", () => {
     expect(((await second.json()) as { data: { id: string } }).data.id).toBe(firstId);
     expect(await sql`select 1 from app.bookings where invitee_email = 'n@example.com'`).toHaveLength(1);
 
-    const removed = await questionDELETE(req(`/api/v1/event-types/${page.id}/questions/company`, { method: "DELETE", token: key }), ctx({ id: page.id, key: "company" }));
+    const removed = await questionDELETE(req(`/api/v1/event-types/${page.id}/questions/company`, { method: "DELETE", token: adminKey }), ctx({ id: page.id, key: "company" }));
     expect(((await removed.json()) as { data: unknown[] }).data).toEqual([]);
 
     const pages = ((await (await eventTypesGET(req("/api/v1/event-types?mine=true", { token: key }), ctx({}))).json()) as { data: { id: string }[] }).data;

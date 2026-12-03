@@ -438,7 +438,7 @@ describe("ending", () => {
 });
 
 describe("web writes while signed in as someone else", () => {
-  it("record the admin on event type, booking cancel, time off and roster entries", async () => {
+  it("record the admin on booking cancel, time off and roster entries; booking page changes are refused", async () => {
     const admin = await makeUser(sql, { role: "admin" });
     const agent = await makeUser(sql);
     const teammate = await makeUser(sql);
@@ -453,7 +453,8 @@ describe("web writes while signed in as someone else", () => {
     `;
     await impersonate(admin.id, agent.id);
 
-    await expect(createSpanishVariantAction(et)).rejects.toThrow(`redirect:/event-types/${et}/variants?created=1`);
+    // Only admins change booking pages, and the agent's role applies while signed in as them.
+    expect(await createSpanishVariantAction(et)).toMatchObject({ status: "error", message: "Only admins can create or change booking pages." });
     expect(await cancelBookingAction(IDLE, form({ bookingId: booking, reason: "Client called" }))).toMatchObject({ status: "success" });
     const day = DateTime.now().setZone("America/New_York").plus({ days: 20 }).toISODate()!;
     expect(await addTimeOffAction(IDLE, form({ allDay: "on", startDate: day, endDate: day }))).toMatchObject({ status: "success" });
@@ -466,7 +467,6 @@ describe("web writes while signed in as someone else", () => {
     `;
     expect(entries).toEqual([
       { action: "booking.cancel", actor_user_id: agent.id, impersonator_user_id: admin.id },
-      { action: "event_type.create_variant", actor_user_id: agent.id, impersonator_user_id: admin.id },
       { action: "team_member.status_override", actor_user_id: agent.id, impersonator_user_id: admin.id },
       { action: "time_off.create", actor_user_id: agent.id, impersonator_user_id: admin.id },
     ]);
@@ -477,10 +477,11 @@ describe("web writes while signed in as someone else", () => {
     const et = await eventTypeFor(agent.id);
     const booking = await bookingFor(agent.id, et);
     await signIn(agent.id);
-    await expect(createSpanishVariantAction(et)).rejects.toThrow("redirect:");
+    const day = DateTime.now().setZone("America/New_York").plus({ days: 20 }).toISODate()!;
+    expect(await addTimeOffAction(IDLE, form({ allDay: "on", startDate: day, endDate: day }))).toMatchObject({ status: "success" });
     expect(await cancelBookingAction(IDLE, form({ bookingId: booking }))).toMatchObject({ status: "success" });
     const entries = await sql<{ impersonator_user_id: string | null }[]>`
-      select impersonator_user_id from app.audit_log where action in ('event_type.create_variant', 'booking.cancel')
+      select impersonator_user_id from app.audit_log where action in ('time_off.create', 'booking.cancel')
     `;
     expect(entries).toEqual([{ impersonator_user_id: null }, { impersonator_user_id: null }]);
   });

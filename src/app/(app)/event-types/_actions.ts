@@ -4,16 +4,25 @@ import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { requireUser } from "@/server/auth/session";
+import { requireUser, type SessionUser } from "@/server/auth/session";
 import { withSessionUser, type Tx } from "@/server/db/client";
 import { changedFields, writeAudit, writeAuditDiff } from "@/server/audit";
 import type { ActionState } from "@/lib/form-state";
 import { bool, fail, invalid, isUuid, json, ok, pgCode, pgConstraint, requestIpHash, str } from "@/server/ui/form";
-import { HEX_COLOR_RE, hostSchema, questionsSchema, REMINDER_CHOICES, SLUG_RE, VARIANT_GROUPS, type VariantGroupKey } from "@/lib/event-types";
+import { HEX_COLOR_RE, hostSchema, PAGES_ADMIN_ONLY, questionsSchema, REMINDER_CHOICES, SLUG_RE, VARIANT_GROUPS, type VariantGroupKey } from "@/lib/event-types";
+import { can } from "@/lib/permissions";
 import { isReservedSlug } from "@/server/auth/slug";
 import { AGENT_REMINDER_CHANNELS, AGENT_REMINDER_CHOICES, MERCHANT_REMINDER_CHANNELS, SMS_CHANNEL, SMS_UNAVAILABLE_MESSAGE, turnsOnSms } from "@/lib/reminders";
 import { smsChannelsAvailable } from "@/server/sms/readiness";
 import { auditSnapshot, canWrite, loadBundle } from "./_data";
+
+/**
+ * Only admins create, edit, turn on or off and delete booking pages, personal and team pages
+ * alike. While an admin is signed in as someone else, that person's role applies.
+ */
+function managesPages(user: SessionUser): boolean {
+  return can(user.role, "pages.manage_all");
+}
 
 const optionalInt = (min: number, max: number) =>
   z.union([z.literal(""), z.coerce.number().int("Use a whole number.").min(min, `Must be at least ${min}.`).max(max, `Must be at most ${max}.`)]).transform((v) => (v === "" ? null : v));
@@ -183,15 +192,51 @@ function description(v: FormValues): Record<string, string> {
   return { ...(v.descriptionEn ? { en: v.descriptionEn } : {}), ...(v.descriptionEs ? { es: v.descriptionEs } : {}) };
 }
 
+/**
+ * The Owner field of the create form: "me", "user:<id>" for another user, or a team id. Returns
+ * null for anything else.
+ */
+function readOwner(raw: string, me: string): { userId: string; teamId: null } | { userId: null; teamId: string } | null {
+  if (!raw || raw === "me") return { userId: me, teamId: null };
+  if (raw.startsWith("user:")) {
+    const userId = raw.slice("user:".length);
+    return isUuid(userId) ? { userId, teamId: null } : null;
+  }
+  return isUuid(raw) ? { userId: null, teamId: raw } : null;
+}
+
+const INVALID_OWNER = "Choose an active user or a team.";
+const FOREIGN_SCHEDULE = "Choose one of the owner's schedules, or leave the owner's default schedule.";
+
+/**
+ * Why the chosen owner cannot get this page, or null: the team must exist, another user must
+ * be active, and a schedule chosen for another user must be theirs.
+ */
+async function ownerProblem(tx: Tx, owner: NonNullable<ReturnType<typeof readOwner>>, scheduleId: string | null, me: string): Promise<{ field: string; message: string } | null> {
+  if (owner.teamId) {
+    const [team] = await tx<{ id: string }[]>`select id from app.teams where id = ${owner.teamId}`;
+    return team ? null : { field: "owner", message: INVALID_OWNER };
+  }
+  if (owner.userId === me) return null;
+  const [active] = await tx<{ id: string }[]>`select id from app.users where id = ${owner.userId} and is_active`;
+  if (!active) return { field: "owner", message: INVALID_OWNER };
+  if (scheduleId) {
+    const [own] = await tx<{ id: string }[]>`select id from app.availability_schedules where id = ${scheduleId} and owner_user_id = ${owner.userId}`;
+    if (!own) return { field: "scheduleId", message: FOREIGN_SCHEDULE };
+  }
+  return null;
+}
+
 export async function createEventTypeAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
   const user = await requireUser();
-  const owner = str(fd, "owner");
+  if (!managesPages(user)) return fail(PAGES_ADMIN_ONLY);
+  const owner = readOwner(str(fd, "owner"), user.id);
   const language = str(fd, "language") === "es" ? "es" : "en";
   const parsed = readForm(fd);
   if (!parsed.success) return invalid(parsed.error);
   const v = parsed.data;
-  const teamId = owner && owner !== "me" ? owner : null;
-  if (teamId && !isUuid(teamId)) return fail("Choose a valid owner.", { owner: "Choose a valid owner." });
+  if (!owner) return fail(INVALID_OWNER, { owner: INVALID_OWNER });
+  const teamId = owner.teamId;
   if (wantsSms(v) && !(await smsChannelsAvailable())) {
     const smsErrors = smsChannelErrors({ merchant: [], agent: [] }, v);
     if (smsErrors) return fail(SMS_UNAVAILABLE_MESSAGE, smsErrors);
@@ -200,10 +245,8 @@ export async function createEventTypeAction(_prev: ActionState, fd: FormData): P
   let id: string;
   try {
     const result = await withSessionUser(user, async (tx) => {
-      if (teamId) {
-        const [ok] = await tx<{ ok: boolean }[]>`select app.is_team_admin(${teamId}) as ok`;
-        if (!ok?.ok) return { error: "You can only create event types for teams you manage." };
-      }
+      const problem = await ownerProblem(tx, owner, v.scheduleId, user.id);
+      if (problem) return problem;
       // No RETURNING: the SELECT policy's security-definer check cannot see a row inserted
       // by the same statement, so the id is generated here instead.
       const row = { id: randomUUID() };
@@ -215,7 +258,7 @@ export async function createEventTypeAction(_prev: ActionState, fd: FormData): P
           rr_sticky_returning_invitee, reminder_offsets_min, is_active, is_listed, brand_accent,
           merchant_reminder_channels, agent_reminder_channels, agent_reminder_offsets_min
         ) values (
-          ${row.id}, ${teamId ? null : user.id}, ${teamId}, ${v.slug}, ${language}, ${v.name}, ${tx.json(description(v))},
+          ${row.id}, ${owner.userId}, ${teamId}, ${v.slug}, ${language}, ${v.name}, ${tx.json(description(v))},
           ${v.durations}, ${v.defaultDuration}, ${v.locationType}, ${v.locationDetail || null}, ${v.scheduleId},
           ${v.bufferBefore}, ${v.bufferAfter}, ${v.minNotice}, ${v.maxPerDay}, ${v.bookingWindowDays}, ${v.slotInterval},
           ${teamId ? (v.schedulingMode ?? "round_robin") : "individual"}, ${v.rrStrategy ?? "fairness"},
@@ -228,14 +271,20 @@ export async function createEventTypeAction(_prev: ActionState, fd: FormData): P
         const err = await saveHosts(tx, row.id, teamId, v.hosts);
         if (err) throw new HostError(err);
       }
-      await writeAudit(tx, { actorUserId: user.id, action: "event_type.create", entityType: "event_type", entityId: row.id, after: { name: v.name, slug: v.slug, teamId } });
+      await writeAudit(tx, {
+        actorUserId: user.id,
+        action: "event_type.create",
+        entityType: "event_type",
+        entityId: row.id,
+        after: { name: v.name, slug: v.slug, teamId, ownerUserId: owner.userId },
+      });
       return { id: row.id };
     });
-    if ("error" in result) return fail(result.error as string);
+    if ("field" in result) return fail(result.message, { [result.field]: result.message });
     id = result.id;
   } catch (err) {
     if (err instanceof HostError) return fail(err.message, { hosts: err.message });
-    if (slugConflict(err)) return fail("That slug is already used.", { slug: `You already have a ${language === "es" ? "Spanish" : "English"} event type with this slug.` });
+    if (slugConflict(err)) return fail("That slug is already used.", { slug: `The owner already has a ${language === "es" ? "Spanish" : "English"} event type with this slug.` });
     throw err;
   }
   revalidatePath("/event-types");
@@ -246,6 +295,7 @@ class HostError extends Error {}
 
 export async function updateEventTypeAction(id: string, _prev: ActionState, fd: FormData): Promise<ActionState> {
   const user = await requireUser();
+  if (!managesPages(user)) return fail(PAGES_ADMIN_ONLY);
   if (!isUuid(id)) return fail("Event type not found.");
   const parsed = readForm(fd);
   if (!parsed.success) return invalid(parsed.error);
@@ -346,7 +396,7 @@ export async function updateEventTypeAction(id: string, _prev: ActionState, fd: 
   } catch (err) {
     if (err instanceof HostError) return fail(err.message, { hosts: err.message });
     if (err instanceof SmsUnavailableError) return fail(err.message, err.fieldErrors);
-    if (slugConflict(err)) return fail("That slug is already used.", { slug: "Another event type of yours uses this slug in the same language." });
+    if (slugConflict(err)) return fail("That slug is already used.", { slug: "Another event type of the same owner uses this slug in the same language." });
     if (pgCode(err) === "42501" && String((err as Error).message).includes("admin cutover")) {
       return fail("This page was imported from Calendly. An admin takes it live from Admin > Import.");
     }
@@ -359,6 +409,7 @@ export async function updateEventTypeAction(id: string, _prev: ActionState, fd: 
 
 export async function deleteEventTypeAction(id: string): Promise<ActionState> {
   const user = await requireUser();
+  if (!managesPages(user)) return fail(PAGES_ADMIN_ONLY);
   if (!isUuid(id)) return fail("Event type not found.");
   try {
     const res = await withSessionUser(user, async (tx) => {
@@ -385,6 +436,7 @@ export async function deleteEventTypeAction(id: string): Promise<ActionState> {
 /** Creates the Spanish variant of an English event type: same slug, language "es", nothing overridden. */
 export async function createSpanishVariantAction(parentId: string): Promise<ActionState> {
   const user = await requireUser();
+  if (!managesPages(user)) return fail(PAGES_ADMIN_ONLY);
   if (!isUuid(parentId)) return fail("Event type not found.");
   let childId: string | null = null;
   try {
@@ -434,10 +486,10 @@ const toggleSchema = z.object({
  */
 export async function toggleOverrideAction(childId: string, _prev: ActionState, fd: FormData): Promise<ActionState> {
   const user = await requireUser();
+  if (!managesPages(user)) return fail(PAGES_ADMIN_ONLY);
   const parsed = toggleSchema.safeParse({ group: str(fd, "group"), override: str(fd, "override") === "1" });
   if (!parsed.success || !isUuid(childId)) return fail("Invalid request.");
   const { group, override } = parsed.data;
-  if (group === "sf_settings" && user.role !== "admin") return fail("Only admins can change Salesforce inheritance.");
 
   const res = await withSessionUser(user, async (tx) => {
     if (!(await canWrite(tx, childId))) return "not_found" as const;

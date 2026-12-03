@@ -5,11 +5,13 @@
  * - admin: everything.
  * - manager: reads all bookings, booking pages, teams and the audit log; changes nothing that
  *   belongs to others.
- * - user (shown as "Agent"): their own bookings and booking pages.
+ * - user (shown as "Agent"): their own bookings; views their booking pages and copies their links.
  *
- * Team admins (app.team_admins) additionally manage their teams' members and pages. Row-level
- * security enforces data access in the database; these capabilities decide which screens,
- * endpoints and tools are offered and are checked again before every write.
+ * Only admins create, edit, turn on or off and delete booking pages ("pages.manage_all"), for
+ * themselves, any active user or any team. Team admins (app.team_admins) additionally manage
+ * their teams' members, but not their teams' pages. Row-level security enforces data access in
+ * the database; these capabilities decide which screens, endpoints and tools are offered and are
+ * checked again before every write.
  */
 
 export const ROLES = ["admin", "manager", "user"] as const;
@@ -22,7 +24,10 @@ export const CAPABILITIES = {
   "bookings.read_all": ["admin", "manager"],
   /** Read every booking page and team. */
   "pages.read_all": ["admin", "manager"],
-  /** Create, edit and delete any booking page, including other users' and teams'. */
+  /**
+   * Create, edit, turn on or off and delete booking pages: anyone's, including teams' pages, and
+   * their variants, questions, hosts, reminders and schedule. Nobody else changes booking pages.
+   */
   "pages.manage_all": ["admin"],
   /** Pre-provision users, change roles, deactivate users. */
   "users.manage": ["admin"],

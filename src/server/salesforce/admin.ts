@@ -1,7 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import { withUser, type Tx } from "@/server/db/client";
-import { writeAudit, writeAuditDiff } from "@/server/audit";
+import { changedFields, maskEmail, writeAudit } from "@/server/audit";
 import { sfLeadMaxAttempts } from "@/server/salesforce/retry";
 import {
   getEffectiveSfSettings,
@@ -277,6 +277,38 @@ function auditSnapshot(v: SfSettingsView): Record<string, unknown> {
   };
 }
 
+/** Audit snapshot keys that hold partner addresses. */
+const PARTNER_ADDRESS_KEYS = new Set(["partnerEmailTo", "partnerEmailBcc", "partnerEmailReplyTo"]);
+
+/**
+ * Partner addresses as the audit log stores them: masked to the first character and domain
+ * (maskEmail). Managers can read the audit log (REST API, MCP and Admin > Audit), while the
+ * addresses themselves are admin-only (row level security on event_type_sf_settings).
+ */
+function maskPartnerAddresses(o: Record<string, unknown>): Record<string, unknown> {
+  const mask = (v: unknown) => (Array.isArray(v) ? v.map((e) => maskEmail(String(e))) : typeof v === "string" ? maskEmail(v) : v);
+  return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, PARTNER_ADDRESS_KEYS.has(k) ? mask(v) : v]));
+}
+
+/**
+ * sf_settings.update with the fields that changed between two views of a page's settings.
+ * Changes are found on the real values, so replacing an address with another that has the
+ * same mask is still recorded; the entry stores the masked partner addresses. Nothing is
+ * written when nothing changed.
+ */
+async function writeSettingsAuditDiff(tx: Tx, actorId: string, eventTypeId: string, before: SfSettingsView, after: SfSettingsView): Promise<void> {
+  const diff = changedFields(auditSnapshot(before), auditSnapshot(after));
+  if (!diff) return;
+  await writeAudit(tx, {
+    actorUserId: actorId,
+    action: "sf_settings.update",
+    entityType: "event_type_sf_settings",
+    entityId: eventTypeId,
+    before: maskPartnerAddresses(diff.before),
+    after: maskPartnerAddresses(diff.after),
+  });
+}
+
 /**
  * Saves the Salesforce settings of an event type.
  *
@@ -342,14 +374,7 @@ export async function saveSfSettings(actor: Actor, eventTypeId: string, raw: SfS
     const after = await readView(tx, eventTypeId);
     // Field-level diff: only the settings that changed are recorded. A save that changes
     // nothing writes no update entry.
-    await writeAuditDiff(tx, {
-      actorUserId: actor.id,
-      action: "sf_settings.update",
-      entityType: "event_type_sf_settings",
-      entityId: eventTypeId,
-      before: auditSnapshot(before),
-      after: auditSnapshot(after),
-    });
+    await writeSettingsAuditDiff(tx, actor.id, eventTypeId, before, after);
     const wasOn = before.effective?.createSfLead ?? false;
     const isOn = after.effective?.createSfLead ?? false;
     if (wasOn !== isOn) {
@@ -793,14 +818,7 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
         const page = pageById.get(id)!;
         const b = ownSettingsView(page, before.get(id) ?? null);
         const a = ownSettingsView(page, afterById.get(id) ?? null);
-        await writeAuditDiff(tx, {
-          actorUserId: actor.id,
-          action: "sf_settings.update",
-          entityType: "event_type_sf_settings",
-          entityId: id,
-          before: auditSnapshot(b),
-          after: auditSnapshot(a),
-        });
+        await writeSettingsAuditDiff(tx, actor.id, id, b, a);
         const wasOn = b.effective?.createSfLead ?? false;
         const isOn = a.effective?.createSfLead ?? false;
         if (wasOn !== isOn) {
@@ -826,7 +844,7 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
         after: {
           target: target.kind === "list" ? { kind: "list", entries: target.pages.length } : target,
           replaceExisting,
-          template: {
+          template: maskPartnerAddresses({
             createSfLead: input.createSfLead,
             leadMode: input.leadMode ?? null,
             isoAccountId: typeof iso === "string" ? iso : null,
@@ -844,7 +862,7 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
             partnerEmailTo: input.partnerEmailTo,
             partnerEmailBcc: input.partnerEmailBcc,
             partnerEmailReplyTo: input.partnerEmailReplyTo,
-          },
+          }),
           created: createdIds,
           replaced: replacedIds,
           keptExisting,

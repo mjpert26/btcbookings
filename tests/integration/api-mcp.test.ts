@@ -17,6 +17,8 @@ import { POST as questionsPOST } from "@/app/api/v1/event-types/[id]/questions/r
 import { DELETE as questionDELETE } from "@/app/api/v1/event-types/[id]/questions/[key]/route";
 import { POST as usersPOST } from "@/app/api/v1/users/route";
 import { GET as openapiGET } from "@/app/api/v1/openapi.json/route";
+import { GET as auditGET } from "@/app/api/v1/audit/route";
+import { applySfSettingsBulk, saveSfSettings, type SfSettingsInput } from "@/server/salesforce/admin";
 import { GET as protectedResourceGET } from "@/app/.well-known/oauth-protected-resource/[[...path]]/route";
 import { GET as asMetadataGET } from "@/app/.well-known/oauth-authorization-server/route";
 import { isAllowedRedirect, matchesPattern } from "@/lib/oauth-redirects";
@@ -423,6 +425,57 @@ describe("partner extras", () => {
       expect((page.body as { result: { isError: boolean } }).result.isError).toBe(false);
       expectNothingPartner(page.body);
     }
+  });
+
+  it("are masked in the audit entries that managers read through the REST API and MCP", async () => {
+    const PARTNER = ["partner.inbox@example.com", "bcc.inbox@example.com", "reply.inbox@example.com"];
+    const admin = await makeUser(sql, { role: "admin", name: "Admin" });
+    const manager = await makeUser(sql, { role: "manager", name: "Manager" });
+    const host = await makeHost(sql);
+    const ev = await makeEvent(sql, { userId: host.id }, { slug: "intro" });
+    const other = await makeEvent(sql, { userId: host.id }, { slug: "other" });
+    const settings: SfSettingsInput = {
+      createSfLead: true,
+      isoAccountId: "001Hp00002abcdeIAA",
+      fieldMapping: {},
+      staticValues: {},
+      campaignId: null,
+      ownerMode: "assigned_host",
+      ownerFixedId: null,
+      partnerNotifyLeadCreated: true,
+      partnerEmailTo: [PARTNER[0]],
+      partnerEmailBcc: [PARTNER[1]],
+      partnerEmailReplyTo: PARTNER[2],
+    };
+    await saveSfSettings(admin, ev.id, settings);
+    await applySfSettingsBulk(admin, { target: { kind: "list", pages: [other.id] }, template: settings, replaceExisting: false, eventTypeIds: [other.id] });
+    // The settings rows are admin-only.
+    expect(await withUser(manager.id, (tx) => tx`select 1 from app.event_type_sf_settings`)).toHaveLength(0);
+    const expectMasked = (value: unknown) => {
+      const text = JSON.stringify(value);
+      for (const address of PARTNER) expect(text).not.toContain(address);
+      expect(text).toContain("p***@example.com");
+      expect(text).toContain("r***@example.com");
+    };
+
+    const { key } = await createApiKey(manager.id, "audit", { expiresInDays: 30 });
+    const res = await auditGET(req("/api/v1/audit?action=sf_settings", { token: key }), ctx({}));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(JSON.stringify(body)).toContain("sf_settings.update");
+    expect(JSON.stringify(body)).toContain("sf_settings.bulk_apply");
+    expectMasked(body);
+
+    const tok = (await oauthTokens(manager.id)).access_token;
+    const mcp = await rpc(tok, "tools/call", { name: "list_audit_log", arguments: { action: "sf_settings" } });
+    expect((mcp.body as { result: { isError: boolean } }).result.isError).toBe(false);
+    expectMasked(mcp.body);
+
+    // No entry of any kind stores the addresses.
+    const [stored] = await sql<{ n: number }[]>`
+      select count(*)::int as n from app.audit_log
+      where coalesce(before::text, '') ~ 'inbox@example' or coalesce(after::text, '') ~ 'inbox@example'`;
+    expect(stored.n).toBe(0);
   });
 });
 

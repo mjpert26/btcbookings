@@ -112,6 +112,17 @@ export function maskPhone(phone: string | null | undefined): string | null {
 }
 
 /**
+ * An email address reduced to its first character and domain ("j***@example.com"), for
+ * audit entries that hold addresses only admins may read. Managers can read the audit log.
+ */
+export function maskEmail(address: string | null | undefined): string | null {
+  if (!address) return null;
+  const at = address.lastIndexOf("@");
+  if (at < 1) return "***";
+  return `${address.slice(0, 1)}***@${address.slice(at + 1)}`;
+}
+
+/**
  * The fields that differ between two snapshots of a record, for audit entries that show
  * exactly what changed. Values are compared as JSON.
  */

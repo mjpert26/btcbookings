@@ -208,10 +208,19 @@ describe("partner extras settings", () => {
     // The first save creates the row; the reply-to was null before and after, so it is not listed.
     expect(updates[0].after).toMatchObject({ logSkippedConverted: false, partnerEmailTo: [] });
     expect(updates[0].after).not.toHaveProperty("partnerEmailReplyTo");
+    // Partner addresses are masked: managers can read the audit log, the settings are admin-only.
     expect(updates[1].before).toEqual({ partnerNotifyLeadCreated: false, partnerEmailTo: [] });
-    expect(updates[1].after).toEqual({ partnerNotifyLeadCreated: true, partnerEmailTo: ["partner@example.com"] });
+    expect(updates[1].after).toEqual({ partnerNotifyLeadCreated: true, partnerEmailTo: ["p***@example.com"] });
     expect(updates[2].before).toEqual({ partnerEmailReplyTo: null });
-    expect(updates[2].after).toEqual({ partnerEmailReplyTo: "reply@example.com" });
+    expect(updates[2].after).toEqual({ partnerEmailReplyTo: "r***@example.com" });
+    // A change to an address with the same mask is still recorded.
+    await saveSfSettings(admin, ev.id, { ...base, partnerNotifyLeadCreated: true, partnerEmailTo: ["pat@example.com"], partnerEmailReplyTo: "reply@example.com" });
+    const [last] = await sql<{ before: Record<string, unknown>; after: Record<string, unknown> }[]>`
+      select before, after from app.audit_log where action = 'sf_settings.update' and entity_id = ${ev.id} order by created_at desc, id desc limit 1`;
+    expect(last).toEqual({ before: { partnerEmailTo: ["p***@example.com"] }, after: { partnerEmailTo: ["p***@example.com"] } });
+    const [raw] = await sql<{ n: number }[]>`
+      select count(*)::int as n from app.audit_log where after::text ~ '(partner|pat|reply)@example' or before::text ~ '(partner|pat|reply)@example'`;
+    expect(raw.n).toBe(0);
   });
 
   it("lets a variant inherit the parent's partner settings, and an override copies all six columns", async () => {
@@ -392,13 +401,13 @@ describe("partner extras in bulk", () => {
       logSkippedConverted: true,
       partnerNotifyLeadCreated: false,
       partnerDuplicateCheck: true,
-      partnerEmailTo: ["partner@example.com"],
-      partnerEmailBcc: ["audit@example.com"],
-      partnerEmailReplyTo: "reply@example.com",
+      partnerEmailTo: ["p***@example.com"],
+      partnerEmailBcc: ["a***@example.com"],
+      partnerEmailReplyTo: "r***@example.com",
     });
     const [pageAudit] = await sql<{ after: Record<string, unknown> }[]>`
       select after from app.audit_log where action = 'sf_settings.update' and entity_id = ${existing.id}`;
-    expect(pageAudit.after).toMatchObject({ partnerDuplicateCheck: true, partnerEmailTo: ["partner@example.com"] });
+    expect(pageAudit.after).toMatchObject({ partnerDuplicateCheck: true, partnerEmailTo: ["p***@example.com"] });
   });
 
   it("keeps each page's partner extras on replace unless the template turns them on, and previews them", async () => {

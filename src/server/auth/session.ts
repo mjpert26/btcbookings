@@ -7,7 +7,7 @@ import { hashIp } from "@/server/http/ip";
 import { can, type Capability, type Role } from "@/lib/permissions";
 import { IMPERSONATION_BLOCKED } from "@/lib/impersonation";
 import { loginUrl, REQUEST_PATH_HEADER } from "@/server/auth/request-path";
-import { impersonationCookieName, sessionCookieName } from "@/server/auth/cookies";
+import { authCookieDeletion, authCookieOptions, impersonationCookieName, sessionCookieName } from "@/server/auth/cookies";
 import { closeExpiredImpersonations, currentImpersonation } from "@/server/auth/impersonation";
 
 export const SESSION_TTL_DAYS = 14;
@@ -58,13 +58,7 @@ export async function createSession(db: Db, userId: string): Promise<string> {
             ${(h.get("user-agent") ?? "").slice(0, 300)}, ${hashIp(h)})
   `;
   const jar = await cookies();
-  jar.set(sessionCookieName(), token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: SESSION_TTL_DAYS * 86400,
-  });
+  jar.set(sessionCookieName(), token, authCookieOptions(SESSION_TTL_DAYS * 86400));
   return token;
 }
 
@@ -82,8 +76,8 @@ export async function destroySession(): Promise<void> {
       await tx`delete from app.sessions where id = ${id}`;
     });
   }
-  jar.delete(sessionCookieName());
-  jar.delete(impersonationCookieName());
+  jar.delete(authCookieDeletion(sessionCookieName()));
+  jar.delete(authCookieDeletion(impersonationCookieName()));
 }
 
 /**

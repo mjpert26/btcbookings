@@ -5,7 +5,7 @@ import { service, serviceTx, type Tx } from "@/server/db/client";
 import { writeAudit } from "@/server/audit";
 import { randomToken, sha256Hex } from "@/server/crypto/random";
 import { hashIp } from "@/server/http/ip";
-import { impersonationCookieName, sessionCookieName } from "@/server/auth/cookies";
+import { authCookieDeletion, authCookieOptions, impersonationCookieName, sessionCookieName } from "@/server/auth/cookies";
 import { IMPERSONATION_MINUTES, impersonationRefusal, type StartRefusal } from "@/lib/impersonation";
 import type { Role } from "@/lib/permissions";
 
@@ -101,13 +101,7 @@ export async function startImpersonation(admin: { id: string; role: Role; impers
     return row.expires_at;
   });
 
-  jar.set(impersonationCookieName(), token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: IMPERSONATION_MINUTES * 60,
-  });
+  jar.set(impersonationCookieName(), token, authCookieOptions(IMPERSONATION_MINUTES * 60));
   return { ok: true, targetUserId: target.id, expiresAt };
 }
 
@@ -175,7 +169,7 @@ export async function endImpersonation(reason: "returned" | "signed_out"): Promi
   const jar = await cookies();
   const token = readToken(jar.get(impersonationCookieName())?.value);
   const sessionToken = readToken(jar.get(sessionCookieName())?.value);
-  jar.delete(impersonationCookieName());
+  jar.delete(authCookieDeletion(impersonationCookieName()));
   if (!token || !sessionToken) return false;
   return endById(sha256Hex(token), reason, sha256Hex(sessionToken));
 }

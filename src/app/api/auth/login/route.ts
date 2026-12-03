@@ -5,6 +5,7 @@ import { randomToken, sha256Hex } from "@/server/crypto/random";
 import { encryptSecret } from "@/server/crypto/aes";
 import { safeReturnTo } from "@/server/http/redirects";
 import { OAUTH_BINDING_MAX_AGE, oauthBindingCookieName } from "@/server/auth/oauth-binding";
+import { authCookieOptions } from "@/server/auth/cookies";
 import { EnvConfigError } from "@/server/env";
 import { currentImpersonation } from "@/server/auth/impersonation";
 
@@ -48,12 +49,6 @@ async function startSignIn(req: Request): Promise<NextResponse> {
   const res = NextResponse.redirect(
     buildAuthorizeUrl({ state, nonce, codeChallenge: challenge, prompt: purpose === "reconnect" ? "consent" : "select_account" }),
   );
-  res.cookies.set(oauthBindingCookieName(), binding, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: OAUTH_BINDING_MAX_AGE,
-  });
+  res.cookies.set(oauthBindingCookieName(), binding, authCookieOptions(OAUTH_BINDING_MAX_AGE));
   return res;
 }

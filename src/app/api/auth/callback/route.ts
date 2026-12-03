@@ -8,6 +8,7 @@ import { decryptSecret } from "@/server/crypto/aes";
 import { env } from "@/server/env";
 import { fetchGraphProfile } from "@/server/graph/profile";
 import { oauthBindingCookieName } from "@/server/auth/oauth-binding";
+import { authCookieDeletion } from "@/server/auth/cookies";
 import { currentImpersonation } from "@/server/auth/impersonation";
 import { cookies } from "next/headers";
 
@@ -20,7 +21,7 @@ function fail(code: string) {
 export async function GET(req: Request) {
   // No sign-in completes while an admin is signed in as someone else (see /api/auth/login).
   if (await currentImpersonation()) {
-    (await cookies()).delete(oauthBindingCookieName());
+    (await cookies()).delete(authCookieDeletion(oauthBindingCookieName()));
     return NextResponse.redirect(`${env().APP_BASE_URL}/dashboard?error=impersonation_blocked`);
   }
   const url = new URL(req.url);
@@ -34,7 +35,7 @@ export async function GET(req: Request) {
 
   const jar = await cookies();
   const binding = jar.get(oauthBindingCookieName())?.value ?? "";
-  jar.delete(oauthBindingCookieName());
+  jar.delete(authCookieDeletion(oauthBindingCookieName()));
   const [row] = await service()<{ code_verifier_enc: string; nonce: string; return_to: string | null }[]>`
     delete from app.oauth_states
     where state = ${sha256Hex(state)} and expires_at > now() and browser_binding = ${sha256Hex(binding)}

@@ -16,6 +16,8 @@ const jar = vi.hoisted(() => ({
   values: new Map<string, string>(),
   set: [] as { name: string; value: string; options: Record<string, unknown> }[],
   deleted: [] as string[],
+  /** Each deletion's argument, as an options object ({ name } for delete(name)). */
+  deletedWith: [] as Record<string, unknown>[],
 }));
 vi.mock("next/headers", () => ({
   headers: async () => new Headers({ "user-agent": "vitest-browser", "x-forwarded-for": "203.0.113.9" }),
@@ -25,9 +27,11 @@ vi.mock("next/headers", () => ({
       jar.values.set(name, value);
       jar.set.push({ name, value, options });
     },
-    delete: (name: string) => {
-      jar.values.delete(name);
-      jar.deleted.push(name);
+    delete: (arg: string | { name: string }) => {
+      const options = typeof arg === "string" ? { name: arg } : arg;
+      jar.values.delete(options.name);
+      jar.deleted.push(options.name);
+      jar.deletedWith.push(options);
     },
   }),
 }));
@@ -76,6 +80,7 @@ beforeEach(async () => {
   jar.values.clear();
   jar.set.length = 0;
   jar.deleted.length = 0;
+  jar.deletedWith.length = 0;
 });
 
 /** Actor and stamp of every entry with this action, oldest first. */
@@ -475,6 +480,46 @@ describe("sign-out", () => {
     // The row went with the session; its end was recorded first.
     expect(await rows()).toEqual([]);
     expect((await auditOf("user.impersonate_end")).map((e) => e.after)).toEqual([{ reason: "expired", durationSeconds: 3600 }]);
+  });
+});
+
+describe("cookie deletion in production", () => {
+  // Browsers ignore a deletion of a __Host- cookie that lacks Secure or Path=/.
+  const ATTRIBUTES = { httpOnly: true, secure: true, sameSite: "lax", path: "/" };
+
+  it("Return to admin, sign-out and a refused sign-in delete the __Host- cookies with Secure and Path=/", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      const admin = await makeUser(sql, { role: "admin" });
+      const agent = await makeUser(sql);
+      const token = "production-session-token";
+      await sql`insert into app.sessions (id, user_id, expires_at) values (${sha256Hex(token)}, ${admin.id}, now() + interval '1 day')`;
+      jar.values.set("__Host-btc_session", token);
+      expect((await startImpersonation((await getSessionUser())!, agent.id)).ok).toBe(true);
+      expect(jar.set.find((c) => c.name === "__Host-btc_impersonation")?.options).toMatchObject({ ...ATTRIBUTES, maxAge: 3600 });
+
+      await expect(returnToAdminAction()).rejects.toThrow("redirect:/admin/users");
+      expect(jar.deletedWith).toEqual([{ name: "__Host-btc_impersonation", ...ATTRIBUTES }]);
+
+      jar.deletedWith.length = 0;
+      expect((await startImpersonation((await getSessionUser())!, agent.id)).ok).toBe(true);
+      jar.values.set("__Host-btc_oauth", "binding");
+      await callbackGET(new Request("http://localhost:3000/api/auth/callback?code=c&state=s"));
+      expect(jar.deletedWith).toEqual([{ name: "__Host-btc_oauth", ...ATTRIBUTES }]);
+
+      jar.deletedWith.length = 0;
+      await logoutPOST();
+      expect(jar.deletedWith).toEqual([{ name: "__Host-btc_impersonation", ...ATTRIBUTES }]);
+
+      jar.deletedWith.length = 0;
+      await logoutPOST();
+      expect(jar.deletedWith).toEqual([
+        { name: "__Host-btc_session", ...ATTRIBUTES },
+        { name: "__Host-btc_impersonation", ...ATTRIBUTES },
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

@@ -25,7 +25,8 @@ vi.mock("next/headers", () => ({
       jar.values.set(name, value);
       jar.set.push({ name, options });
     },
-    delete: (name: string) => {
+    delete: (arg: string | { name: string }) => {
+      const name = typeof arg === "string" ? arg : arg.name;
       jar.values.delete(name);
       jar.deleted.push(name);
     },

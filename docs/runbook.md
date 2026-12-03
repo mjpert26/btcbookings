@@ -220,7 +220,7 @@ To see what an agent or manager sees and make changes for them, use **Admin > Us
 
 - Only active agents and managers can be signed in as; never admins, deactivated users or yourself.
 - The person is not notified. Their own views, including booking history, show the change as theirs.
-- Not available while signed in as someone: connecting, reconnecting or disconnecting their Outlook, creating or revoking their API keys, disconnecting their connected apps, approving an app, and every admin page. Ask the person to do these themselves.
+- Not available while signed in as someone: connecting, reconnecting or disconnecting their Outlook, creating or revoking their API keys, disconnecting their connected apps, approving an app, and every admin-only page and action. Ask the person to do these themselves. Signed in as a manager, you still see the manager's read-only Audit log and Time off, as the manager does.
 - Everything else has its normal effects, attributed to the person: invitee emails, Outlook updates through their connection, Salesforce jobs and Slack messages.
 
 **Who acted as whom.** Admin > Audit log shows "Admin Name as Agent Name" in the Who column for every change made while signed in as someone; filter Action on `user.impersonate` for the starts and ends. In SQL:

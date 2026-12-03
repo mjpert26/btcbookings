@@ -544,6 +544,11 @@ test.describe("admin signed in as an agent", () => {
 
   test("Sign out while signed in as someone returns to Admin > Users, still signed in", async ({ page }) => {
     await signInAs(page, "Mara Manager");
+    // Mara's read-only Audit log stays available; admin-only pages do not.
+    await expect(nav(page).getByRole("link", { name: "Audit log" })).toBeVisible();
+    await expect(nav(page).getByRole("link", { name: "Admin" })).toHaveCount(0);
+    await go(page, "/admin/users");
+    await expect(page).toHaveURL(/\/dashboard\?error=forbidden$/);
     await page.getByRole("button", { name: /Mara Manager/ }).click();
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.waitForURL(/\/admin\/users$/);

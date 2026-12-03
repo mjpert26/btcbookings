@@ -257,7 +257,7 @@ Added 2026-10-23 (BTCSCHED-49 to 51): removals also cover collective hosts, kept
 
 ### 6.1 Admin "Sign in as" (2026-12-03)
 
-Admins can sign in as an active agent or manager for at most 60 minutes to support them (spec `docs/superpowers/specs/2026-12-03-admin-sign-in-as-design.md`). A server-side `app.impersonations` row bound to the admin's own session, referenced by a second httpOnly cookie, makes `getSessionUser()` return the person, so RLS and every page apply unchanged. Outlook, sign-in, API keys, connected apps, OAuth consent and admin pages are blocked. The person is not notified; every audit entry records the admin in `audit_log.impersonator_user_id`, and Admin > Audit log shows "Admin as User".
+Admins can sign in as an active agent or manager for at most 60 minutes to support them (spec `docs/superpowers/specs/2026-12-03-admin-sign-in-as-design.md`). A server-side `app.impersonations` row bound to the admin's own session, referenced by a second httpOnly cookie, makes `getSessionUser()` return the person, so RLS and every page apply unchanged. Outlook, sign-in, API keys, connected apps, OAuth consent and admin-only pages and actions are blocked; signed in as a manager, the manager's read-only Audit log and Time off stay available. The person is not notified; every audit entry records the admin in `audit_log.impersonator_user_id`, and Admin > Audit log shows "Admin as User".
 
 ## 7. Phases
 

@@ -82,7 +82,9 @@ The booking detail page shows a dead Outlook job next to the host whose calendar
   | Disconnect a connected app | `disconnectAppAction`; `disconnectApp()` | Settings > Integrations |
   | Approve an app (OAuth consent) | `decideAuthorization` (`assertNotImpersonating()`) | `/oauth/authorize` shows the reason |
   | Another Sign in as | `startImpersonation()` (`already_impersonating`) | Admin > Users is not reachable |
-  | Every admin page and action | `requireAdmin()` sees the person, who is never an admin | No Admin link |
+  | Admin-only pages and actions | The `(admin-only)` layout and `requireAdmin()` see the person, who is never an admin | No Admin link |
+
+  Signed in as a manager, the manager's read-only **Audit log** and **Time off** (`/admin/audit`, `/admin/time-off`, capabilities `audit.read` and `time_off.read_all`) stay available and appear in the navigation, as they do for the manager. Time off changes there still call `requireAdmin()` and are refused.
 
 - **Side effects** of allowed changes run as usual and are attributed to the person: invitee emails, Outlook updates through their connection, Salesforce jobs and Slack messages.
 

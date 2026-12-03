@@ -56,6 +56,8 @@ const { createApiKeyAction, revokeMyTokenAction, disconnectAppAction } = await i
 const { decideAuthorization } = await import("@/app/oauth/authorize/actions");
 const { createApiKey } = await import("@/server/oauth/server");
 const { createMyApiKey, revokeToken, disconnectApp } = await import("@/server/integrations/admin");
+const { loadAuditPage, loadBookingHistory } = await import("@/server/audit-log");
+const { listAudit } = await import("@/server/api/services/directory");
 
 /** Development cookie names (tests do not run with NODE_ENV=production). */
 const SESSION = "btc_session";
@@ -578,5 +580,40 @@ describe("guardrails: API keys, connected apps and OAuth consent", () => {
     expect(await decideAuthorization("response_type=code&client_id=claude", "allow")).toEqual({ error: "Not available while signed in as someone else." });
     expect(await sql`select 1 from app.oauth_codes`).toHaveLength(0);
     expect(await auditOf("oauth.authorize")).toEqual([]);
+  });
+});
+
+describe("showing who acted as whom", () => {
+  it("Admin > Audit log and the audit API name the admin; the person's booking history does not", async () => {
+    const admin = await makeUser(sql, { role: "admin", name: "Ada Admin" });
+    const agent = await makeUser(sql, { name: "Al Agent" });
+    const manager = await makeUser(sql, { role: "manager", name: "Max Manager" });
+    const booking = await bookingFor(agent.id, await eventTypeFor(agent.id));
+    await impersonate(admin.id, agent.id);
+    expect(await cancelBookingAction(IDLE, form({ bookingId: booking }))).toMatchObject({ status: "success" });
+
+    for (const viewer of [{ id: admin.id, role: "admin" as const }, { id: manager.id, role: "manager" as const }]) {
+      const page = await loadAuditPage(viewer, { action: "booking.cancel" });
+      expect(page.entries.map((e) => [e.actorLabel, e.impersonator, e.impersonatorUserId])).toEqual([["Ada Admin as Al Agent", "Ada Admin", admin.id]]);
+    }
+
+    const managerUser = {
+      id: manager.id,
+      email: manager.email,
+      name: "Max Manager",
+      slug: "max-manager",
+      role: "manager" as const,
+      timezone: "UTC",
+      languages: ["en"],
+      photoUrl: null,
+      calendarStatus: null,
+      impersonator: null,
+    };
+    const viaApi = await listAudit({ user: managerUser, via: "api", tokenId: null, clientId: null }, { action: "booking.cancel" });
+    expect(viaApi.map((e) => [e.actor, e.impersonator, e.impersonatorUserId])).toEqual([["Al Agent", "Ada Admin", admin.id]]);
+
+    // Silent (D3): the person's own history shows the change as theirs.
+    const history = await withUser(agent.id, (tx) => loadBookingHistory(tx, booking));
+    expect(history.find((h) => h.action === "booking.cancel")).toMatchObject({ actor: "Al Agent", actorLabel: "Al Agent" });
   });
 });

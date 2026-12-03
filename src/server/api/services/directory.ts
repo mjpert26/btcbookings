@@ -309,9 +309,12 @@ export async function listAudit(caller: Caller, raw: z.input<typeof listAuditSch
   const parsed = listAuditSchema.safeParse(raw);
   if (!parsed.success) throw invalid(parsed.error);
   const q = parsed.data;
-  const rows = await asCaller(caller, (tx) => tx<{ id: string; created_at: Date; action: string; entity_type: string; entity_id: string | null; actor: string | null; actor_user_id: string | null; via: string | null; before: unknown; after: unknown }[]>`
-    select a.id, a.created_at, a.action, a.entity_type, a.entity_id, u.name as actor, a.actor_user_id, a.via, a.before, a.after
-    from app.audit_log a left join app.users u on u.id = a.actor_user_id
+  const rows = await asCaller(caller, (tx) => tx<{ id: string; created_at: Date; action: string; entity_type: string; entity_id: string | null; actor: string | null; actor_user_id: string | null; impersonator: string | null; impersonator_user_id: string | null; via: string | null; before: unknown; after: unknown }[]>`
+    select a.id, a.created_at, a.action, a.entity_type, a.entity_id, u.name as actor, a.actor_user_id,
+           iu.name as impersonator, a.impersonator_user_id, a.via, a.before, a.after
+    from app.audit_log a
+    left join app.users u on u.id = a.actor_user_id
+    left join app.users iu on iu.id = a.impersonator_user_id
     where true
       ${q.entityType ? tx`and a.entity_type = ${q.entityType}` : tx``}
       ${q.entityId ? tx`and a.entity_id = ${q.entityId}` : tx``}
@@ -331,6 +334,9 @@ export async function listAudit(caller: Caller, raw: z.input<typeof listAuditSch
     entityId: r.entity_id,
     actor: r.actor,
     actorUserId: r.actor_user_id,
+    /** The admin who was signed in as the actor ("Sign in as"), if any. */
+    impersonator: r.impersonator,
+    impersonatorUserId: r.impersonator_user_id,
     via: r.via,
     before: r.before,
     after: r.after,

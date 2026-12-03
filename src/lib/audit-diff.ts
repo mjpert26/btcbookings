@@ -125,8 +125,11 @@ export function viaLabel(via: string | null): string {
   return via ? (VIA_LABEL[via] ?? via) : "Unknown";
 }
 
-/** Who made a change: the user's name, "Invitee" for public booking pages, otherwise "System". */
-export function actorLabel(actorName: string | null, via: string | null): string {
-  if (actorName) return actorName;
+/**
+ * Who made a change: the user's name, "Invitee" for public booking pages, otherwise "System".
+ * A change an admin made while signed in as the user reads "Admin Name as User Name".
+ */
+export function actorLabel(actorName: string | null, via: string | null, impersonatorName?: string | null): string {
+  if (actorName) return impersonatorName ? `${impersonatorName} as ${actorName}` : actorName;
   return via === "public" ? "Invitee" : "System";
 }

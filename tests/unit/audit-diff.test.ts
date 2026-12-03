@@ -93,3 +93,11 @@ describe("audit write helpers", () => {
     expect(redactSecrets({ password: ["a", "b"], signing_secret: 42 })).toEqual({ password: "[redacted]", signing_secret: "[redacted]" });
   });
 });
+
+describe("actorLabel for changes made while an admin was signed in as someone", () => {
+  it("shows the admin as the user", () => {
+    expect(actorLabel("Al Agent", "web", "Ada Admin")).toBe("Ada Admin as Al Agent");
+    expect(actorLabel("Al Agent", "web", null)).toBe("Al Agent");
+    expect(actorLabel(null, "public", "Ada Admin")).toBe("Invitee");
+  });
+});

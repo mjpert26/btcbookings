@@ -111,6 +111,10 @@ export type AuditEntryView = {
   at: Date;
   actorUserId: string | null;
   actor: string | null;
+  /** The admin who was signed in as the actor ("Sign in as"), if any. */
+  impersonatorUserId: string | null;
+  impersonator: string | null;
+  /** The actor's name, or "Admin Name as User Name" when an admin was signed in as them. */
   actorLabel: string;
   action: string;
   entityType: string;
@@ -157,6 +161,8 @@ export async function loadAuditPage(
         at_us: string;
         actor_user_id: string | null;
         actor_name: string | null;
+        impersonator_user_id: string | null;
+        impersonator_name: string | null;
         action: string;
         entity_type: string;
         entity_id: string | null;
@@ -166,9 +172,11 @@ export async function loadAuditPage(
       }[]
     >`
       select a.id, a.created_at, (extract(epoch from a.created_at) * 1000000)::bigint::text as at_us,
-             a.actor_user_id, u.name as actor_name, a.action, a.entity_type, a.entity_id, a.via, a.before, a.after
+             a.actor_user_id, u.name as actor_name, a.impersonator_user_id, iu.name as impersonator_name,
+             a.action, a.entity_type, a.entity_id, a.via, a.before, a.after
       from app.audit_log a
       left join app.users u on u.id = a.actor_user_id
+      left join app.users iu on iu.id = a.impersonator_user_id
       where true
         ${f.actor ? tx`and a.actor_user_id = ${f.actor}` : tx``}
         ${f.entityType ? tx`and a.entity_type = ${f.entityType}` : tx``}
@@ -201,7 +209,9 @@ export async function loadAuditPage(
         at: r.created_at,
         actorUserId: r.actor_user_id,
         actor: r.actor_name,
-        actorLabel: actorLabel(r.actor_name, r.via),
+        impersonatorUserId: r.impersonator_user_id,
+        impersonator: r.impersonator_name,
+        actorLabel: actorLabel(r.actor_name, r.via, r.impersonator_name),
         action: r.action,
         entityType: r.entity_type,
         entityId: r.entity_id,

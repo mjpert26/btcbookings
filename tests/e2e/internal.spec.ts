@@ -950,6 +950,34 @@ test.describe("manager", () => {
   });
 });
 
+test.describe("team member", () => {
+  // Bob Smith: an active member of Funding Advisors who is not its team admin (seed session).
+  const MEMBER = process.env.E2E_MEMBER_TOKEN ?? "broken-smoke-token";
+  test.beforeEach(async ({ page }) => signIn(page, MEMBER));
+
+  test("sees his team's booking page read-only and copies its link", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await go(page, "/event-types");
+    const main = page.getByRole("main");
+    await expect(main.getByText("Your booking pages and the pages of the teams you are on.")).toBeVisible();
+    await expect(main.getByRole("heading", { name: "Funding Advisors" })).toBeVisible();
+    const card = main.getByRole("listitem").filter({ has: page.getByRole("heading", { name: "Funding consultation" }) });
+    await expect(card).toContainText("/t/funding-advisors/consultation");
+    // He can read only the bookings he hosts, so the count is his.
+    await expect(card).toContainText("1 upcoming with you");
+    await expect(card.getByRole("link")).toHaveCount(0);
+    await expect(main.getByRole("link", { name: /New (team )?event type|Create event type/ })).toHaveCount(0);
+    // Ana's personal page is not listed for him.
+    await expect(main.getByRole("heading", { name: "Intro call" })).toHaveCount(0);
+
+    await card.getByRole("button", { name: "Copy link" }).click();
+    await expect(card.getByRole("button", { name: "Copied" })).toBeVisible();
+    const origin = new URL(page.url()).origin;
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`${origin}/t/funding-advisors/consultation`);
+    await page.screenshot({ path: path.join(SHOTS, "member-event-types-team-page.png"), fullPage: true });
+  });
+});
+
 test.describe("teams an agent can see", () => {
   // The browser logs a console error for every 404 document.
   test.use({ allowedConsoleErrors: [/status of 404/] });

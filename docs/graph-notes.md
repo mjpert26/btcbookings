@@ -173,6 +173,19 @@ its cached row still blocks the host's local day). A host whose call fails or ti
 back to the `busy_blocks` cache. Live results are returned to the caller, not written to the
 cache (schedule items carry no event id).
 
+Known limitation: because the rule looks only at the times, a timed item that runs exactly from
+one UTC midnight to another is also taken to be all-day and moved to the host's local days. For
+a host in `America/New_York`, a busy item from 7:00 PM EST on 3 December to 7:00 PM EST on 4
+December (00:00Z to 00:00Z) is checked as 4 December, local midnight to local midnight. The
+live check runs only when a booking is made or rescheduled, and its blocks are added to the
+cached ones (`loadAvailability()` in `src/server/booking/load.ts`). Once the delta sync has
+cached the item with its real `isAllDay = false` and real times, the only effect is that a
+booking between 7:00 PM and midnight on 4 December is refused at the final check even when the
+slot list, which reads only the cache, offers it. Before the item reaches the cache (usually
+within 15 minutes), 7:00 PM to midnight on 3 December is not blocked by the live check either.
+Items like this are rare: a timed event must start at the local time that is UTC midnight (7:00
+PM EST, 8:00 PM EDT) and last whole days. Nothing in the cache is changed by the live check.
+
 Time off entered in the app (`app.time_off`, see the README section "Availability and time
 off") is not an Outlook event and is not read from or written to Graph. The slot engine merges
 it with the busy blocks for the host, and it always blocks, whatever the host's Outlook

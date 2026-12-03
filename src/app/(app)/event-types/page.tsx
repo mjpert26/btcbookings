@@ -11,6 +11,7 @@ import { CopyButton } from "@/components/app/CopyButton";
 import { formatMinutes, LOCATION_LABELS } from "@/lib/format";
 import { PAGES_ADMIN_ONLY } from "@/lib/event-types";
 import { can } from "@/lib/permissions";
+import { teamVisibleTo } from "@/server/teams/access";
 import { ADMINS_ONLY_NOTICE } from "./_access";
 
 export const metadata: Metadata = { title: "Event types" };
@@ -33,12 +34,17 @@ type Row = {
   owner_name: string | null;
   owner_slug: string | null;
   upcoming: number;
+  /**
+   * Whether `upcoming` counts every booking of the page. RLS lets a plain team member read only
+   * the bookings they host, so on their team's pages the count is of their own bookings.
+   */
+  upcoming_all: boolean;
 };
 
 /**
- * A booking page card. Admins (manage) open the editor from it. Everyone else sees the same
- * card without links into the editor, with copy buttons for the English page and, when there
- * is one, its Spanish variant.
+ * A booking page card. Admins (manage) open the editor from it. Everyone else (managers, agents
+ * and team admins) sees the same card without links into the editor, with copy buttons for the
+ * English page and, when there is one, its Spanish variant.
  */
 function EventTypeCard({ et, variants, publicPath, manage }: { et: Row; variants: Row[]; publicPath: string; manage: boolean }) {
   const spanish = variants.find((v) => v.language === "es");
@@ -74,7 +80,7 @@ function EventTypeCard({ et, variants, publicPath, manage }: { et: Row; variants
         <div className="flex flex-wrap gap-1.5">
           {et.is_active ? <Badge tone="success">Accepting bookings</Badge> : <Badge>Off</Badge>}
           {!et.is_listed ? <Badge>Unlisted</Badge> : null}
-          {et.upcoming ? <Badge tone="navy">{et.upcoming} upcoming</Badge> : null}
+          {et.upcoming ? <Badge tone="navy">{et.upcoming_all ? `${et.upcoming} upcoming` : `${et.upcoming} upcoming with you`}</Badge> : null}
         </div>
         <p className="mt-auto truncate font-mono text-xs text-muted">{publicPath}</p>
       </div>
@@ -94,17 +100,21 @@ function EventTypeCard({ et, variants, publicPath, manage }: { et: Row; variants
 export default async function EventTypesPage({ searchParams }: { searchParams: Promise<{ deleted?: string; notice?: string }> }) {
   const user = await requireUser();
   const sp = await searchParams;
-  // Only admins create and change booking pages; they also see everyone's pages here.
+  // Only admins create and change booking pages. Admins and managers see every page; agents
+  // and team admins see their own pages and the pages of the teams they see on /teams (an
+  // active membership or a team admin row). RLS admits all of these rows (event_types_select).
   const manage = can(user.role, "pages.manage_all");
+  const readAll = can(user.role, "pages.read_all");
   const rows = await withSessionUser(user, (tx) => tx<Row[]>`
     select et.id, et.name, et.slug, et.language, et.parent_event_type_id, et.is_active, et.is_listed, et.durations,
            et.location_type, et.scheduling_mode, et.team_id, t.name as team_name, t.slug as team_slug,
            et.owner_user_id, u.name as owner_name, u.slug as owner_slug,
-           (select count(*)::int from app.bookings b where b.event_type_id = et.id and b.status in ('confirmed', 'flagged') and b.start_at > now()) as upcoming
+           (select count(*)::int from app.bookings b where b.event_type_id = et.id and b.status in ('confirmed', 'flagged') and b.start_at > now()) as upcoming,
+           (${readAll}::boolean or et.owner_user_id = ${user.id} or (et.team_id is not null and app.is_team_admin(et.team_id))) as upcoming_all
     from app.event_types et
     left join app.teams t on t.id = et.team_id
     left join app.users u on u.id = et.owner_user_id
-    where ${manage ? tx`true` : tx`(et.owner_user_id = ${user.id} or (et.team_id is not null and app.is_team_admin(et.team_id)))`}
+    where ${readAll ? tx`true` : tx`(et.owner_user_id = ${user.id} or (et.team_id is not null and ${teamVisibleTo(tx, user)}))`}
     order by t.name nulls first, u.name nulls first, et.name, et.language
   `);
 
@@ -117,7 +127,7 @@ export default async function EventTypesPage({ searchParams }: { searchParams: P
     g.items.push(r);
     teamGroups.set(r.team_id!, g);
   }
-  // Other users' personal pages (admins only), by owner.
+  // Other users' personal pages (admins and managers), by owner.
   const ownerGroups = new Map<string, { name: string; slug: string; items: Row[] }>();
   for (const r of parents.filter((r) => !r.team_id && r.owner_user_id && r.owner_user_id !== user.id)) {
     const g = ownerGroups.get(r.owner_user_id!) ?? { name: r.owner_name ?? "", slug: r.owner_slug ?? "", items: [] };
@@ -132,7 +142,9 @@ export default async function EventTypesPage({ searchParams }: { searchParams: P
         description={
           manage
             ? "Your booking pages, team pages and other users' pages. Only admins create and change booking pages."
-            : "Your booking pages and your teams' pages. Copy a link to share a page; an admin makes any changes."
+            : readAll
+              ? "Every booking page, by team and owner. Copy a link to share a page; only admins create and change booking pages."
+              : "Your booking pages and the pages of the teams you are on. Copy a link to share a page; an admin makes any changes."
         }
         actions={manage ? <ButtonLink href="/event-types/new">New event type</ButtonLink> : undefined}
       />

@@ -15,7 +15,7 @@ select attempt_no, response_code, error, created_at from app.job_attempts where 
 select source, route, error_name, message, occurrences, last_seen_at from app.error_log where resolved_at is null order by last_seen_at desc limit 50;
 ```
 
-Contents: [Launch cutover](#launch-cutover), [Applying migrations](#applying-migrations-that-lock-busy-tables), [Monitoring](#monitoring), [Offboarding](#offboarding), [Sign in as](#sign-in-as-support), [Blocking time (agents)](#blocking-time-agents), [Booking pages for reps](#booking-pages-for-reps), [Rollback](#rollback), [Restore](#restore), then incident procedures, including [All-day Outlook events on the wrong day](#all-day-outlook-events-on-the-wrong-day).
+Contents: [Launch cutover](#launch-cutover), [Applying migrations](#applying-migrations-that-lock-busy-tables), [Monitoring](#monitoring), [Offboarding](#offboarding), [Sign in as](#sign-in-as-support), [Blocking time (agents)](#blocking-time-agents), [Booking pages for reps](#booking-pages-for-reps), [Promoting a user to admin](#promoting-a-user-to-admin), [Rollback](#rollback), [Restore](#restore), then incident procedures, including [All-day Outlook events on the wrong day](#all-day-outlook-events-on-the-wrong-day).
 
 ---
 
@@ -274,7 +274,12 @@ Agents block time away in Outlook. BTC Scheduler reads every agent's Outlook cal
 
 ## Booking pages for reps
 
-Only admins create, edit, turn on or off and delete booking pages, personal and team pages alike. Agents, managers and team admins see their pages on **Event types** with **Copy link** (and **Copy Spanish link** when a Spanish variant exists); the editor URLs send them back to the list with "Only admins can create or change booking pages." Signed in as a rep you have the rep's role, so do this as yourself. Imported Calendly pages and Admin > Import go-live are unchanged.
+Only admins create, edit, turn on or off and delete booking pages, personal and team pages alike. Everyone else sees **Event types** read-only, with **Copy link** (and **Copy Spanish link** when a Spanish variant exists) on every card and no editor links or **New event type** button:
+
+- Agents, including team admins, see their own pages and the pages of every team where they are an active member or a team admin, the same teams they see on **Teams**. Pages of a team where they are pending or paused are not listed. On a team page, a member who is not its team admin sees only the upcoming bookings they host counted ("N upcoming with you"), because they can read only those bookings.
+- Managers see every page, grouped by team and then by owner, like admins.
+
+The editor URLs send them back to the list with "Only admins can create or change booking pages." Signed in as a rep you have the rep's role, so do this as yourself. Imported Calendly pages and Admin > Import go-live are unchanged.
 
 To create a page for a rep:
 
@@ -286,6 +291,22 @@ To create a page for a rep:
 6. Turn on **Accepting bookings**, save, and send the rep the link from **Public links**. The rep can also copy it from Event types.
 
 To change a rep's page, open **Event types**: admins see every user's personal pages, grouped by owner, and team pages. Every change is audited (`event_type.create` records the owner, `event_type.update` the changed fields) with the admin as the actor.
+
+---
+
+## Promoting a user to admin
+
+API keys and connected apps (OAuth app grants) are checked against their owner's current role on every REST API and MCP request, not when they were created. A user who created keys or connected apps earlier (while they were an admin, or before Integrations became admin-only on 2026-12-03) keeps those tokens until they are revoked or expire: they are refused with `admin_only` while the user is not an admin, but promoting the user to admin re-enables every unrevoked, unexpired API key and app grant they created earlier, at once.
+
+Before promoting someone at **Admin > Users**:
+
+1. Open **Admin > Integrations > Active keys and connections** and find the person's rows in the **User** column.
+2. Revoke every key and app connection that is no longer needed or whose purpose is unclear. A revoked key cannot be restored; the person creates a new one after the promotion if they need it.
+3. Change the role at **Admin > Users** (audited as `user.promote_admin`).
+
+An API key's **Last used** in that table changes only when a request made with it is admitted, so a key that was refused while its owner was not an admin keeps its earlier value (or **Never**).
+
+On 2026-12-03, when Integrations became admin-only, production had no live (unrevoked, unexpired) API keys or app grants owned by non-admins, so the change disabled no token in use.
 
 ---
 

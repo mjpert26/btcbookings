@@ -267,7 +267,7 @@ Only admins can open Settings > Integrations, create or revoke API keys, connect
 
 ### 6.3 Booking pages are managed by admins (2026-12-03)
 
-Only admins create, edit, turn on or off and delete booking pages, with their variants, questions, hosts, reminders and schedule, for personal and team pages alike (capability `pages.manage_all`). The create form has an Owner picker for any active user or a team, and the `event_type.create` audit entry records `ownerUserId`. Agents and managers see their own and their teams' pages read-only on Event types and copy the links; team admins keep membership management but no longer edit their teams' pages. The web actions, the editor pages (`requirePageAdmin()`), and the REST API and MCP page services all refuse other roles, including an admin signed in as an agent. Row-level security on `app.event_types` is unchanged and still admits owners and team admins, so the application check is the control for these writes. Imported pages, Admin > Import go-live and public pages are unchanged. Details: `docs/internal-ui.md`, `docs/api-and-mcp.md`.
+Only admins create, edit, turn on or off and delete booking pages, with their variants, questions, hosts, reminders and schedule, for personal and team pages alike (capability `pages.manage_all`). The create form has an Owner picker for any active user or a team, and the `event_type.create` audit entry records `ownerUserId`. On Event types, agents (team admins included) see their own pages and the pages of the teams they see on /teams (an active membership or a team admin row, `teamVisibleTo()` in `src/server/teams/access.ts`), and managers (`pages.read_all`) see every page grouped by team and owner; both get read-only cards with Copy link and no editor links. The list reads under the user's RLS: `event_types_select` admits owners, managers and admins, team admins and any team member (pending and paused included, so the active-membership rule is applied in the query), and `app.teams` and `app.users` are readable by every employee. A plain member can read only the bookings they host, so their team pages' upcoming count reads "upcoming with you". Team admins keep membership management but no longer edit their teams' pages. The web actions, the editor pages (`requirePageAdmin()`), and the REST API and MCP page services all refuse other roles, including an admin signed in as an agent. Row-level security on `app.event_types` is unchanged and still admits owners and team admins, so the application check is the control for these writes. Imported pages, Admin > Import go-live and public pages are unchanged. Details: `docs/internal-ui.md`, `docs/api-and-mcp.md`.
 
 ### 6.4 Agents see only their own teams (2026-12-03)
 
@@ -277,8 +277,8 @@ On `/teams`, an agent sees only the teams where they have an active `team_member
 
 | Role | Bookings | Booking pages | Teams | Integrations, REST API, MCP |
 |---|---|---|---|---|
-| Agent (`user`) | Their own | Their own and their teams', read-only | Only teams they are an active member or team admin of | No |
-| Manager (`manager`) | All, read-only | All, read-only | All, read-only | No |
+| Agent (`user`) | Their own | Their own and those of teams they are an active member or team admin of, read-only | Only teams they are an active member or team admin of | No |
+| Manager (`manager`) | All, read-only | All, read-only (Event types groups them by team and owner) | All, read-only | No |
 | Admin (`admin`) | All | All; the only role that creates and changes them | All; creates teams and assigns team admins | Yes |
 
 Everyone manages their own availability and time off. Team admins manage their team's members and branding. While an admin is signed in as someone (6.1), that person's role applies.

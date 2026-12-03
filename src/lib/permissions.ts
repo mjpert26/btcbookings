@@ -7,15 +7,17 @@
  *   that uses Settings > Integrations, OAuth consent, the REST API and the MCP server
  *   (canUseIntegrations()).
  * - manager: reads all bookings, booking pages, teams, time off and the audit log; changes
- *   nothing that belongs to others. No Integrations, REST API or MCP.
- * - user (shown as "Agent"): their own bookings, availability and time off; views their own and
- *   their teams' booking pages and copies their links; sees only the teams where they are an
- *   active member or a team admin (src/server/teams/access.ts). No Integrations, REST API or MCP.
+ *   nothing that belongs to others. Event types lists every page read-only, with copy links.
+ *   No Integrations, REST API or MCP.
+ * - user (shown as "Agent"): their own bookings, availability and time off; views their own
+ *   booking pages and the pages of the teams where they are an active member or a team admin,
+ *   and copies their links; sees only those teams (teamVisibleTo() in
+ *   src/server/teams/access.ts). No Integrations, REST API or MCP.
  *
- *   Role     Bookings     Booking pages            Teams                 Integrations, API, MCP
- *   admin    all          all; create and change   all; create and link  yes
- *   manager  all (read)   all (read)               all (read)            no
- *   user     their own    own and teams' (read)    their own teams only  no
+ *   Role     Bookings     Booking pages                Teams                 Integrations, API, MCP
+ *   admin    all          all; create and change       all; create and link  yes
+ *   manager  all (read)   all (read)                   all (read)            no
+ *   user     their own    own and their teams' (read)  their own teams only  no
  *
  * Team admins (app.team_admins) additionally manage their teams' members and branding, but not
  * their teams' booking pages. While an admin is signed in as someone (Sign in as), that person's
@@ -34,7 +36,8 @@ export const CAPABILITIES = {
   "bookings.read_all": ["admin", "manager"],
   /**
    * Read every booking page and team. Without it (agents), the Teams pages list and open only
-   * the teams where the user is an active member or a team admin (src/server/teams/access.ts).
+   * the teams where the user is an active member or a team admin, and Event types lists the
+   * user's own pages and those teams' pages (src/server/teams/access.ts).
    */
   "pages.read_all": ["admin", "manager"],
   /**

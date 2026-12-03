@@ -4,7 +4,8 @@ import { can, type Role } from "@/lib/permissions";
 import type { Tx } from "@/server/db/client";
 
 /**
- * Which teams an employee sees on the internal Teams pages (/teams and /teams/[id]/...).
+ * Which teams an employee sees on the internal Teams pages (/teams and /teams/[id]/...), and
+ * whose booking pages the Event types list shows them.
  *
  * Admins and managers (pages.read_all) see every team. Agents see only the teams where they have
  * an active membership or are a team admin; any other team is not found, so its existence is not

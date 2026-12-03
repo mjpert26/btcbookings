@@ -239,8 +239,8 @@ Roles are global, one per person, and set at **Admin > Users**:
 
 | Role | Bookings | Booking pages | Teams | Integrations, REST API and MCP |
 |---|---|---|---|---|
-| Agent (`user`) | Their own | Their own and their teams' pages, read-only, with **Copy link** | Only the teams where they are an active member or a team admin; any other team is not found | No |
-| Manager (`manager`) | All, read-only | All, read-only | All, read-only | No |
+| Agent (`user`) | Their own | Their own pages and every page of the teams where they are an active member or a team admin, read-only, with **Copy link** | Only the teams where they are an active member or a team admin; any other team is not found | No |
+| Manager (`manager`) | All, read-only | All, read-only, with **Copy link**, grouped by team and owner | All, read-only | No |
 | Admin (`admin`) | All | Create, edit, turn on or off and delete every page, for any active user or team | All; create teams, link queues and Slack, assign team admins | Yes |
 
 Everyone manages their own availability and time off. While an admin is signed in as someone (**Sign in as**), that person's role applies. The rules are in `src/lib/permissions.ts` (capabilities and `canUseIntegrations()`) and `src/server/teams/access.ts` (team visibility); see also [`docs/api-and-mcp.md`](docs/api-and-mcp.md#roles) and [`docs/internal-ui.md`](docs/internal-ui.md). To make someone an admin, any of these works:
@@ -251,7 +251,7 @@ Everyone manages their own availability and time off. While an admin is signed i
 
 Team admins (manage one team's members and settings, but not its booking pages, Salesforce, Slack or queue links) are assigned on the team page.
 
-Only admins create, edit, turn on or off and delete booking pages, personal and team pages alike (**Event types > New event type** has an Owner picker for any active user or team). Agents and managers see their pages on **Event types** and copy their links; the editor URLs send them back to the list with a notice. Reps ask an admin for a new page or a change (`docs/runbook.md`, "Booking pages for reps"). The REST API and MCP page tools follow the same rule.
+Only admins create, edit, turn on or off and delete booking pages, personal and team pages alike (**Event types > New event type** has an Owner picker for any active user or team). On **Event types**, agents (team admins included) see their own pages and the pages of the teams they see on **Teams**, and managers see every page; both get **Copy link** and no editor links, and the editor URLs send them back to the list with a notice. Reps ask an admin for a new page or a change (`docs/runbook.md`, "Booking pages for reps"). The REST API and MCP page tools follow the same rule.
 
 To remove someone's access, deactivate them at **Admin > Users** (or `PATCH /api/v1/users/{id}` with `{"isActive": false}`). See [Operations](#operations).
 

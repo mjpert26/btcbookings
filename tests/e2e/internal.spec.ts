@@ -504,6 +504,38 @@ test.describe("admin returning to a tab", () => {
     });
   }
 
+  test("goes to sign-in when the session was signed out in another tab", async ({ page, context }) => {
+    test.skip(!DB_URL, "E2E_INTERNAL_DATABASE_URL is required to give this test a session of its own");
+    // A session of this test only, so signing it out leaves the shared admin session alone.
+    const token = `e2e-sign-out-${test.info().workerIndex}-${test.info().retry}-${Date.now()}`;
+    const db = postgres(DB_URL!, { max: 1, onnotice: () => {} });
+    try {
+      await db`
+        insert into app.sessions (id, user_id, expires_at)
+        select encode(sha256(convert_to(${token}, 'UTF8')), 'hex'), user_id, now() + interval '1 hour'
+        from app.sessions where id = encode(sha256(convert_to(${ADMIN!}, 'UTF8')), 'hex')
+      `;
+    } finally {
+      await db.end();
+    }
+    await signIn(page, token);
+    await page.clock.install();
+    await go(page, "/admin/settings");
+    const mainNav = page.getByRole("navigation", { name: "Main" });
+    await expect(mainNav.getByRole("link", { name: "Admin" })).toBeVisible();
+
+    const other = await context.newPage();
+    await go(other, "/dashboard");
+    await other.getByRole("button", { name: /Account menu/ }).first().click();
+    await other.getByRole("button", { name: "Sign out" }).click();
+    await other.waitForURL(/\/login/);
+    await other.close();
+
+    await returnToTab(page);
+    await page.waitForURL(/\/login\?returnTo=%2Fadmin%2Fsettings/);
+    await expect(mainNav.getByRole("link", { name: "Admin" })).toHaveCount(0);
+  });
+
   test("does not refresh when nothing changed", async ({ page }) => {
     await page.clock.install();
     await go(page, "/admin/settings");

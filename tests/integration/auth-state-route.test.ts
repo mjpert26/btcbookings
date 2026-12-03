@@ -68,7 +68,7 @@ describe("GET /api/auth/state", () => {
   it("returns only the signed-in user's state, uncached", async () => {
     const admin = await makeUser(sql, { role: "admin" });
     await signIn(admin.id);
-    expect(await state()).toEqual({ status: 200, cacheControl: "no-store", body: { state: `${admin.id}|` } });
+    expect(await state()).toEqual({ status: 200, cacheControl: "no-store", body: { state: `${admin.id}|admin|` } });
   });
 
   it("returns the person and the end of the Sign in as while an admin is signed in as them", async () => {
@@ -78,7 +78,7 @@ describe("GET /api/auth/state", () => {
     const started = await startImpersonation((await getSessionUser())!, agent.id);
     if (!started.ok) throw new Error(started.reason);
     const res = await state();
-    expect(res).toEqual({ status: 200, cacheControl: "no-store", body: { state: `${agent.id}|${started.expiresAt.toISOString()}` } });
+    expect(res).toEqual({ status: 200, cacheControl: "no-store", body: { state: `${agent.id}|user|${started.expiresAt.toISOString()}` } });
     // Nothing else about either user: no names, emails, roles or the admin's id.
     const text = JSON.stringify(res.body);
     expect(Object.keys(res.body as object)).toEqual(["state"]);

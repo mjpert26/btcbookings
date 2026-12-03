@@ -105,29 +105,34 @@ describe("wholeMinutes", () => {
 });
 
 describe("signedInAsState", () => {
-  it("differs between the admin, each person signed in as and each start", () => {
+  it("differs between the admin, each person signed in as, each start and each role", () => {
     const expiresAt = new Date("2026-12-03T16:00:00Z");
-    const asAna = signedInAsState({ id: "ana", impersonator: { expiresAt } });
-    expect(signedInAsState({ id: "admin", impersonator: null })).toBe("admin|");
-    expect(asAna).toBe("ana|2026-12-03T16:00:00.000Z");
-    expect(signedInAsState({ id: "ana", impersonator: { expiresAt: new Date("2026-12-03T16:05:00Z") } })).not.toBe(asAna);
-    expect(signedInAsState({ id: "carla", impersonator: { expiresAt } })).not.toBe(asAna);
+    const asAna = signedInAsState({ id: "ana", role: "user", impersonator: { expiresAt } });
+    expect(signedInAsState({ id: "admin", role: "admin", impersonator: null })).toBe("admin|admin|");
+    expect(asAna).toBe("ana|user|2026-12-03T16:00:00.000Z");
+    expect(signedInAsState({ id: "ana", role: "user", impersonator: { expiresAt: new Date("2026-12-03T16:05:00Z") } })).not.toBe(asAna);
+    expect(signedInAsState({ id: "carla", role: "user", impersonator: { expiresAt } })).not.toBe(asAna);
+    expect(signedInAsState({ id: "ana", role: "manager", impersonator: { expiresAt } })).not.toBe(asAna);
+    expect(signedInAsState({ id: "admin", role: "manager", impersonator: null })).not.toBe("admin|admin|");
   });
 });
 
 describe("signedInAsStateChanged", () => {
-  const current = "admin|";
+  const current = "admin|admin|";
 
-  it("is true only for a state that differs from the tab's own", () => {
-    expect(signedInAsStateChanged(current, "ana|2026-12-03T16:00:00.000Z")).toBe(true);
-    expect(signedInAsStateChanged("ana|2026-12-03T16:00:00.000Z", "admin|")).toBe(true);
-    expect(signedInAsStateChanged("ana|2026-12-03T16:00:00.000Z", "ana|2026-12-03T16:05:00.000Z")).toBe(true);
-    expect(signedInAsStateChanged(current, "admin|")).toBe(false);
+  it("is true for a state that differs from the tab's own", () => {
+    expect(signedInAsStateChanged(current, "ana|user|2026-12-03T16:00:00.000Z")).toBe(true);
+    expect(signedInAsStateChanged("ana|user|2026-12-03T16:00:00.000Z", "admin|admin|")).toBe(true);
+    expect(signedInAsStateChanged("ana|user|2026-12-03T16:00:00.000Z", "ana|user|2026-12-03T16:05:00.000Z")).toBe(true);
+    expect(signedInAsStateChanged(current, "admin|manager|")).toBe(true);
+    expect(signedInAsStateChanged(current, "admin|admin|")).toBe(false);
   });
 
-  it("is false for anything else a check can return", () => {
-    // No session: the next navigation sends the tab to sign-in; a refresh is not needed.
-    expect(signedInAsStateChanged(current, null)).toBe(false);
+  it("is true for null: the session has ended, and the refresh sends the tab to sign-in", () => {
+    expect(signedInAsStateChanged(current, null)).toBe(true);
+  });
+
+  it("is false for anything else a failed or unexpected check can yield", () => {
     for (const reported of [undefined, "", 0, 1, true, {}, [], ["ana|"], { state: "ana|" }]) {
       expect(signedInAsStateChanged(current, reported)).toBe(false);
     }

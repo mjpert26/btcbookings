@@ -21,8 +21,10 @@ const STATE_URL = "/api/auth/state";
  *   one tab reaches the others.
  * - When a tab becomes visible or focused again (at most every 5 seconds, and not while the
  *   browser is offline) it asks GET /api/auth/state who is signed in and refreshes only when
- *   that differs from its own state. This covers changes made while it was in the background
- *   that no tab announced, such as an end recorded on the server.
+ *   that differs from its own state, or when the session has ended (`{ state: null }`), so the
+ *   refresh sends the tab to sign-in. This covers changes made while it was in the background
+ *   that no tab announced, such as an end recorded on the server, a sign-out in another tab or
+ *   a role change.
  *
  * A refresh re-renders the server components and keeps client state. A refresh that fails
  * (offline, a 5xx, a new deployment) makes Next.js reload the whole page, which loses unsaved

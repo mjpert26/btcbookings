@@ -56,21 +56,24 @@ export function minutesLeft(expiresAt: Date, now: Date): number {
 }
 
 /**
- * Identifies who the app is showing in a browser: the effective user and, while an admin is
- * signed in as them, when that ends. Open tabs compare it to notice a Sign in as or Return to
- * admin made in another tab. Holds no secret.
+ * Identifies who the app is showing in a browser: the effective user, their role and, while an
+ * admin is signed in as them, when that ends. Open tabs compare it to notice a Sign in as or
+ * Return to admin made in another tab, and a role change that alters the navigation. Holds no
+ * secret.
  */
-export function signedInAsState(user: { id: string; impersonator: { expiresAt: Date } | null }): string {
-  return `${user.id}|${user.impersonator ? user.impersonator.expiresAt.toISOString() : ""}`;
+export function signedInAsState(user: { id: string; role: Role; impersonator: { expiresAt: Date } | null }): string {
+  return `${user.id}|${user.role}|${user.impersonator ? user.impersonator.expiresAt.toISOString() : ""}`;
 }
 
 /**
- * True when `reported` (the `state` from GET /api/auth/state) is a state other than the tab's
- * own `current`, so the tab must refresh to show who is signed in now. False for anything
- * else, including null (no session) and whatever a failed or unexpected response yields: a
+ * True when `reported` (the `state` from GET /api/auth/state) means the tab must refresh: a
+ * state other than the tab's own `current`, or null, which the endpoint returns when the
+ * session has ended (signed out in another tab, revoked or expired); the refresh then sends
+ * the tab to sign-in. False for anything else that a failed or unexpected response yields: a
  * refresh that fails makes Next.js reload the whole page, which loses unsaved input.
  */
 export function signedInAsStateChanged(current: string, reported: unknown): boolean {
+  if (reported === null) return true;
   return typeof reported === "string" && reported !== "" && reported !== current;
 }
 

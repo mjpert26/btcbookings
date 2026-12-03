@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/Table";
 import { ActionButton } from "@/components/app/ActionButton";
+import { BlockedControl } from "@/components/app/BlockedControl";
 import { formatDateTime } from "@/lib/format";
 import { ROLE_LABEL } from "@/lib/permissions";
 import { disconnectAppAction, revokeMyTokenAction } from "../_actions";
@@ -26,6 +27,8 @@ export default async function IntegrationsPage() {
   const mcpUrl = mcpResource();
   const apiBase = `${env().APP_BASE_URL}/api/v1`;
   const zone = user.timezone;
+  // API keys and connected apps are the person's own: an admin signed in as them cannot change them.
+  const blocked = Boolean(user.impersonator);
 
   return (
     <>
@@ -74,9 +77,13 @@ export default async function IntegrationsPage() {
                       <TD>{formatDateTime(a.connected_at, zone)}</TD>
                       <TD>{a.last_used_at ? formatDateTime(a.last_used_at, zone) : "Never"}</TD>
                       <TD className="text-right">
-                        <ActionButton action={disconnectAppAction} hidden={{ clientId: a.client_id }} size="sm" variant="secondary" pendingLabel="Working…">
-                          Disconnect
-                        </ActionButton>
+                        {blocked ? (
+                          <BlockedControl label="Disconnect" variant="secondary" />
+                        ) : (
+                          <ActionButton action={disconnectAppAction} hidden={{ clientId: a.client_id }} size="sm" variant="secondary" pendingLabel="Working…">
+                            Disconnect
+                          </ActionButton>
+                        )}
                       </TD>
                     </TR>
                   ))}
@@ -98,7 +105,7 @@ export default async function IntegrationsPage() {
                 OpenAPI description: <a className="text-primary underline" href="/api/v1/openapi.json">{`${apiBase}/openapi.json`}</a>
               </p>
             </div>
-            <NewApiKey />
+            <NewApiKey blocked={blocked} />
             {keys.length ? (
               <Table caption="Your API keys">
                 <THead>
@@ -122,9 +129,13 @@ export default async function IntegrationsPage() {
                       <TD>{k.last_used_at ? formatDateTime(k.last_used_at, zone) : "Never"}</TD>
                       <TD>{k.expires_at ? formatDateTime(k.expires_at, zone) : "Never"}</TD>
                       <TD className="text-right">
-                        <ActionButton action={revokeMyTokenAction} hidden={{ tokenId: k.id }} size="sm" variant="secondary" pendingLabel="Working…">
-                          Revoke
-                        </ActionButton>
+                        {blocked ? (
+                          <BlockedControl label="Revoke" variant="secondary" />
+                        ) : (
+                          <ActionButton action={revokeMyTokenAction} hidden={{ tokenId: k.id }} size="sm" variant="secondary" pendingLabel="Working…">
+                            Revoke
+                          </ActionButton>
+                        )}
                       </TD>
                     </TR>
                   ))}

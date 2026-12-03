@@ -1,11 +1,13 @@
 "use client";
 
 import { useActionState, useState } from "react";
+import { IMPERSONATION_BLOCKED } from "@/lib/impersonation";
 import { createApiKeyAction, type NewKeyState } from "../../settings/_actions";
 
 const IDLE: NewKeyState = { status: "idle" };
 
-export function NewApiKey() {
+/** Creates an API key. `blocked` disables the form while an admin is signed in as the user. */
+export function NewApiKey({ blocked = false }: { blocked?: boolean }) {
   const [state, action, pending] = useActionState(createApiKeyAction, IDLE);
   const [copied, setCopied] = useState(false);
   return (
@@ -13,20 +15,32 @@ export function NewApiKey() {
       <form action={action} className="flex flex-col gap-3 sm:flex-row sm:items-end">
         <label className="flex-1 text-sm">
           <span className="block font-semibold text-ink">Key name</span>
-          <input name="name" required maxLength={100} placeholder="For example: n8n workflows" className="mt-1 h-10 w-full rounded-lg border border-border px-3" />
+          <input
+            name="name"
+            required
+            maxLength={100}
+            disabled={blocked}
+            placeholder="For example: n8n workflows"
+            className="mt-1 h-10 w-full rounded-lg border border-border px-3 disabled:opacity-60"
+          />
         </label>
         <label className="text-sm">
           <span className="block font-semibold text-ink">Expires</span>
-          <select name="expires" defaultValue="90" className="mt-1 h-10 rounded-lg border border-border px-3">
+          <select name="expires" defaultValue="90" disabled={blocked} className="mt-1 h-10 rounded-lg border border-border px-3 disabled:opacity-60">
             <option value="30">In 30 days</option>
             <option value="90">In 90 days</option>
             <option value="365">In 1 year</option>
           </select>
         </label>
-        <button type="submit" disabled={pending} className="h-10 rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-60">
+        <button
+          type="submit"
+          disabled={pending || blocked}
+          className="h-10 rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-60"
+        >
           {pending ? "Creating…" : "Create API key"}
         </button>
       </form>
+      {blocked ? <p className="text-xs text-muted">{IMPERSONATION_BLOCKED}</p> : null}
       {state.status === "error" ? (
         <p role="alert" className="text-sm text-danger">
           {state.message}

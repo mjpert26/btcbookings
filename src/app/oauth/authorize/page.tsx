@@ -5,6 +5,7 @@ import { brand } from "@/theme/brand";
 import { getSessionUser } from "@/server/auth/session";
 import { OAuthError, validateAuthorizeRequest } from "@/server/oauth/server";
 import { can, ROLE_LABEL } from "@/lib/permissions";
+import { IMPERSONATION_BLOCKED } from "@/lib/impersonation";
 import { Consent } from "./Consent";
 
 export const metadata: Metadata = { title: "Connect an app" };
@@ -34,10 +35,15 @@ export default async function AuthorizePage({ searchParams }: PageProps<"/oauth/
 
   let request: Awaited<ReturnType<typeof validateAuthorizeRequest>> | null = null;
   let problem: string | null = null;
-  try {
-    request = await validateAuthorizeRequest(params);
-  } catch (err) {
-    problem = err instanceof OAuthError ? err.description : "The authorization request is invalid.";
+  if (user.impersonator) {
+    // An admin signed in as someone cannot connect an app to that person's account.
+    problem = IMPERSONATION_BLOCKED;
+  } else {
+    try {
+      request = await validateAuthorizeRequest(params);
+    } catch (err) {
+      problem = err instanceof OAuthError ? err.description : "The authorization request is invalid.";
+    }
   }
 
   return (

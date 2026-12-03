@@ -52,6 +52,10 @@ const { GET: maintenanceGET } = await import("@/app/api/cron/maintenance/route")
 const { disconnectOutlookAction } = await import("@/app/(app)/dashboard/_actions");
 const { GET: loginGET } = await import("@/app/api/auth/login/route");
 const { GET: callbackGET } = await import("@/app/api/auth/callback/route");
+const { createApiKeyAction, revokeMyTokenAction, disconnectAppAction } = await import("@/app/(app)/settings/_actions");
+const { decideAuthorization } = await import("@/app/oauth/authorize/actions");
+const { createApiKey } = await import("@/server/oauth/server");
+const { createMyApiKey, revokeToken, disconnectApp } = await import("@/server/integrations/admin");
 
 /** Development cookie names (tests do not run with NODE_ENV=production). */
 const SESSION = "btc_session";
@@ -525,5 +529,54 @@ describe("guardrails: Outlook and sign-in", () => {
     const res = await loginGET(new Request("http://localhost:3000/api/auth/login?reconnect=1"));
     expect(res.status).toBe(307);
     expect(await sql`select 1 from app.oauth_states`).toHaveLength(1);
+  });
+});
+
+describe("guardrails: API keys, connected apps and OAuth consent", () => {
+  const blocked = "redirect:/dashboard?error=impersonation_blocked";
+  const message = "Not available while signed in as someone else.";
+
+  it("refuses to create an API key for the person", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    await impersonate(admin.id, agent.id);
+    await expect(createApiKeyAction({ status: "idle" }, form({ name: "Mine now", expires: "30" }))).rejects.toThrow(blocked);
+    // The back-end function refuses too.
+    await expect(createMyApiKey((await getSessionUser())!, "Mine now", 30)).rejects.toThrow(message);
+    expect(await sql`select 1 from app.api_tokens where user_id = ${agent.id}`).toHaveLength(0);
+  });
+
+  it("refuses to revoke the person's API key", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    const existing = await createApiKey(agent.id, "n8n", { expiresInDays: 90 });
+    await impersonate(admin.id, agent.id);
+    await expect(revokeMyTokenAction(IDLE, form({ tokenId: existing.id }))).rejects.toThrow(blocked);
+    await expect(revokeToken((await getSessionUser())!, existing.id)).rejects.toThrow(message);
+    const [key] = await sql<{ revoked: boolean }[]>`select revoked_at is not null as revoked from app.api_tokens where id = ${existing.id}`;
+    expect(key.revoked).toBe(false);
+  });
+
+  it("refuses to disconnect the person's connected apps", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    await sql`insert into app.oauth_clients (client_id, name, redirect_uris, registered_via)
+              values ('claude', 'Claude', ${["https://claude.ai/api/mcp/auth_callback"]}, 'admin')`;
+    await sql`insert into app.api_tokens (user_id, kind, token_hash, prefix, client_id, family_id, expires_at)
+              values (${agent.id}, 'oauth_refresh', ${`rt-${agent.id}`}, 'btc_rt_x', 'claude', gen_random_uuid(), now() + interval '30 days')`;
+    await impersonate(admin.id, agent.id);
+    await expect(disconnectAppAction(IDLE, form({ clientId: "claude" }))).rejects.toThrow(blocked);
+    await expect(disconnectApp((await getSessionUser())!, "claude")).rejects.toThrow(message);
+    const [token] = await sql<{ revoked: boolean }[]>`select revoked_at is not null as revoked from app.api_tokens where user_id = ${agent.id}`;
+    expect(token.revoked).toBe(false);
+  });
+
+  it("refuses OAuth consent: no authorization code and no entry", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    await impersonate(admin.id, agent.id);
+    expect(await decideAuthorization("response_type=code&client_id=claude", "allow")).toEqual({ error: "Not available while signed in as someone else." });
+    expect(await sql`select 1 from app.oauth_codes`).toHaveLength(0);
+    expect(await auditOf("oauth.authorize")).toEqual([]);
   });
 });

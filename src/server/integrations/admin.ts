@@ -3,7 +3,7 @@ import { withUser, type Tx } from "@/server/db/client";
 import { writeAudit } from "@/server/audit";
 import { checkRedirectPattern, checkRedirectUri } from "@/lib/oauth-redirects";
 import { createApiKey, registerClient } from "@/server/oauth/server";
-import type { SessionUser } from "@/server/auth/session";
+import { assertNotImpersonating, type SessionUser } from "@/server/auth/session";
 
 /**
  * Settings behind Settings > Integrations (every user: API keys and connected apps) and
@@ -74,6 +74,7 @@ export async function myIntegrations(user: SessionUser): Promise<{ keys: ApiKeyR
 }
 
 export async function createMyApiKey(user: SessionUser, name: string, expiresInDays: number): Promise<{ key: string; prefix: string }> {
+  assertNotImpersonating(user);
   const label = name.trim().slice(0, 100);
   if (!label) throw new IntegrationError("Name the key so you can recognize it later.");
   const created = await createApiKey(user.id, label, { expiresInDays });
@@ -85,6 +86,7 @@ export async function createMyApiKey(user: SessionUser, name: string, expiresInD
 
 /** Revokes one of the user's API keys, or any token when the user is an admin. */
 export async function revokeToken(user: SessionUser, tokenId: string): Promise<boolean> {
+  assertNotImpersonating(user);
   return withUser(user.id, async (tx) => {
     const rows = await tx<{ id: string; prefix: string; user_id: string }[]>`
       update app.api_tokens set revoked_at = now() where id = ${tokenId} and revoked_at is null returning id, prefix, user_id
@@ -97,6 +99,7 @@ export async function revokeToken(user: SessionUser, tokenId: string): Promise<b
 
 /** Disconnects an app for the user: every token it holds for them stops working. */
 export async function disconnectApp(user: SessionUser, clientId: string): Promise<number> {
+  assertNotImpersonating(user);
   return withUser(user.id, async (tx) => {
     const rows = await tx`
       update app.api_tokens set revoked_at = now()

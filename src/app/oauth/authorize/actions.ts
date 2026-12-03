@@ -1,6 +1,6 @@
 "use server";
 
-import { getSessionUser } from "@/server/auth/session";
+import { assertNotImpersonating, getSessionUser, ImpersonationBlockedError } from "@/server/auth/session";
 import { service } from "@/server/db/client";
 import { writeAudit } from "@/server/audit";
 import { issuer } from "@/server/oauth/config";
@@ -16,6 +16,13 @@ export type ConsentResult = { redirectTo: string } | { error: string };
 export async function decideAuthorization(query: string, decision: "allow" | "deny"): Promise<ConsentResult> {
   const user = await getSessionUser();
   if (!user) return { error: "Your session has expired. Sign in and try again." };
+  // An admin signed in as someone cannot connect an app to that person's account.
+  try {
+    assertNotImpersonating(user);
+  } catch (err) {
+    if (err instanceof ImpersonationBlockedError) return { error: err.message };
+    throw err;
+  }
   let req;
   try {
     req = await validateAuthorizeRequest(new URLSearchParams(query));

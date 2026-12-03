@@ -408,20 +408,21 @@ describe("the maintenance cron with several admins against Admin > Users and API
     await expiredRow(b, target, "row-b");
     await sql`update app.users set role = 'manager' where id = ${x}`;
 
-    // Another transaction briefly holds x, so the deactivation waits on it.
+    // Another transaction briefly holds x, so the deactivation, holding the active admins
+    // (b among them), waits on x; the cron then holds x and waits on b.
     const holder = await hold((tx) => tx`select 1 from app.users where id = ${x} for share`);
     const deactivation = settle(setUserActive({ id: actor }, x, false));
     await lockWaits(1);
     const cron = settle(serviceTx((tx) => closeExpiredImpersonations(tx)));
-    // In id order the deactivation takes x before any other row, so it holds nothing the cron needs.
-    const cronFirst = await settlesBeforeLockWaits(cron, 2);
+    await lockWaits(2);
     await holder.release();
     const [d, c] = await Promise.all([deactivation, cron]);
 
-    expect(cronFirst).toBe(true);
     expect(d.ok, JSON.stringify(d)).toBe(true);
-    expect(c).toEqual({ ok: true, value: 2 });
+    // x's row went with x's sessions; the cron closes b's.
+    expect(c).toEqual({ ok: true, value: 1 });
     expect(await isActive(x)).toBe(false);
+    expect(await impersonationRows()).toBe(1);
   });
 
   it("40 changes and cron runs fired together: never a deadlock", async () => {
@@ -437,4 +438,57 @@ describe("the maintenance cron with several admins against Admin > Users and API
     }
     expect(outcomes).toEqual([]);
   }, 120_000);
+});
+
+describe("deactivating a user while a Sign in as or a role change of that user holds an admin row: no deadlock", () => {
+  let n = 0;
+  async function userWithId(id: string, role: "admin" | "user"): Promise<string> {
+    n++;
+    await sql`insert into app.users (id, email, name, slug, role, timezone)
+              values (${id}, ${`lock-user-${n}@bigthinkcapital.com`}, ${`Lock User ${n}`}, ${`lock-user-${n}`}, ${role}, 'UTC')`;
+    return id;
+  }
+  // The user sorts below both admins, so an id-ordered lock that included it would take it first.
+  const LOW = "00000000-0000-4000-8000-000000000001";
+  const ADMIN_A = "88888888-0000-4000-8000-000000000001";
+  const ADMIN_B = "99999999-0000-4000-8000-000000000001";
+
+  it("a role change through the API queued before the deactivation: both succeed", async () => {
+    const user = await userWithId(LOW, "user");
+    const a = await userWithId(ADMIN_A, "admin");
+    const b = await userWithId(ADMIN_B, "admin");
+    const holdA = await hold((tx) => tx`select 1 from app.users where id = ${a} for share`);
+    const holdUser = await hold((tx) => tx`select 1 from app.users where id = ${user} for share`);
+    const roleChange = settle(updateUser(apiCaller(b), user, { role: "manager" }));
+    await lockWaits(1);
+    const deactivation = settle(setUserActive({ id: a }, user, false));
+    await lockWaits(2);
+    await holdUser.release();
+    await holdA.release();
+    const [r, d] = await Promise.all([roleChange, deactivation]);
+
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    expect(d.ok, JSON.stringify(d)).toBe(true);
+    expect(await isActive(user)).toBe(false);
+  });
+
+  it("a Sign in as of that user waiting on its session row: both succeed", async () => {
+    const user = await userWithId(LOW, "user");
+    const a = await userWithId(ADMIN_A, "admin");
+    const b = await userWithId(ADMIN_B, "admin");
+    const sessionId = await signIn(a);
+    const holdSession = await hold((tx) => tx`select 1 from app.sessions where id = ${sessionId} for update`);
+    // The start holds admin a FOR KEY SHARE and waits for its session row.
+    const start = settle(startImpersonation(asAdmin(a), user));
+    await lockWaits(1);
+    // The deactivation waits for admin a.
+    const deactivation = settle(setUserActive({ id: b }, user, false));
+    await lockWaits(2);
+    await holdSession.release();
+    const [s, d] = await Promise.all([start, deactivation]);
+
+    expect(s.ok, JSON.stringify(s)).toBe(true);
+    expect(d.ok, JSON.stringify(d)).toBe(true);
+    expect(await isActive(user)).toBe(false);
+  });
 });

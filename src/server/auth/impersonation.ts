@@ -24,9 +24,10 @@ import type { Role } from "@/lib/permissions";
  * impersonation rows, so it cannot deadlock with a deactivation: whichever comes second waits.
  * destroySession() follows the same order. A transaction that locks several users rows locks
  * them in one statement in id order, so two of them cannot cross either: the maintenance cron
- * here, setUserActive() (the active admins and the user it changes), and updateUser() and
- * setRoleAction() (the active admins; their UPDATE of the user takes only FOR NO KEY UPDATE,
- * which does not conflict with FOR KEY SHARE).
+ * here, and the active admins in setUserActive(), updateUser() and setRoleAction(). Those three
+ * then lock the user they change only FOR NO KEY UPDATE (an explicit lock or their UPDATE),
+ * which does not conflict with FOR KEY SHARE, so a cron run, a Sign in as or a foreign key
+ * check that holds that user's row never waits for them while they wait for it.
  */
 
 export type StartResult = { ok: true; targetUserId: string; expiresAt: Date } | { ok: false; reason: StartRefusal };

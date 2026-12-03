@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { navFor, navLinks, type Nav } from "@/lib/nav";
+import { activeItem, breadcrumb, navFor, navLinks, type Nav } from "@/lib/nav";
 import { ROLES } from "@/lib/permissions";
 
 /** Each section as { heading, link, groups: [[group label, ...item labels]] }. */
@@ -108,5 +108,84 @@ describe("navLinks", () => {
       ["Time off", ["Admin"]],
       ["Audit log", ["Admin"]],
     ]);
+  });
+});
+
+describe("activeItem", () => {
+  const admin = navFor("admin");
+
+  it.each([
+    ["/dashboard", "dashboard"],
+    ["/bookings", "bookings"],
+    ["/bookings/b1000000-0000-4000-8000-000000000001", "bookings"],
+    ["/event-types/new", "pages"],
+    ["/event-types/e1/variants", "pages"],
+    ["/teams/aaaa/branding", "teams"],
+    ["/availability/", "availability"],
+    ["/admin", "admin"],
+    ["/admin/", "admin"],
+    ["/admin/users", "admin.users"],
+    ["/admin/time-off", "admin.timeOff"],
+    ["/admin/salesforce/jobs", "admin.salesforceJobs"],
+    ["/admin/salesforce/lead-routing", "admin.leadRouting"],
+    ["/admin/salesforce/bulk", "admin.leadRouting"],
+    ["/admin/event-types/e1/salesforce", "admin.leadRouting"],
+    ["/admin/teams/new", "admin.sync"],
+    ["/admin/teams/aaaa/sync", "admin.sync"],
+    ["/admin/teams/aaaa/slack", "admin.sync"],
+  ])("selects the item for %s", (path, id) => {
+    expect(activeItem(admin, path)?.id).toBe(id);
+  });
+
+  it("selects nothing outside the sidebar, and the overview only on itself", () => {
+    for (const path of ["/", "/settings/integrations", "/administrator", "/bookingsx", "/admin/no-such-page"]) {
+      expect(activeItem(admin, path), path).toBeNull();
+    }
+  });
+
+  it("matches only what the role can see", () => {
+    const manager = navFor("manager");
+    expect(activeItem(manager, "/admin/time-off")?.id).toBe("admin.timeOff");
+    expect(activeItem(manager, "/admin/audit")?.id).toBe("admin.audit");
+    expect(activeItem(manager, "/admin")).toBeNull();
+    expect(activeItem(navFor("user"), "/admin/users")).toBeNull();
+    expect(activeItem(navFor("user"), "/teams")?.label).toBe("My teams");
+  });
+});
+
+describe("breadcrumb", () => {
+  it("names the section, the group and the item on admin pages", () => {
+    expect(breadcrumb(navFor("admin"), "/admin/users")).toEqual([
+      { label: "Admin", href: "/admin" },
+      { label: "People", href: null },
+      { label: "Users", href: null },
+    ]);
+  });
+
+  it("links the item from the pages below it", () => {
+    expect(breadcrumb(navFor("admin"), "/admin/teams/aaaa/sync")).toEqual([
+      { label: "Admin", href: "/admin" },
+      { label: "Connections", href: null },
+      { label: "Sync status", href: "/admin/sync" },
+    ]);
+    expect(breadcrumb(navFor("user"), "/bookings/b1")).toEqual([{ label: "Bookings", href: "/bookings" }]);
+  });
+
+  it("shows the overview and main items alone", () => {
+    expect(breadcrumb(navFor("admin"), "/admin")).toEqual([{ label: "Admin", href: null }]);
+    expect(breadcrumb(navFor("user"), "/dashboard")).toEqual([{ label: "Dashboard", href: null }]);
+  });
+
+  it("uses the plain Admin heading for managers", () => {
+    expect(breadcrumb(navFor("manager"), "/admin/audit")).toEqual([
+      { label: "Admin", href: null },
+      { label: "Audit log", href: null },
+    ]);
+  });
+
+  it("names the account pages the role can open, and nothing else", () => {
+    expect(breadcrumb(navFor("admin"), "/settings/integrations")).toEqual([{ label: "API keys and apps", href: null }]);
+    expect(breadcrumb(navFor("user"), "/settings/integrations")).toEqual([]);
+    expect(breadcrumb(navFor("admin"), "/")).toEqual([]);
   });
 });

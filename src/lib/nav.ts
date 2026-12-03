@@ -181,3 +181,73 @@ export function navLinks(nav: Nav): NavLink[] {
   for (const item of nav.account) links.push({ ...item, trail: ["Account"] });
   return links;
 }
+
+/** The path without a query, a fragment or a trailing slash. */
+function normalize(pathname: string): string {
+  const path = pathname.split(/[?#]/)[0] || "/";
+  return path.length > 1 ? path.replace(/\/+$/, "") || "/" : path;
+}
+
+/** True when `path` is `prefix` or a page below it (segment boundary). */
+function under(path: string, prefix: string): boolean {
+  return path === prefix || path.startsWith(`${prefix}/`);
+}
+
+/** How specifically `item` matches `path`: the length of its longest matching prefix, or -1. */
+function matchLength(item: NavItem, path: string): number {
+  if (item.exact) return path === item.href ? item.href.length : -1;
+  return Math.max(-1, ...[item.href, ...(item.also ?? [])].filter((p) => under(path, p)).map((p) => p.length));
+}
+
+type Located = { section: NavSection; group: NavGroup | null; item: NavItem };
+
+/** The sidebar item with the longest matching prefix, with its section and group. */
+function locate(nav: Nav, path: string): Located | null {
+  let best: Located | null = null;
+  let bestLength = -1;
+  for (const section of nav.sections) {
+    const candidates: { group: NavGroup | null; item: NavItem }[] = [
+      ...(section.link ? [{ group: null, item: section.link }] : []),
+      ...section.groups.flatMap((group) => group.items.map((item) => ({ group, item }))),
+    ];
+    for (const candidate of candidates) {
+      const length = matchLength(candidate.item, path);
+      if (length > bestLength) {
+        best = { section, ...candidate };
+        bestLength = length;
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * The sidebar item for a page: the longest path-prefix match, so /admin/salesforce/jobs selects
+ * "Salesforce jobs", /admin selects "Admin" only on the overview itself, and pages without an
+ * item select their parent (/bookings/<id> selects Bookings, /admin/teams/... Sync status).
+ */
+export function activeItem(nav: Nav, pathname: string): NavItem | null {
+  return locate(nav, normalize(pathname))?.item ?? null;
+}
+
+/**
+ * The top bar breadcrumb: section, group and item ("Admin / People / Users"). The item is a link
+ * unless it is the page being shown. Account pages ("API keys and apps") show their own name;
+ * other pages outside the navigation show nothing.
+ */
+export function breadcrumb(nav: Nav, pathname: string): NavCrumb[] {
+  const path = normalize(pathname);
+  const crumb = (item: NavItem): NavCrumb => ({ label: item.label, href: path === item.href ? null : item.href });
+  const found = locate(nav, path);
+  if (found) {
+    const { section, group, item } = found;
+    if (!group) return [crumb(item)];
+    const trail: NavCrumb[] = [];
+    if (section.link) trail.push(crumb(section.link));
+    else if (section.heading) trail.push({ label: section.heading, href: null });
+    if (group.label) trail.push({ label: group.label, href: null });
+    return [...trail, crumb(item)];
+  }
+  const account = nav.account.find((item) => matchLength(item, path) >= 0);
+  return account ? [crumb(account)] : [];
+}

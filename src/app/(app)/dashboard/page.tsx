@@ -3,6 +3,7 @@ import Link from "next/link";
 import { requireUser } from "@/server/auth/session";
 import { env } from "@/server/env";
 import { withSessionUser } from "@/server/db/client";
+import { teamVisibleTo } from "@/server/teams/access";
 import { DashboardHero } from "@/components/app/DashboardHero";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { Badge, StatusBadge } from "@/components/ui/Badge";
@@ -57,8 +58,10 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     const [calendar] = await tx<{ status: string; last_synced_at: Date | null; last_error: string | null; broken_at: Date | null }[]>`
       select status, last_synced_at, last_error, broken_at from app.calendar_connections where user_id = ${user.id}
     `;
-    const teams = await tx<{ id: string; name: string; status: string; source: string }[]>`
-      select t.id, t.name, tm.status, tm.source
+    // Every membership is listed with its status. Agents open only the pages of teams they are an
+    // active member or team admin of (src/server/teams/access.ts); other rows have no link.
+    const teams = await tx<{ id: string; name: string; status: string; source: string; can_open: boolean }[]>`
+      select t.id, t.name, tm.status, tm.source, ${teamVisibleTo(tx, user)} as can_open
       from app.team_members tm join app.teams t on t.id = tm.team_id
       where tm.user_id = ${user.id}
       order by t.name
@@ -189,9 +192,13 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
                 <ul className="divide-y divide-border">
                   {data.teams.map((t) => (
                     <li key={t.id} className="flex items-center justify-between gap-2 px-5 py-3">
-                      <Link href={`/teams/${t.id}`} className="truncate font-medium text-navy hover:text-primary hover:underline">
-                        {t.name}
-                      </Link>
+                      {t.can_open ? (
+                        <Link href={`/teams/${t.id}`} className="truncate font-medium text-navy hover:text-primary hover:underline">
+                          {t.name}
+                        </Link>
+                      ) : (
+                        <span className="truncate font-medium text-navy">{t.name}</span>
+                      )}
                       <span className="flex items-center gap-1.5">
                         {t.source === "queue" ? <Badge>Queue</Badge> : null}
                         <StatusBadge status={t.status} />

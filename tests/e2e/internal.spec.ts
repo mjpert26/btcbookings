@@ -115,10 +115,6 @@ test.describe("regular user", () => {
     await go(page, "/event-types");
     await follow(page, page.getByRole("main").getByRole("link", { name: "Intro call" }), /\/event-types\/[0-9a-f-]{36}$/);
     await visit(page, page.url(), "user-event-type-edit");
-
-    await go(page, "/teams");
-    await follow(page, page.getByRole("main").getByRole("link", { name: "Spanish Desk" }), /\/teams\/[0-9a-f-]{36}$/);
-    await visit(page, page.url(), "user-team-member-view");
   });
 
   test("availability validation and overrides", async ({ page }) => {
@@ -903,6 +899,90 @@ test.describe("manager", () => {
     await expect(main.getByRole("link", { name: "Integrations" })).toHaveCount(0);
     await page.goto("/settings/integrations");
     await expect(page).toHaveURL(/\/dashboard\?error=forbidden/);
+  });
+});
+
+test.describe("teams an agent can see", () => {
+  // The browser logs a console error for every 404 document.
+  test.use({ allowedConsoleErrors: [/status of 404/] });
+
+  const main = (page: Page) => page.getByRole("main");
+
+  /** The paths of the seed's two teams, read from the admin's Teams page (admins see every team). */
+  async function teamPaths(page: Page): Promise<{ funding: string; spanish: string }> {
+    await go(page, "/teams");
+    const href = async (name: string) => (await main(page).getByRole("link", { name }).getAttribute("href")) ?? "";
+    const paths = { funding: await href("Funding Advisors"), spanish: await href("Spanish Desk") };
+    expect(paths.funding).toMatch(/^\/teams\/[0-9a-f-]{36}$/);
+    expect(paths.spanish).toMatch(/^\/teams\/[0-9a-f-]{36}$/);
+    return paths;
+  }
+
+  /** Opens `url` and expects the app's not-found page, which does not name the team. */
+  async function expectNotFound(page: Page, url: string) {
+    const res = await page.goto(url);
+    expect(res?.status(), `${url} status`).toBe(404);
+    await expect(main(page).getByRole("heading", { name: "Not found" })).toBeVisible();
+    await expect(main(page)).not.toContainText("Spanish Desk");
+  }
+
+  test("an agent sees only their teams and gets the not-found page for another team by URL", async ({ page }) => {
+    await signIn(page, ADMIN!);
+    const paths = await teamPaths(page);
+
+    // Ana is the team admin of Funding Advisors and a paused member of Spanish Desk.
+    await signIn(page, USER!);
+    await go(page, "/teams");
+    await expect(main(page).getByRole("link", { name: "Funding Advisors" })).toBeVisible();
+    await expect(main(page).getByText("You manage")).toBeVisible();
+    await expect(main(page).getByText("Spanish Desk")).toHaveCount(0);
+    await page.screenshot({ path: path.join(SHOTS, "user-teams-own-only.png"), fullPage: true });
+
+    // The dashboard still shows her paused membership, without a link to the team page.
+    await go(page, "/dashboard");
+    const yourTeams = page.getByRole("region", { name: "Your teams" });
+    await expect(yourTeams.getByText("Spanish Desk")).toBeVisible();
+    await expect(yourTeams.getByRole("link", { name: "Spanish Desk" })).toHaveCount(0);
+    await expect(yourTeams.getByRole("link", { name: "Funding Advisors" })).toBeVisible();
+
+    await expectNotFound(page, paths.spanish);
+    await expectNotFound(page, `${paths.spanish}/branding`);
+    await page.screenshot({ path: path.join(SHOTS, "user-team-not-found.png"), fullPage: true });
+  });
+
+  test("an admin signed in as an agent or a manager sees what they see", async ({ page }) => {
+    await signIn(page, ADMIN!);
+    const paths = await teamPaths(page);
+
+    // Bob is an active member of Funding Advisors only.
+    await go(page, "/admin/users");
+    await page.getByRole("button", { name: "Sign in as Bob Smith" }).click();
+    await page.waitForURL(/\/dashboard$/);
+    await page.waitForLoadState("networkidle");
+    await go(page, "/teams");
+    await expect(main(page).getByRole("link", { name: "Funding Advisors" })).toBeVisible();
+    await expect(main(page).getByText("Spanish Desk")).toHaveCount(0);
+    await expect(main(page).getByText("You manage")).toHaveCount(0);
+    await follow(page, main(page).getByRole("link", { name: "Funding Advisors" }), /\/teams\/[0-9a-f-]{36}$/);
+    await visit(page, page.url(), "user-team-member-view");
+    await expect(page.getByRole("region", { name: "Your membership" })).toContainText("Active");
+    await expectNotFound(page, paths.spanish);
+
+    await go(page, "/dashboard");
+    await page.getByRole("button", { name: "Return to admin" }).click();
+    await page.waitForURL(/\/admin\/users$/);
+    await page.waitForLoadState("networkidle");
+
+    // Managers keep seeing every team; a team they are not on opens read-only.
+    await page.getByRole("button", { name: "Sign in as Mara Manager" }).click();
+    await page.waitForURL(/\/dashboard$/);
+    await page.waitForLoadState("networkidle");
+    await go(page, "/teams");
+    await expect(main(page).getByRole("link", { name: "Funding Advisors" })).toBeVisible();
+    await follow(page, main(page).getByRole("link", { name: "Spanish Desk" }), /\/teams\/[0-9a-f-]{36}$/);
+    await expect(page.getByText("You are not a member of this team.")).toBeVisible();
+    await page.getByRole("button", { name: "Return to admin" }).click();
+    await page.waitForURL(/\/admin\/users$/);
   });
 });
 

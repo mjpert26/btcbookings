@@ -2,14 +2,16 @@
 
 BTC Scheduler exposes the same capabilities two ways:
 
-- **MCP server** for AI assistants (Claude and other Model Context Protocol clients), at `<APP_BASE_URL>/mcp` (production: `https://book.bigthinkcapital.com/mcp`). Employees normally reach it through the BTC MCP Gateway at `https://mcp.bigthinkcapital.com/mcp`, where it is the system `btc_scheduler`; see [BTC MCP Gateway](#btc-mcp-gateway).
+- **MCP server** for AI assistants (Claude and other Model Context Protocol clients), at `<APP_BASE_URL>/mcp` (production: `https://book.bigthinkcapital.com/mcp`). Admins normally reach it through the BTC MCP Gateway at `https://mcp.bigthinkcapital.com/mcp`, where it is the system `btc_scheduler`; see [BTC MCP Gateway](#btc-mcp-gateway).
 - **REST API** for scripts and automations, at `<APP_BASE_URL>/api/v1`. The description is at `/api/v1/openapi.json`.
 
-Both act as the signed-in user, with that user's current role and permissions. Both use the service layer in `src/server/api/services/`, under row-level security. Every change is recorded in the audit log with its channel (`api` or `mcp`). Bookings scheduled, rescheduled or cancelled through either write exactly one `booking.*` entry each, from the booking engine; see [`audit-log.md`](audit-log.md).
+Both are for admins only (below) and act as the signed-in admin, with that admin's current role and permissions. Both use the service layer in `src/server/api/services/`, under row-level security. Every change is recorded in the audit log with its channel (`api` or `mcp`). Bookings scheduled, rescheduled or cancelled through either write exactly one `booking.*` entry each, from the booking engine; see [`audit-log.md`](audit-log.md).
 
-**Admins only.** Only admins can use either. A request with a valid API key or OAuth access token whose user is not currently an active admin is refused with HTTP 403 and error code `admin_only` (REST: `{ "error": { "code": "admin_only", "message": ... } }`; MCP: `{ "error": "admin_only", "error_description": ... }`, without a `WWW-Authenticate` challenge). The check is in `authenticateBearer()` (`src/server/api/token-auth.ts`), which both endpoints use, and reads the user's role on every request: demoting an admin stops their keys and tokens at once, and promoting them again restores them. Refused requests are neither rate limited nor written to the request log, like requests without a valid token. Settings > Integrations, its actions (`createMyApiKey()`, `revokeToken()`, `disconnectApp()`, which check `app.is_admin()`) and OAuth consent are admin-only as well; the rule is `canUseIntegrations()` in `src/lib/permissions.ts`.
+**Admins only.** Only admins can use either; agents and managers cannot use the REST API or the MCP server at all. A request with a valid API key or OAuth access token whose user is not currently an active admin is refused with HTTP 403 and error code `admin_only` (REST: `{ "error": { "code": "admin_only", "message": ... } }`; MCP: `{ "error": "admin_only", "error_description": ... }`, without a `WWW-Authenticate` challenge). The check is in `authenticateBearer()` (`src/server/api/token-auth.ts`), which both endpoints use, and reads the user's role on every request: demoting an admin stops their keys and tokens at once, and promoting them again restores them. Refused requests are neither rate limited nor written to the request log, like requests without a valid token. Settings > Integrations, its actions (`createMyApiKey()`, `revokeToken()`, `disconnectApp()`, which check `app.is_admin()`) and OAuth consent are admin-only as well; the rule is `canUseIntegrations()` in `src/lib/permissions.ts`.
 
 ## Roles
+
+Only admins reach the REST API and MCP server (see above). Below that gate, the services and tools still check each caller's role, as in this table, and row-level security, so the gate is not the only control.
 
 | Role | Bookings | Booking pages | Users | Audit log |
 |---|---|---|---|---|
@@ -17,7 +19,7 @@ Both act as the signed-in user, with that user's current role and permissions. B
 | Manager (`manager`) | All (read) | All (read) | Directory | Read |
 | Admin (`admin`) | All | All: create (for themselves, any active user with `ownerUserId`, or a team with `teamId`), edit, turn on or off, delete, questions | Add users, change roles, deactivate | Read |
 
-Only admins create or change booking pages; the page services refuse other roles with `403 forbidden` ("Only admins can create or change booking pages."). Team admins also manage their teams' members, but not their teams' pages. The matrix lives in `src/lib/permissions.ts`. Only admins reach the REST API and MCP server (see above); the services and tools still enforce each caller's role and row-level security.
+Only admins create or change booking pages; the page services refuse other roles with `403 forbidden` ("Only admins can create or change booking pages."). Team admins also manage their teams' members, but not their teams' pages. In the web app, agents see only the teams they belong to (`src/server/teams/access.ts`); `list_teams` and `get_team` are reached only by admins, who see every team. The matrix lives in `src/lib/permissions.ts`.
 
 ## MCP server
 
@@ -55,7 +57,9 @@ Streamable HTTP, stateless and JSON-only. `POST /mcp` takes one JSON-RPC message
 
 ### Tools
 
-| Tool | What it does | Role |
+Every caller is an admin (see **Admins only** at the top of this page); the Role column is the check the tool itself applies.
+
+| Tool | What it does | Role (tool check) |
 |---|---|---|
 | `whoami` | The user, role, capabilities and teams | All |
 | `list_bookings`, `get_booking` | Bookings the user may see, with answers and history (the booking's audit entries with field-level changes, read under the caller's row-level security) | All |
@@ -82,14 +86,14 @@ Every role sees the same tool list, and a tool the caller's role may not use is 
 | Auth | Per person (delegated OAuth). The gateway registers itself through dynamic client registration as a public client with PKCE S256 and scope `scheduler`. Nothing is pasted. |
 | Callback allowed here | `https://mcp.bigthinkcapital.com/api/connect/btc_scheduler/callback` (Admin > Integrations > Allowed callback URLs) |
 
-Each person connects their own BTC Scheduler account on the gateway, so tool calls run with that person's role here. The gateway's own grants and tool classifications decide which tools each person may call through it.
+Each admin connects their own BTC Scheduler account on the gateway, so tool calls run as that admin here. A person who is not a BTC Scheduler admin cannot connect (the consent screen says "Only admins can connect apps to BTC Scheduler."), and a connected person who stops being an admin gets 403 `admin_only` on every call. Grant the system on the gateway only to BTC Scheduler admins. The gateway's own grants and tool classifications decide which tools each admin may call through it.
 
 Setup order on the gateway (`/admin/systems/btc_scheduler`):
 
 1. Check this server: the gateway should find the registration, authorization and token endpoints, client authentication `none`, PKCE S256 and scope `scheduler`. Leave the OAuth application form empty.
 2. Connect my account, as a BTC Scheduler admin. The gateway registers itself, exchanges the code and syncs the tools.
 3. Classify each tool (super admin). Reads: `whoami`, `list_*`, `get_*`, `find_available_times`. Writes: `schedule_meeting`, `reschedule_booking`, `create_booking_page`, `update_booking_page`, `add_question`, `update_question`, `add_team_member`, `create_user`. Deletes: `cancel_booking`, `delete_booking_page`, `remove_question`, `set_questions`, `remove_team_member`, `update_user` (it can deactivate a user and revoke their sessions).
-4. Enable the tools and the system, then grant access by role or person.
+4. Enable the tools and the system, then grant access only to the people who are BTC Scheduler admins.
 
 Notes:
 

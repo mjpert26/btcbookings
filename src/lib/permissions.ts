@@ -2,17 +2,26 @@
  * Role-based permissions shared by the web app, the REST API and the MCP server.
  *
  * Global roles:
- * - admin: everything, including Settings > Integrations, the REST API and the MCP server
+ * - admin: everything. The only role that creates, edits, turns on or off and deletes booking
+ *   pages ("pages.manage_all"), for themselves, any active user or any team, and the only role
+ *   that uses Settings > Integrations, OAuth consent, the REST API and the MCP server
  *   (canUseIntegrations()).
- * - manager: reads all bookings, booking pages, teams and the audit log; changes nothing that
- *   belongs to others.
- * - user (shown as "Agent"): their own bookings; views their booking pages and copies their links.
+ * - manager: reads all bookings, booking pages, teams, time off and the audit log; changes
+ *   nothing that belongs to others. No Integrations, REST API or MCP.
+ * - user (shown as "Agent"): their own bookings, availability and time off; views their own and
+ *   their teams' booking pages and copies their links; sees only the teams where they are an
+ *   active member or a team admin (src/server/teams/access.ts). No Integrations, REST API or MCP.
  *
- * Only admins create, edit, turn on or off and delete booking pages ("pages.manage_all"), for
- * themselves, any active user or any team. Team admins (app.team_admins) additionally manage
- * their teams' members, but not their teams' pages. Row-level security enforces data access in
- * the database; these capabilities decide which screens, endpoints and tools are offered and are
- * checked again before every write.
+ *   Role     Bookings     Booking pages            Teams                 Integrations, API, MCP
+ *   admin    all          all; create and change   all; create and link  yes
+ *   manager  all (read)   all (read)               all (read)            no
+ *   user     their own    own and teams' (read)    their own teams only  no
+ *
+ * Team admins (app.team_admins) additionally manage their teams' members and branding, but not
+ * their teams' booking pages. While an admin is signed in as someone (Sign in as), that person's
+ * role applies. Row-level security enforces data access in the database; these capabilities
+ * decide which screens, endpoints and tools are offered and are checked again before every
+ * write.
  */
 
 export const ROLES = ["admin", "manager", "user"] as const;
@@ -23,7 +32,10 @@ export const ROLE_LABEL: Record<Role, string> = { admin: "Admin", manager: "Mana
 export const CAPABILITIES = {
   /** Read every booking, not only the caller's. */
   "bookings.read_all": ["admin", "manager"],
-  /** Read every booking page and team. */
+  /**
+   * Read every booking page and team. Without it (agents), the Teams pages list and open only
+   * the teams where the user is an active member or a team admin (src/server/teams/access.ts).
+   */
   "pages.read_all": ["admin", "manager"],
   /**
    * Create, edit, turn on or off and delete booking pages: anyone's, including teams' pages, and
@@ -40,7 +52,10 @@ export const CAPABILITIES = {
   /** Add and delete time off for any active user. */
   "time_off.manage_all": ["admin"],
   "errors.read": ["admin"],
-  /** OAuth clients, allowed callback URLs, webhooks, and other users' API keys. */
+  /**
+   * Admin > Integrations: OAuth clients, allowed callback URLs, webhooks, and other users' API
+   * keys. An admin's own keys and connected apps are canUseIntegrations().
+   */
   "integrations.manage": ["admin"],
   "salesforce.manage": ["admin"],
   "import.manage": ["admin"],

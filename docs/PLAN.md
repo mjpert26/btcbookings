@@ -95,7 +95,7 @@ All primary keys are UUIDv4. Every table has `created_at` and `updated_at`. RLS 
 
 | Table | Key columns | Notes |
 |---|---|---|
-| `users` | `id`, `entra_oid` (unique), `email` (citext, unique), `name`, `timezone`, `slug` (unique), `languages` (text[], e.g. `{en,es}`), `role` (`user` / `admin`), `photo_url`, `is_active` | `role` is global. Team admin rights live in `team_admins`. |
+| `users` | `id`, `entra_oid` (unique), `email` (citext, unique), `name`, `timezone`, `slug` (unique), `languages` (text[], e.g. `{en,es}`), `role` (`user` / `manager` / `admin`), `photo_url`, `is_active` | `role` is global; `user` is shown as Agent. Team admin rights live in `team_admins`. What each role may do is in `src/lib/permissions.ts` and section 6.5. `timezone` is the zone the slot engine uses for the host's days, including all-day Outlook events (4.1). |
 | `admin_seeds` | `email` | Emails promoted to `admin` on first login and on every login. Seeded from `ADMIN_EMAILS`. |
 | `sessions` | `id` (opaque token hash), `user_id`, `expires_at`, `user_agent`, `ip_hash` | Server-side sessions. Revocable. |
 | `impersonations` | `id` (cookie token hash), `admin_user_id`, `admin_session_id`, `target_user_id`, `started_at`, `expires_at`, `ended_at`, `end_reason` | Admin "Sign in as" (section 6.1). At most 60 minutes, bound to the admin's session. |
@@ -109,7 +109,7 @@ All primary keys are UUIDv4. Every table has `created_at` and `updated_at`. RLS 
 | `availability_schedules` | `id`, `owner_user_id` or `owner_team_id`, `name`, `timezone`, `weekly_rules` (jsonb: per weekday, list of `{start: "09:30", end: "18:30"}`), `is_default` | Default template is America/New_York, 9:30 to 18:30, Monday to Friday. |
 | `availability_overrides` | `schedule_id`, `date`, `intervals` (jsonb, empty means unavailable) | Date-specific overrides. |
 | `user_settings` | `user_id`, `unavailable_show_as` (text[], default `{busy,tentative,oof}`), `default_schedule_id`, `daily_booking_cap` | Per-user setting for which Outlook states block time. |
-| `time_off` | `user_id`, `starts_at`, `ends_at`, `all_day`, `timezone`, `note` (at most 200 characters), `created_by`, `created_at` | Added 2026-11-20. A person's time off, stored as UTC instants; `timezone` is the zone the input was read in. Blocks the person on every page they host. No updates: delete and add again. Users manage their own rows, admins anyone's, managers read all. |
+| `time_off` | `user_id`, `starts_at`, `ends_at`, `all_day`, `timezone`, `note` (at most 200 characters), `created_by`, `created_at` | Added 2026-11-20. A person's time off, stored as UTC instants; `timezone` is the zone the input was read in. Blocks the person on every page they host. Not written to Outlook. No updates: delete and add again. Users manage their own rows, admins anyone's, managers read all. |
 
 ### 3.3 Teams and sync
 
@@ -264,6 +264,24 @@ Admins can sign in as an active agent or manager for at most 60 minutes to suppo
 ### 6.2 Integrations are admin-only (2026-12-03)
 
 Only admins can open Settings > Integrations, create or revoke API keys, connect apps through the OAuth consent screen, and use the REST API and the MCP server. A REST or MCP request made with an API key or OAuth access token whose user is not currently an active admin gets HTTP 403 with error code `admin_only`; the role is read on every request (`authenticateBearer()` in `src/server/api/token-auth.ts`), so demoting an admin stops their tokens at once. The rule is `canUseIntegrations()` in `src/lib/permissions.ts`. Admin > Integrations (`integrations.manage`) is unchanged. Details: `docs/api-and-mcp.md`.
+
+### 6.3 Booking pages are managed by admins (2026-12-03)
+
+Only admins create, edit, turn on or off and delete booking pages, with their variants, questions, hosts, reminders and schedule, for personal and team pages alike (capability `pages.manage_all`). The create form has an Owner picker for any active user or a team, and the `event_type.create` audit entry records `ownerUserId`. Agents and managers see their own and their teams' pages read-only on Event types and copy the links; team admins keep membership management but no longer edit their teams' pages. The web actions, the editor pages (`requirePageAdmin()`), and the REST API and MCP page services all refuse other roles, including an admin signed in as an agent. Row-level security on `app.event_types` is unchanged and still admits owners and team admins, so the application check is the control for these writes. Imported pages, Admin > Import go-live and public pages are unchanged. Details: `docs/internal-ui.md`, `docs/api-and-mcp.md`.
+
+### 6.4 Agents see only their own teams (2026-12-03)
+
+On `/teams`, an agent sees only the teams where they have an active `team_members` row or a `team_admins` row; `/teams/[id]` and its branding page return not found for any other team, so its existence is not revealed. Managers and admins (`pages.read_all`) see every team. RLS still lets every employee read `app.teams`, which public booking pages need, so the rule is applied in the server queries and page guards (`src/server/teams/access.ts`). The dashboard lists all of a user's memberships with their status and links only the teams whose page opens.
+
+### 6.5 Roles (as of 2026-12-03)
+
+| Role | Bookings | Booking pages | Teams | Integrations, REST API, MCP |
+|---|---|---|---|---|
+| Agent (`user`) | Their own | Their own and their teams', read-only | Only teams they are an active member or team admin of | No |
+| Manager (`manager`) | All, read-only | All, read-only | All, read-only | No |
+| Admin (`admin`) | All | All; the only role that creates and changes them | All; creates teams and assigns team admins | Yes |
+
+Everyone manages their own availability and time off. Team admins manage their team's members and branding. While an admin is signed in as someone (6.1), that person's role applies.
 
 ## 7. Phases
 

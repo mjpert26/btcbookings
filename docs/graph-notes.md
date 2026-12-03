@@ -143,7 +143,8 @@ App behavior (`src/server/graph/delta.ts`):
   3.5 to 7 hours of retries, so a Graph outage of a few hours does not leave a booking without
   its event. A throttled job waits at least 60 seconds.
 - `syncCalendarWindow` in `busy.ts` uses plain calendarView (which does support `$select`
-  and `$expand`) to rebuild an arbitrary window, expanding the BtcBookingId property.
+  and `$expand`) to rebuild an arbitrary window, expanding the BtcBookingId property. It stores
+  all-day events at local midnight in `users.timezone`, like the delta sync.
 
 ## 5. getSchedule
 

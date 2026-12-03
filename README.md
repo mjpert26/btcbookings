@@ -134,6 +134,8 @@ Each person sets their hours at **Availability** (`/availability`): weekly hours
 - Blocks cannot end in the past, last more than 366 days, or exceed 100 upcoming blocks per person. There is no edit: delete a block and add a new one. Deleting restores availability immediately.
 - Existing bookings inside a new block are not cancelled or moved. After saving, the page lists the confirmed upcoming bookings inside the block (time and invitee name) so they can be rescheduled; the time-off list keeps showing them under each block.
 - Admins add and delete time off for any active user at **Admin > Time off** (`/admin/time-off`, also linked from each row on **Admin > Users**). Managers can view that page read-only, without notes. Agents manage only their own.
+- Time off is not written to Outlook. For time away that colleagues should also see in Outlook, agents block the time in Outlook instead (an event shown as Busy, Tentative or Out of office, the statuses that block time by default): the app reads it and blocks every page they host. See `docs/runbook.md` ("Blocking time (agents)").
+- All-day Outlook events (out-of-office days, Rippling PTO) block the host's whole local day in their profile time zone (`users.timezone`). Requires migration `20261203170000_busy_blocks_all_day_local_midnight.sql`, which corrects all-day events cached before this change (FB-04, `docs/graph-notes.md`).
 - Every add and delete is audited (`time_off.create`, `time_off.delete`, entity type `time_off`). Requires migration `20261120120000_time_off.sql`.
 
 ## Queue to booking page to Slack sync
@@ -208,7 +210,7 @@ The per-minute crons need the Vercel Pro plan. After a deploy that changes `verc
 
 ## REST API and MCP server
 
-AI assistants connect to the MCP server at `<APP_BASE_URL>/mcp`, usually through the BTC MCP Gateway (`https://mcp.bigthinkcapital.com/mcp`, system `btc_scheduler`), signing in with Microsoft through OAuth 2.1. Scripts use the REST API at `<APP_BASE_URL>/api/v1` with an API key. Both act as the signed-in user with their role.
+AI assistants connect to the MCP server at `<APP_BASE_URL>/mcp`, usually through the BTC MCP Gateway (`https://mcp.bigthinkcapital.com/mcp`, system `btc_scheduler`), signing in with Microsoft through OAuth 2.1. Scripts use the REST API at `<APP_BASE_URL>/api/v1` with an API key. Both are for admins only and act as the signed-in admin.
 
 **Admins only.** Only admins can create API keys, connect apps (OAuth consent) or open **Settings > Integrations**; agents and managers have no Integrations link, the page sends them to the dashboard, and the consent screen tells them only admins can connect apps. Every REST API and MCP request made with a token whose user is not currently an active admin gets HTTP 403 with error code `admin_only`. The role is read on every request, so demoting an admin stops their keys and connected apps at once. No migration or environment variable is involved.
 
@@ -233,7 +235,15 @@ Global admins manage the keys for Resend, Twilio, SendBlue, Slack, Turnstile and
 
 ## Adding an admin
 
-Roles are global: `admin`, `manager` (reads everything, changes nothing that belongs to others) and `user` (shown as Agent). See `src/lib/permissions.ts` and [`docs/api-and-mcp.md`](docs/api-and-mcp.md#roles). To make someone an admin, any of these works:
+Roles are global, one per person, and set at **Admin > Users**:
+
+| Role | Bookings | Booking pages | Teams | Integrations, REST API and MCP |
+|---|---|---|---|---|
+| Agent (`user`) | Their own | Their own and their teams' pages, read-only, with **Copy link** | Only the teams where they are an active member or a team admin; any other team is not found | No |
+| Manager (`manager`) | All, read-only | All, read-only | All, read-only | No |
+| Admin (`admin`) | All | Create, edit, turn on or off and delete every page, for any active user or team | All; create teams, link queues and Slack, assign team admins | Yes |
+
+Everyone manages their own availability and time off. While an admin is signed in as someone (**Sign in as**), that person's role applies. The rules are in `src/lib/permissions.ts` (capabilities and `canUseIntegrations()`) and `src/server/teams/access.ts` (team visibility); see also [`docs/api-and-mcp.md`](docs/api-and-mcp.md#roles) and [`docs/internal-ui.md`](docs/internal-ui.md). To make someone an admin, any of these works:
 
 - Add the email to `ADMIN_EMAILS` in Vercel. It applies at that person's next sign-in.
 - Insert into the seed table (applies at next sign-in): `insert into app.admin_seeds (email) values ('name@bigthinkcapital.com');`
@@ -241,7 +251,7 @@ Roles are global: `admin`, `manager` (reads everything, changes nothing that bel
 
 Team admins (manage one team's members and settings, but not its booking pages, Salesforce, Slack or queue links) are assigned on the team page.
 
-Only admins create, edit, turn on or off and delete booking pages, personal and team pages alike (**Event types > New event type** has an Owner picker for any active user or team). Agents and managers see their pages on **Event types** and copy their links. The REST API and MCP page tools follow the same rule.
+Only admins create, edit, turn on or off and delete booking pages, personal and team pages alike (**Event types > New event type** has an Owner picker for any active user or team). Agents and managers see their pages on **Event types** and copy their links; the editor URLs send them back to the list with a notice. Reps ask an admin for a new page or a change (`docs/runbook.md`, "Booking pages for reps"). The REST API and MCP page tools follow the same rule.
 
 To remove someone's access, deactivate them at **Admin > Users** (or `PATCH /api/v1/users/{id}` with `{"isActive": false}`). See [Operations](#operations).
 

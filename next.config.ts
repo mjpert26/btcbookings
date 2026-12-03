@@ -51,6 +51,8 @@ function legacyHosts(): string[] {
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // The development-only Next.js indicator would cover the sidebar's account menu (bottom left).
+  devIndicators: { position: "bottom-right" },
   async rewrites() {
     return { beforeFiles: [{ source: "/mcp", destination: "/api/mcp" }], afterFiles: [], fallback: [] };
   },

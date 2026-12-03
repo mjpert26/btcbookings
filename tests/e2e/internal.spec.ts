@@ -62,6 +62,11 @@ test.describe("regular user", () => {
   test("Integrations is not offered or reachable, and connecting an app is refused", async ({ page }) => {
     await go(page, "/dashboard");
     await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Integrations" })).toHaveCount(0);
+    // API keys and apps (Settings > Integrations) is in the account menu, for admins only.
+    await page.getByRole("button", { name: /Account menu/ }).click();
+    await expect(page.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "API keys and apps" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await page.goto("/settings/integrations");
     await expect(page).toHaveURL(/\/dashboard\?error=forbidden/);
     // OAuth consent for an MCP client: a plain refusal, with nothing to approve.
@@ -199,9 +204,12 @@ test.describe("admin", () => {
     test(`renders ${url}`, async ({ page }) => visit(page, url, shot));
   }
 
-  test("integrations: the nav link, and an API key created and revoked", async ({ page }) => {
+  test("integrations: the account menu link, and an API key created and revoked", async ({ page }) => {
     await go(page, "/dashboard");
-    await follow(page, page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Integrations" }), /\/settings\/integrations$/);
+    // The sidebar's Integrations is Admin > Integrations; the admin's own keys are in the account menu.
+    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Integrations" })).toHaveAttribute("href", "/admin/integrations");
+    await page.getByRole("button", { name: /Account menu/ }).click();
+    await follow(page, page.getByRole("menuitem", { name: "API keys and apps" }), /\/settings\/integrations$/);
     await visit(page, page.url(), "admin-settings-integrations");
     await page.getByLabel("Key name").fill("E2E workflows");
     await page.getByRole("button", { name: "Create API key" }).click();
@@ -514,8 +522,8 @@ test.describe("admin returning to a tab", () => {
 
     const other = await context.newPage();
     await go(other, "/dashboard");
-    await other.getByRole("button", { name: /Account menu/ }).first().click();
-    await other.getByRole("button", { name: "Sign out" }).click();
+    await other.getByRole("button", { name: /Account menu/ }).click();
+    await other.getByRole("menuitem", { name: "Sign out" }).click();
     await other.waitForURL(/\/login/);
     await other.close();
 
@@ -583,6 +591,10 @@ test.describe("admin signed in as an agent", () => {
     await expect(page.getByRole("button", { name: "Disconnect Outlook" })).toBeDisabled();
     await expect(page.getByText("Not available while signed in as someone else.").first()).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Integrations" })).toHaveCount(0);
+    await page.getByRole("button", { name: /Account menu/ }).click();
+    await expect(page.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "API keys and apps" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await page.goto("/settings/integrations");
     await expect(page).toHaveURL(/\/dashboard\?error=forbidden/);
 
@@ -605,17 +617,28 @@ test.describe("admin signed in as an agent", () => {
   });
 
   test("signed in as a manager, Integrations is not offered or reachable", async ({ page }) => {
+    const openAccountMenu = async () => {
+      await page.getByRole("button", { name: /Account menu/ }).click();
+      await expect(page.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
+    };
     await go(page, "/dashboard");
-    await expect(nav(page).getByRole("link", { name: "Integrations" })).toBeVisible();
+    await openAccountMenu();
+    await expect(page.getByRole("menuitem", { name: "API keys and apps" })).toBeVisible();
+    await page.keyboard.press("Escape");
     await signInAs(page, "Mara Manager");
     await expect(nav(page).getByRole("link", { name: "Audit log" })).toBeVisible();
     await expect(nav(page).getByRole("link", { name: "Integrations" })).toHaveCount(0);
+    await openAccountMenu();
+    await expect(page.getByRole("menuitem", { name: "API keys and apps" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await page.goto("/settings/integrations");
     await expect(page).toHaveURL(/\/dashboard\?error=forbidden/);
     await page.getByRole("button", { name: "Return to admin" }).click();
     await page.waitForURL(/\/admin\/users$/);
     await page.waitForLoadState("networkidle");
-    await expect(nav(page).getByRole("link", { name: "Integrations" })).toBeVisible();
+    await expect(nav(page).getByRole("link", { name: "Integrations" })).toHaveAttribute("href", "/admin/integrations");
+    await openAccountMenu();
+    await expect(page.getByRole("menuitem", { name: "API keys and apps" })).toBeVisible();
   });
 
   test("the banner counts down and stays current across nav-link navigation", async ({ page }) => {
@@ -740,7 +763,8 @@ test.describe("admin signed in as an agent", () => {
     await expect(banner(page)).toContainText("40 min left.");
 
     const returnButton = page.getByRole("button", { name: "Return to admin" });
-    for (let i = 0; i < 5 && !(await returnButton.evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press("Tab");
+    // The sidebar (logo, navigation, account menu) comes before the banner in the tab order.
+    for (let i = 0; i < 20 && !(await returnButton.evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press("Tab");
     await expect(returnButton).toBeFocused();
     await returnButton.evaluate((el) => Object.assign(window, { __e2eReturnButton: el }));
 
@@ -825,8 +849,8 @@ test.describe("admin signed in as an agent", () => {
     await expect(nav(page).getByRole("link", { name: "Admin" })).toHaveCount(0);
     await go(page, "/admin/users");
     await expect(page).toHaveURL(/\/dashboard\?error=forbidden$/);
-    await page.getByRole("button", { name: /Mara Manager/ }).click();
-    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.getByRole("button", { name: /Account menu/ }).click();
+    await page.getByRole("menuitem", { name: "Sign out" }).click();
     await page.waitForURL(/\/admin\/users$/);
     await page.waitForLoadState("networkidle");
     await expect(banner(page)).toHaveCount(0);
@@ -865,6 +889,10 @@ test.describe("manager", () => {
     const main = page.getByRole("navigation", { name: "Main" });
     await expect(main.getByRole("link", { name: "Audit log" })).toBeVisible();
     await expect(main.getByRole("link", { name: "Integrations" })).toHaveCount(0);
+    await page.getByRole("button", { name: /Account menu/ }).click();
+    await expect(page.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "API keys and apps" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await page.goto("/settings/integrations");
     await expect(page).toHaveURL(/\/dashboard\?error=forbidden/);
   });

@@ -52,7 +52,8 @@ export default async function AdminIntegrationsPage() {
               <Row label="Token endpoint" value={meta.token_endpoint} />
               <Row label="Client registration" value={meta.registration_endpoint} />
             </dl>
-            <p className="mt-3 text-xs text-muted">
+            {/* break-words: the callback URL is longer than a phone screen. */}
+            <p className="mt-3 break-words text-xs text-muted">
               Employees reach this server through the BTC MCP Gateway (mcp.bigthinkcapital.com, system btc_scheduler). Keep https://mcp.bigthinkcapital.com/api/connect/btc_scheduler/callback in the allowed callback URLs. Do not attach mcp.bigthinkcapital.com to this project: it is the domain of the gateway.
             </p>
           </CardBody>

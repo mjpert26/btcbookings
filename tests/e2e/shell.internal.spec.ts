@@ -309,4 +309,15 @@ test.describe("narrow screens @mobile", () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), url).toBeLessThanOrEqual(0);
     }
   });
+
+  test("no page in the admin's navigation is wider than the phone @mobile", async ({ page }) => {
+    await signIn(page, ADMIN!);
+    // Admin > Integrations names a callback URL longer than the screen; it must wrap.
+    const urls = ["/admin", "/admin/users", "/admin/time-off", "/admin/home-routing", "/admin/salesforce/lead-routing", "/admin/import",
+      "/admin/integrations", "/admin/sync", "/admin/webhooks", "/admin/settings", "/admin/errors", "/settings/integrations"];
+    for (const url of urls) {
+      await go(page, url);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), url).toBeLessThanOrEqual(0);
+    }
+  });
 });

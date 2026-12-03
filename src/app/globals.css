@@ -255,3 +255,16 @@
     animation: none !important;
   }
 }
+
+/*
+ * Scroll shadows for a vertical scroll area on a white surface (the sidebar navigation): a soft
+ * edge shows at the top or the bottom only while more items lie beyond it. The white covers
+ * scroll with the content and hide each shadow once that end is reached.
+ */
+.btc-scroll-shadows {
+  background:
+    linear-gradient(var(--btc-surface) 30%, transparent) top / 100% 2.5rem no-repeat local,
+    linear-gradient(transparent, var(--btc-surface) 70%) bottom / 100% 2.5rem no-repeat local,
+    linear-gradient(rgb(11 61 102 / 0.14), transparent) top / 100% 0.75rem no-repeat scroll,
+    linear-gradient(transparent, rgb(11 61 102 / 0.14)) bottom / 100% 0.75rem no-repeat scroll;
+}

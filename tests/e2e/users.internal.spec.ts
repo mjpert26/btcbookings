@@ -64,6 +64,27 @@ test("role chips filter the list, show counts and combine with the search", asyn
   await expect(table(page).locator("tbody tr")).toHaveCount(6);
 });
 
+test("at 1280 px the role chips stay on one row beside the search", async ({ page }) => {
+  // 1280 px wide leaves 960 px beside the sidebar. The chips must not wrap inside their box;
+  // when both do not fit, the search moves below the chips instead.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await go(page, "/admin/users");
+  const chipBox = (await chips(page).boundingBox())!;
+  const searchBox = (await page.getByRole("search").boundingBox())!;
+  const firstChip = (await chips(page).getByRole("link").first().boundingBox())!;
+  const lastChip = (await chips(page).getByRole("link").last().boundingBox())!;
+  expect(Math.abs(lastChip.y - firstChip.y), "all chips on one row").toBeLessThan(2);
+  expect(Math.abs(chipBox.y + chipBox.height - (searchBox.y + searchBox.height)), "search on the chips' row").toBeLessThan(2);
+
+  // Narrower (1024 px): the chips still keep one row and the search wraps below them.
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await go(page, "/admin/users");
+  const first = (await chips(page).getByRole("link").first().boundingBox())!;
+  const last = (await chips(page).getByRole("link").last().boundingBox())!;
+  expect(Math.abs(last.y - first.y), "all chips on one row at 1024 px").toBeLessThan(2);
+  expect((await page.getByRole("search").boundingBox())!.y).toBeGreaterThan((await chips(page).boundingBox())!.y + 10);
+});
+
 test("each row shows one visible action and a More actions menu", async ({ page }) => {
   await go(page, "/admin/users");
   await expect(row(page, "Ana Lopez").getByRole("button", { name: "Sign in as Ana Lopez" })).toBeVisible();

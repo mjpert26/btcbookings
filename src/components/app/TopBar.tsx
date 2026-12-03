@@ -80,7 +80,7 @@ export function TopBar({
           <Icon name="search" className="size-4" strokeWidth={2} />
           <span className="hidden truncate sm:inline">Search pages, people and booking pages</span>
           <span className="sr-only sm:hidden">Search pages, people and booking pages</span>
-          <kbd aria-hidden="true" className="ml-auto hidden rounded-md border border-border bg-surface px-1.5 py-0.5 font-sans text-xs text-ink md:inline">
+          <kbd aria-hidden="true" className="ml-auto hidden shrink-0 whitespace-nowrap rounded-md border border-border bg-surface px-1.5 py-0.5 font-sans text-xs text-ink md:inline">
             Ctrl K
           </kbd>
         </button>

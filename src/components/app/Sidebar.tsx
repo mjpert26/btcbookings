@@ -30,7 +30,8 @@ export function Sidebar({ nav, user, myLink }: { nav: Nav; user: AccountUser; my
         <Image src={brand.logo.light.src} alt="" width={brand.logo.light.width} height={brand.logo.light.height} className="h-8 w-auto" loading="eager" />
         <span className="text-xs font-semibold tracking-[0.02em] text-navy">{brand.productName}</span>
       </Link>
-      <nav aria-label="Main" className="-mx-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1 pb-1">
+      {/* On short windows the navigation scrolls; btc-scroll-shadows shows that more items lie above or below. */}
+      <nav aria-label="Main" className="btc-scroll-shadows -mx-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1 pb-1">
         {nav.sections.map((section) => (
           <div key={section.id} className={cn("flex flex-col gap-0.5", section.id !== "main" && "border-t border-border pt-3")}>
             {section.heading ? (

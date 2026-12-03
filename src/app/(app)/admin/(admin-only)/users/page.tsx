@@ -134,7 +134,8 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
           </CardBody>
         </Card>
       ) : null}
-      <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+      {/* The chips and the search share a row when both fit (1280 px with the sidebar); otherwise the search wraps below. */}
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
         <FilterChips
           label="Filter by role"
           param="role"
@@ -142,11 +143,10 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
           params={{ q: q || null }}
           selected={userFilterParam(filter)}
           chips={USER_FILTERS.map((f) => ({ value: userFilterParam(f), label: USER_FILTER_LABEL[f], count: counts[f] }))}
-          className="self-start lg:self-auto"
         />
-        <form method="get" role="search" className="flex items-end gap-2">
+        <form method="get" role="search" className="flex w-full items-end gap-2 sm:w-auto">
           {filter !== "all" ? <input type="hidden" name="role" value={filter} /> : null}
-          <Input label="Search users" name="q" type="search" defaultValue={q} placeholder="Name or email" wrapperClassName="w-full lg:w-72" />
+          <Input label="Search users" name="q" type="search" defaultValue={q} placeholder="Name or email" wrapperClassName="w-full sm:w-64" />
           <Button type="submit" variant="secondary">
             Search
           </Button>

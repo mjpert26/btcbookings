@@ -352,6 +352,37 @@ test.describe("admin", () => {
     await expect(result).toContainText("Duplicate notice: queued (Lead Accepted)");
   });
 
+  test("salesforce partner extras follow the lead mode", async ({ page }) => {
+    // Runs after "salesforce partner extras", which saved the ISO, both email options and recipients.
+    await go(page, "/admin/event-types/e1000000-0000-4000-8000-000000000003/salesforce");
+    const log = page.getByRole("switch", { name: "Log skipped converted Leads in Salesforce" });
+    const meetingBookedHint = page.getByText("Not used with Update the invitee's Lead only: no Lead is created, so this email is never sent.");
+    await log.click();
+    await page.getByRole("button", { name: "Save Salesforce settings" }).click();
+    await expect(page.getByText(/Saved\./)).toBeVisible();
+
+    await page.reload();
+    await page.waitForLoadState("networkidle");
+    await expect(meetingBookedHint).toHaveCount(0);
+    // Update only never creates a Lead, so Meeting Booked cannot be sent. The switch stays
+    // usable so the option can be turned off.
+    await page.getByRole("radio", { name: /Update the invitee's Lead only/ }).check();
+    await expect(meetingBookedHint).toBeVisible();
+    await expect(page.getByRole("switch", { name: "Email the partner when a new Lead is created" })).toBeEnabled();
+
+    // Always create: the log switch is disabled but keeps its stored value, and clearing the
+    // ISO must not block the save.
+    await page.getByRole("radio", { name: /Always create a new Lead/ }).check();
+    await expect(meetingBookedHint).toHaveCount(0);
+    await expect(log).toBeDisabled();
+    await expect(log).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByText("Not used with Always create a new Lead.")).toBeVisible();
+    await page.getByLabel("Lead source (ISO)").fill("");
+    await page.getByRole("button", { name: "Save Salesforce settings" }).click();
+    await expect(page.getByText(/Saved\./)).toBeVisible();
+    await expect(page.getByText("Set the Lead source (ISO) first. The log row records it.")).toHaveCount(0);
+  });
+
   test("variant salesforce inheritance page", async ({ page }) => {
     await visit(page, "/admin/event-types/e1000000-0000-4000-8000-000000000002/salesforce", "admin-sf-variant");
     await expect(page.getByRole("switch", { name: "Override Salesforce settings" })).toBeVisible();

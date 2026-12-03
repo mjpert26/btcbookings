@@ -161,6 +161,7 @@ export function SfSettingsFields({ values, sources, readOnly = false }: { values
   const [ownerMode, setOwnerMode] = useState(values.ownerMode);
   const [leadMode, setLeadMode] = useState(values.leadMode);
   const creates = leadMode === "create";
+  const updateOnly = leadMode === "update_only";
   return (
     <fieldset disabled={readOnly} className="space-y-6">
       <legend className="sr-only">Salesforce lead settings</legend>
@@ -290,13 +291,19 @@ export function SfSettingsFields({ values, sources, readOnly = false }: { values
             />
             {creates ? <p className="mt-1 pl-14 text-xs text-muted">Not used with Always create a new Lead.</p> : null}
           </div>
-          <Switch
-            name="partnerNotifyLeadCreated"
-            label="Email the partner when a new Lead is created"
-            description="Sends the Meeting Booked email (lead, business, host, date and time in Eastern Time). Not sent when an existing Lead was updated, when the booking was skipped, or for reschedules."
-            defaultChecked={values.partnerNotifyLeadCreated}
-            disabled={readOnly}
-          />
+          <div>
+            {/* Not disabled in update_only: the stored value is posted and requires recipients, so the admin must be able to turn it off. */}
+            <Switch
+              name="partnerNotifyLeadCreated"
+              label="Email the partner when a new Lead is created"
+              description="Sends the Meeting Booked email (lead, business, host, date and time in Eastern Time). Not sent when an existing Lead was updated, when the booking was skipped, or for reschedules."
+              defaultChecked={values.partnerNotifyLeadCreated}
+              disabled={readOnly}
+            />
+            {updateOnly ? (
+              <p className="mt-1 pl-14 text-xs text-muted">Not used with Update the invitee&apos;s Lead only: no Lead is created, so this email is never sent.</p>
+            ) : null}
+          </div>
           <Switch
             name="partnerDuplicateCheck"
             label="Check for duplicates and email the partner"

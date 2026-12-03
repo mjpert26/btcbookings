@@ -22,6 +22,7 @@ The public booking engine, the public pages, the REST API and MCP never read or 
 | Partner recipients (To) | 0 to 5 addresses, one per line in the form. At least 1 when either email option is on. |
 | BCC | 0 to 3 addresses, separated by commas. An address already in To is dropped from BCC. |
 | Reply-To | One address or empty. Empty means replies go to the `EMAIL_FROM` mailbox. |
+| Email the partner when a new Lead is created | Never sent with "Update the invitee's Lead only", which never creates a Lead; the form shows a hint in that mode. The switch stays enabled there so the option can be turned off (while it is on, recipients are required). |
 | Log skipped converted Leads | Requires the page's Lead source (ISO), because the log row records it. Stored but not used with "Always create a new Lead" (that mode never skips a converted Lead); there the switch is disabled and the ISO is not required, so clearing the ISO never blocks a save. Switching back to another mode with the option on requires the ISO again. |
 
 Addresses are trimmed, lowercased and deduplicated. The database enforces the same limits with check constraints (`app.is_email_list()`: lowercase, at most 254 characters, one `@` and a dot in the domain), so a direct write cannot store an invalid list or turn an email option on without recipients. Recipient fields are always shown, so their values survive turning an option off.

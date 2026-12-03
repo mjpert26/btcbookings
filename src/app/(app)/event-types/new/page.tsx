@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { requireUser } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { smsChannelsAvailable } from "@/server/sms/readiness";
 import { EventTypeForm } from "../EventTypeForm";
@@ -13,7 +13,7 @@ export const metadata: Metadata = { title: "New event type" };
 export default async function NewEventTypePage({ searchParams }: { searchParams: Promise<{ team?: string }> }) {
   const user = await requireUser();
   const sp = await searchParams;
-  const { teams, schedules } = await withUser(user, async (tx) => ({
+  const { teams, schedules } = await withSessionUser(user, async (tx) => ({
     teams: await manageableTeams(tx),
     schedules: await scheduleOptions(tx, null),
   }));

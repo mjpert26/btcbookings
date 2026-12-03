@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { requireAdmin } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { ISO_FIELD, SF_SETTINGS_OVERRIDE_KEY } from "@/server/salesforce/settings";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card } from "@/components/ui/Card";
@@ -51,7 +51,7 @@ const skipLog = (r: Pick<Row, "log_skipped_converted" | "lead_mode">) => r.log_s
  */
 export default async function LeadRoutingPage() {
   const user = await requireAdmin();
-  const rows = await withUser(user, (tx) => tx<Row[]>`
+  const rows = await withSessionUser(user, (tx) => tx<Row[]>`
     select et.id, et.name, et.language, et.is_active, et.parent_event_type_id,
            (${SF_SETTINGS_OVERRIDE_KEY} = any (et.overrides)) as overrides_sf,
            u.name as owner_name, t.name as team_name,

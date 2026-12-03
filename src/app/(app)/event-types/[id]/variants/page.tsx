@@ -3,7 +3,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { requireUser } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { isUuid } from "@/server/ui/form";
 import { resolveVariant, type EventTypeBundle, type Provenance, type ResolvedEventType } from "@/server/scheduling/resolve";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -117,7 +117,7 @@ export default async function VariantsPage({ params, searchParams }: { params: P
   if (!isUuid(id)) notFound();
   const isAdmin = user.role === "admin";
 
-  const data = await withUser(user, async (tx) => {
+  const data = await withSessionUser(user, async (tx) => {
     if (!(await canWrite(tx, id))) return null;
     const parent = await loadBundle(tx, id);
     if (!parent) return null;

@@ -3,7 +3,7 @@ import Link from "next/link";
 import { DateTime } from "luxon";
 import { z } from "zod";
 import { requireUser } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { LinkTabs } from "@/components/ui/Tabs";
 import { Card } from "@/components/ui/Card";
@@ -50,7 +50,7 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
   const toAt = f.to ? DateTime.fromISO(f.to, { zone }).plus({ days: 1 }).startOf("day").toJSDate() : null;
   const upcoming = f.tab === "upcoming";
 
-  const { rows, eventTypes, total } = await withUser(user, async (tx) => {
+  const { rows, eventTypes, total } = await withSessionUser(user, async (tx) => {
     const where = tx`
       where ${upcoming ? tx`b.end_at >= now()` : tx`b.end_at < now()`}
         ${fromAt ? tx`and b.start_at >= ${fromAt}` : tx``}

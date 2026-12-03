@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { z } from "zod";
 import { requireAdmin } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { listSfLeadJobs, SF_REQUEUE_SPACING_SECONDS, type SfLeadJobView } from "@/server/salesforce/admin";
 import { leadJobResultLines } from "@/server/salesforce/job-result";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -42,7 +42,7 @@ export default async function SfJobsPage({ searchParams }: { searchParams: Promi
   });
 
   // Failed or dead jobs the retry button would re-queue: all of them, or the filtered booking's.
-  const [problems] = await withUser(user, (tx) => tx<{ n: number }[]>`
+  const [problems] = await withSessionUser(user, (tx) => tx<{ n: number }[]>`
     select count(*)::int as n from app.sf_lead_jobs
     where status in ('failed', 'dead') ${f.booking ? tx`and booking_id = ${f.booking}` : tx``}
   `);
@@ -50,7 +50,7 @@ export default async function SfJobsPage({ searchParams }: { searchParams: Promi
   // Display names for the listed jobs (the outbox view carries ids only).
   const bookingIds = [...new Set(jobs.map((j) => j.bookingId).filter((v): v is string => Boolean(v)))];
   const eventTypeIds = [...new Set(jobs.map((j) => j.eventTypeId).filter((v): v is string => Boolean(v)))];
-  const names = await withUser(user, async (tx) => {
+  const names = await withSessionUser(user, async (tx) => {
     const invitees = bookingIds.length
       ? await tx<{ id: string; invitee_name: string }[]>`select id, invitee_name from app.bookings where id = any(${bookingIds}::uuid[])`
       : [];

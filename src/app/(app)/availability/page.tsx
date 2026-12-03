@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { DateTime } from "luxon";
 import { requireUser } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -33,7 +33,7 @@ function timeZones(current: string): string[] {
 export default async function AvailabilityPage() {
   const user = await requireUser();
   const now = new Date();
-  const data = await withUser(user, async (tx) => {
+  const data = await withSessionUser(user, async (tx) => {
     const [schedule] = await tx<{ id: string; timezone: string; weekly_rules: unknown }[]>`
       select id, timezone, weekly_rules from app.availability_schedules where owner_user_id = ${user.id} and is_default
     `;

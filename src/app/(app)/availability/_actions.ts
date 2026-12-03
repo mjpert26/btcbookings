@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireUser } from "@/server/auth/session";
-import { withUser, type Tx } from "@/server/db/client";
+import { withSessionUser, type Tx } from "@/server/db/client";
 import type { ActionState } from "@/lib/form-state";
 import { bool, fail, invalid, isUuid, json, ok, requestIpHash, str, zodFieldErrors } from "@/server/ui/form";
 import { DEFAULT_WEEKLY, intervalListSchema, SHOW_AS_VALUES, timeZoneSchema, weeklyRulesSchema } from "@/lib/availability";
@@ -40,7 +40,7 @@ export async function saveWeeklyAction(_prev: ActionState, fd: FormData): Promis
     return fail("Please fix the highlighted fields.", errors);
   }
   const ipHash = await requestIpHash();
-  await withUser(user, async (tx) => {
+  await withSessionUser(user, async (tx) => {
     const id = await ensureDefaultSchedule(tx, user.id, tz.data);
     const [before] = await tx<{ timezone: string; weekly_rules: unknown }[]>`
       select timezone, weekly_rules from app.availability_schedules where id = ${id}
@@ -74,7 +74,7 @@ export async function addOverrideAction(_prev: ActionState, fd: FormData): Promi
   const parsed = overrideSchema.safeParse({ date: str(fd, "date"), intervals: json(fd, "intervals") ?? [] });
   if (!parsed.success) return invalid(parsed.error);
   const ipHash = await requestIpHash();
-  await withUser(user, async (tx) => {
+  await withSessionUser(user, async (tx) => {
     const id = await ensureDefaultSchedule(tx, user.id, user.timezone);
     const { date, intervals } = parsed.data;
     const [prev] = await tx<{ intervals: unknown }[]>`
@@ -105,7 +105,7 @@ export async function removeOverrideAction(_prev: ActionState, fd: FormData): Pr
   const id = str(fd, "overrideId");
   if (!isUuid(id)) return fail("Invalid override.");
   const ipHash = await requestIpHash();
-  const removed = await withUser(user, async (tx) => {
+  const removed = await withSessionUser(user, async (tx) => {
     const rows = await tx<{ schedule_id: string; date: string; intervals: unknown }[]>`
       delete from app.availability_overrides where id = ${id} returning schedule_id, date::text as date, intervals
     `;
@@ -161,7 +161,7 @@ export async function saveSettingsAction(_prev: ActionState, fd: FormData): Prom
   if (!parsed.success) return invalid(parsed.error);
   const s = parsed.data;
   const ipHash = await requestIpHash();
-  await withUser(user, async (tx) => {
+  await withSessionUser(user, async (tx) => {
     const [prev] = await tx<PreferenceColumns[]>`
       select unavailable_show_as, daily_booking_cap, outlook_conflict_policy, notify_host_by_email, sms_phone
       from app.user_settings where user_id = ${user.id}
@@ -217,7 +217,7 @@ export async function addTimeOffAction(_prev: ActionState, fd: FormData): Promis
   const user = await requireUser();
   const input = timeOffFormValues(fd);
   const ipHash = await requestIpHash();
-  const res = await withUser(user, (tx) => createTimeOff(tx, { actorUserId: user.id, userId: user.id, input, ipHash }));
+  const res = await withSessionUser(user, (tx) => createTimeOff(tx, { actorUserId: user.id, userId: user.id, input, ipHash }));
   if (!res.ok) return fail(res.message, res.errors);
   revalidatePath("/availability");
   return timeOffSavedState(res.block.id, res.overlapping, res.block.timezone);
@@ -229,7 +229,7 @@ export async function deleteTimeOffAction(_prev: ActionState, fd: FormData): Pro
   const id = str(fd, "timeOffId");
   if (!isUuid(id)) return fail("Invalid time off.");
   const ipHash = await requestIpHash();
-  const removed = await withUser(user, (tx) => deleteTimeOff(tx, { actorUserId: user.id, id, userId: user.id, ipHash }));
+  const removed = await withSessionUser(user, (tx) => deleteTimeOff(tx, { actorUserId: user.id, id, userId: user.id, ipHash }));
   revalidatePath("/availability");
   // A block already deleted elsewhere (another tab or another admin) is reported as done
   // so the stale row disappears on refresh instead of failing silently.

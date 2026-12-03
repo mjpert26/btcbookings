@@ -5,7 +5,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAdmin } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { withAuditContext, writeAudit } from "@/server/audit";
 import { decideLinkRequest, linkDecisionSchema } from "@/server/auth/link-requests";
 import { ForbiddenError, setUserActive, type SetUserActiveResult } from "@/server/auth/admin";
@@ -27,7 +27,7 @@ export async function setRoleAction(_prev: ActionState, fd: FormData): Promise<A
   const { userId, role } = parsed.data;
   const ipHash = await requestIpHash();
 
-  const res = await withUser(user, async (tx) => {
+  const res = await withSessionUser(user, async (tx) => {
     // Lock admin rows so two concurrent demotions cannot remove the last admin.
     const admins = await tx<{ id: string }[]>`select id from app.users where role = 'admin' and is_active for update`;
     const [target] = await tx<{ id: string; email: string; role: string; name: string }[]>`select id, email, role, name from app.users where id = ${userId}`;
@@ -99,7 +99,7 @@ export async function decideLinkRequestAction(_prev: ActionState, fd: FormData):
   const parsed = linkDecisionSchema.safeParse({ requestId: str(fd, "requestId"), decision: str(fd, "decision") });
   if (!parsed.success) return fail("Invalid request.");
   const ipHash = await requestIpHash();
-  const res = await withAuditContext({ ipHash }, () => withUser(user, (tx) => decideLinkRequest(tx, user.id, parsed.data)));
+  const res = await withAuditContext({ ipHash }, () => withSessionUser(user, (tx) => decideLinkRequest(tx, user.id, parsed.data)));
   if (!res.ok) return fail(res.error);
   revalidatePath("/admin/users");
   return ok(res.message);

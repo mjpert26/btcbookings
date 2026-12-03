@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { requireUser } from "@/server/auth/session";
-import { service, withUser } from "@/server/db/client";
+import { service, withSessionUser } from "@/server/db/client";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -16,7 +16,7 @@ const SOURCE_LABELS: Record<string, string> = {
 
 export default async function TeamsPage() {
   const user = await requireUser();
-  const teams = await withUser(user, (tx) => tx<
+  const teams = await withSessionUser(user, (tx) => tx<
     { id: string; name: string; slug: string; description: string | null; membership_source: string; my_status: string | null; is_team_admin: boolean }[]
   >`
     select t.id, t.name, t.slug, t.description, t.membership_source,

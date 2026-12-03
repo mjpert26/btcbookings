@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireAdmin, type SessionUser } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { previewChannel, SlackAdminError, type PreviewResult } from "@/server/slack/admin";
 import { SLACK_NOT_CONFIGURED_MESSAGE, SlackNotConfiguredError } from "@/server/slack/client";
 import { IntegrationSettingUnavailableError } from "@/server/settings/integrations";
@@ -70,7 +70,7 @@ async function loadPreview(user: SessionUser, channelConfigId: string): Promise<
     const result = await previewChannel(user.id, channelConfigId);
     const ids = [...result.wouldAdd, ...result.wouldRemove, ...result.protectedKept, ...result.unresolved].map((m) => m.teamMemberId);
     const rows = ids.length
-      ? await withUser(user, (tx) => tx<{ id: string; name: string }[]>`
+      ? await withSessionUser(user, (tx) => tx<{ id: string; name: string }[]>`
           select tm.id, u.name from app.team_members tm join app.users u on u.id = tm.user_id where tm.id = any(${ids}::uuid[])
         `)
       : [];
@@ -90,7 +90,7 @@ export default async function TeamSlackPage({ params, searchParams }: { params: 
   if (!isUuid(id)) notFound();
   const previewId = sp.preview && isUuid(sp.preview) ? sp.preview : null;
 
-  const data = await withUser(user, async (tx) => {
+  const data = await withSessionUser(user, async (tx) => {
     const [team] = await tx<{ id: string; name: string }[]>`select id, name from app.teams where id = ${id}`;
     if (!team) return null;
     const channels = await tx<Channel[]>`

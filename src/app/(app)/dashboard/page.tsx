@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { requireUser } from "@/server/auth/session";
 import { env } from "@/server/env";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { DashboardHero } from "@/components/app/DashboardHero";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { Badge, StatusBadge } from "@/components/ui/Badge";
@@ -33,7 +33,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const user = await requireUser();
   const sp = await searchParams;
 
-  const data = await withUser(user, async (tx) => {
+  const data = await withSessionUser(user, async (tx) => {
     const upcoming = await tx<Upcoming[]>`
       select b.id, b.start_at, b.end_at, b.status, b.invitee_name, b.location_type, et.name as event_type_name
       from app.bookings b

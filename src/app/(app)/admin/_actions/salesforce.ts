@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAdmin, type SessionUser } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import {
   applySfSettingsBulk,
   getSfSettings,
@@ -83,7 +83,7 @@ const settingsSchema = z
 
 /** Question keys a mapping may refer to: the variant's own questions, or the parent's when inherited. */
 async function questionSources(user: SessionUser, eventTypeId: string, parentId: string | null): Promise<Set<string>> {
-  return withUser(user, async (tx) => {
+  return withSessionUser(user, async (tx) => {
     let owner = eventTypeId;
     if (parentId) {
       const [et] = await tx<{ overrides: string[] }[]>`select overrides from app.event_types where id = ${eventTypeId}`;

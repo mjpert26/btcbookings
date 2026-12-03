@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { requireAdmin } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { SF_SETTINGS_OVERRIDE_KEY } from "@/server/salesforce/settings";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Badge } from "@/components/ui/Badge";
@@ -17,7 +17,7 @@ export const metadata: Metadata = { title: "Salesforce settings in bulk" };
  */
 export default async function BulkSfSettingsPage() {
   const user = await requireAdmin();
-  const { owners, teams, counts } = await withUser(user, async (tx) => {
+  const { owners, teams, counts } = await withSessionUser(user, async (tx) => {
     const owners = await tx<{ id: string; name: string; pages: number }[]>`
       select u.id, u.name, count(*)::int as pages
       from app.event_types et join app.users u on u.id = et.owner_user_id

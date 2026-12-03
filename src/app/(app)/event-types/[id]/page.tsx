@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { isUuid } from "@/server/ui/form";
 import { resolveVariant } from "@/server/scheduling/resolve";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -27,7 +27,7 @@ export default async function EditEventTypePage({ params, searchParams }: { para
   const sp = await searchParams;
   if (!isUuid(id)) notFound();
 
-  const data = await withUser(user, async (tx) => {
+  const data = await withSessionUser(user, async (tx) => {
     if (!(await canWrite(tx, id))) return null;
     const bundle = await loadBundle(tx, id);
     if (!bundle) return null;

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireAdmin } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { isUuid } from "@/server/ui/form";
 import { resolveVariant } from "@/server/scheduling/resolve";
 import { getSfSettings, type SfSettingsDto } from "@/server/salesforce/admin";
@@ -48,7 +48,7 @@ export default async function SalesforceSettingsPage({ params }: { params: Promi
   const { id } = await params;
   if (!isUuid(id)) notFound();
 
-  const data = await withUser(user, async (tx) => {
+  const data = await withSessionUser(user, async (tx) => {
     const bundle = await loadBundle(tx, id);
     if (!bundle) return null;
     const parent = bundle.eventType.parent_event_type_id ? await loadBundle(tx, bundle.eventType.parent_event_type_id) : null;

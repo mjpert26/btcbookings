@@ -1,15 +1,18 @@
 import "server-only";
 import postgres from "postgres";
 import { env } from "@/server/env";
+import type { SessionUser } from "@/server/auth/session";
 
 /**
  * Database access.
  *
  * - `withUser(actor, fn)` runs `fn` in a transaction as the RLS-restricted `app_user` role
  *   with the user's id in `request.jwt.claims`. Use it for every request made on behalf of a
- *   signed-in employee. Web code passes the `SessionUser` itself: when an admin is signed in
- *   as the user ("Sign in as"), every audit entry written in the transaction then records
- *   the admin in `app.audit_log.impersonator_user_id`.
+ *   signed-in employee. When the actor is a `SessionUser` and an admin is signed in as the
+ *   user ("Sign in as"), every audit entry written in the transaction records the admin in
+ *   `app.audit_log.impersonator_user_id`.
+ * - `withSessionUser(user, fn)` is the same for web code (src/app), and takes only the
+ *   `SessionUser`, so the compiler refuses a bare id there.
  * - `service()` returns the owner connection, which bypasses RLS. Only modules under
  *   src/server that act for no signed-in user (webhooks, cron jobs, the public booking
  *   engine, sign-in itself) may use it.
@@ -77,6 +80,15 @@ export async function withUser<T>(actor: DbActor, fn: (tx: Tx) => Promise<T>): P
     await tx`set local role app_user`;
     return fn(tx);
   })) as T;
+}
+
+/**
+ * withUser() for web code: takes only the signed-in user (requireUser() and friends), so an
+ * admin who is signed in as that user is recorded on every audit entry the transaction writes.
+ * Code under src/app must use this; ESLint refuses importing withUser() there.
+ */
+export function withSessionUser<T>(user: SessionUser, fn: (tx: Tx) => Promise<T>): Promise<T> {
+  return withUser(user, fn);
 }
 
 export async function serviceTx<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {

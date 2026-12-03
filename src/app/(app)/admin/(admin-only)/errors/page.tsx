@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { z } from "zod";
 import { requireCapability } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { countUnresolvedErrors, ERROR_STATUSES, listErrors } from "@/server/errors/admin";
 import { ERROR_SOURCES } from "@/server/errors/sanitize";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -43,7 +43,7 @@ export default async function ErrorsPage({ searchParams }: { searchParams: Promi
   const f = filters.parse({ source: raw.source || undefined, status: raw.status || undefined, page: raw.page || undefined });
   const zone = user.timezone;
 
-  const { rows, unresolved } = await withUser(user, async (tx) => ({
+  const { rows, unresolved } = await withSessionUser(user, async (tx) => ({
     rows: await listErrors(tx, { source: f.source, status: f.status, limit: PAGE + 1, offset: (f.page - 1) * PAGE }),
     unresolved: await countUnresolvedErrors(tx),
   }));

@@ -4,7 +4,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import type { ActionState } from "@/lib/form-state";
 import { fail, isUuid, ok, requestIpHash, str } from "@/server/ui/form";
 import { createTimeOff, deleteTimeOff } from "@/server/time-off";
@@ -17,7 +17,7 @@ export async function adminAddTimeOffAction(_prev: ActionState, fd: FormData): P
   if (!isUuid(userId)) return fail("Choose a person.");
   const input = timeOffFormValues(fd);
   const ipHash = await requestIpHash();
-  const res = await withUser(admin, (tx) => createTimeOff(tx, { actorUserId: admin.id, userId, input, ipHash }));
+  const res = await withSessionUser(admin, (tx) => createTimeOff(tx, { actorUserId: admin.id, userId, input, ipHash }));
   if (!res.ok) return fail(res.message, res.errors);
   revalidatePath("/admin/time-off");
   return timeOffSavedState(res.block.id, res.overlapping, res.block.timezone);
@@ -29,7 +29,7 @@ export async function adminDeleteTimeOffAction(_prev: ActionState, fd: FormData)
   const id = str(fd, "timeOffId");
   if (!isUuid(id)) return fail("Invalid time off.");
   const ipHash = await requestIpHash();
-  const removed = await withUser(admin, (tx) => deleteTimeOff(tx, { actorUserId: admin.id, id, ipHash }));
+  const removed = await withSessionUser(admin, (tx) => deleteTimeOff(tx, { actorUserId: admin.id, id, ipHash }));
   revalidatePath("/admin/time-off");
   // A block already deleted elsewhere (another tab or another admin) is reported as done
   // so the stale row disappears on refresh instead of failing silently.

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { isUuid } from "@/server/ui/form";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
@@ -65,7 +65,7 @@ export default async function BookingDetailPage({ params }: { params: Promise<{ 
   if (!isUuid(id)) notFound();
   const isAdmin = user.role === "admin";
 
-  const data = await withUser(user, async (tx) => {
+  const data = await withSessionUser(user, async (tx) => {
     const [b] = await tx<Booking[]>`
       select b.id, b.event_type_id, et.name as event_type_name, b.language, b.status, b.start_at, b.end_at,
              b.invitee_name, b.invitee_email, b.invitee_phone, b.invitee_timezone, b.location_type, b.location_detail,

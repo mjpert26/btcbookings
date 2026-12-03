@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { requireUser } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Badge } from "@/components/ui/Badge";
 import { ButtonLink } from "@/components/ui/Button";
@@ -75,7 +75,7 @@ function EventTypeCard({ et, variants, publicPath }: { et: Row; variants: Row[];
 export default async function EventTypesPage({ searchParams }: { searchParams: Promise<{ deleted?: string }> }) {
   const user = await requireUser();
   const sp = await searchParams;
-  const rows = await withUser(user, (tx) => tx<Row[]>`
+  const rows = await withSessionUser(user, (tx) => tx<Row[]>`
     select et.id, et.name, et.slug, et.language, et.parent_event_type_id, et.is_active, et.is_listed, et.durations,
            et.location_type, et.scheduling_mode, et.team_id, t.name as team_name, t.slug as team_slug,
            (select count(*)::int from app.bookings b where b.event_type_id = et.id and b.status in ('confirmed', 'flagged') and b.start_at > now()) as upcoming

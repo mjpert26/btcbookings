@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { DateTime } from "luxon";
 import { requireCapability } from "@/server/auth/session";
-import { withUser } from "@/server/db/client";
+import { withSessionUser } from "@/server/db/client";
 import { bookingsInsideBlocks, listTimeOff, timeOffZone, type OverlappingBooking } from "@/server/time-off";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
@@ -27,7 +27,7 @@ export default async function AdminTimeOffPage({ searchParams }: { searchParams:
   const selected = typeof raw === "string" && isUuid(raw) ? raw : null;
   const now = new Date();
 
-  const data = await withUser(viewer, async (tx) => {
+  const data = await withSessionUser(viewer, async (tx) => {
     const users = await tx<{ id: string; name: string; email: string }[]>`
       select id, name, email from app.users where is_active order by name, email limit 1000
     `;

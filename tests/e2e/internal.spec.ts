@@ -522,7 +522,7 @@ test.describe("admin returning to a tab", () => {
 test.describe("admin signed in as an agent", () => {
   test.beforeEach(async ({ page }) => signIn(page, ADMIN!));
 
-  const banner = (page: Page) => page.getByRole("status").filter({ hasText: "You're signed in as" });
+  const banner = (page: Page) => page.getByRole("region", { name: "Signed in as" });
   const nav = (page: Page) => page.getByRole("navigation", { name: "Main" });
 
   /** Admin > Users > Sign in as `name`; waits for the dashboard. */
@@ -551,7 +551,7 @@ test.describe("admin signed in as an agent", () => {
     await page.waitForURL(/\/dashboard$/);
     await page.waitForLoadState("networkidle");
 
-    const banner = page.getByRole("status").filter({ hasText: "You're signed in as Ana Lopez (Agent)." });
+    const banner = page.getByRole("region", { name: "Signed in as" }).filter({ hasText: "You're signed in as Ana Lopez (Agent)." });
     await expect(banner).toContainText("Changes are recorded under your name.");
     await expect(banner).toContainText(/\d+ min left\./);
     // Ana's navigation and account: no Admin link.
@@ -575,7 +575,7 @@ test.describe("admin signed in as an agent", () => {
     await page.getByRole("button", { name: "Return to admin" }).click();
     await page.waitForURL(/\/admin\/users$/);
     await page.waitForLoadState("networkidle");
-    await expect(page.getByRole("status").filter({ hasText: "You're signed in as" })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Signed in as" })).toHaveCount(0);
 
     // The change is recorded under the admin's name.
     await go(page, "/admin/audit?action=availability.override_set");
@@ -592,6 +592,52 @@ test.describe("admin signed in as an agent", () => {
     // Layouts do not re-render on client-side navigation; the banner keeps counting.
     await follow(page, nav(page).getByRole("link", { name: "Bookings" }), /\/bookings$/);
     await expect(banner(page)).toContainText("10 min left.");
+  });
+
+  test("the banner is a landmark; only its sentence is live, and the minutes are announced at 5 and 1", async ({ page }) => {
+    const intro = "You're signed in as Ana Lopez (Agent). Changes are recorded under your name.";
+    /**
+     * The banner's text, by the live region it is in: `status` (any live region except the
+     * visually hidden warning), `warning` (the warning) and `quiet` (none). Also the number of
+     * live regions in the banner.
+     */
+    const byLiveRegion = () =>
+      page.evaluate(() => {
+        const region = document.querySelector('[role="region"][aria-label="Signed in as"]')!;
+        const LIVE = '[role="status"], [role="alert"], [role="log"], [role="timer"], [role="marquee"], [aria-live]';
+        const out = { status: "", warning: "", quiet: "", liveRegions: region.querySelectorAll(LIVE).length };
+        const walker = document.createTreeWalker(region, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const live = node.parentElement!.closest(LIVE);
+          const key = !live ? "quiet" : live.classList.contains("sr-only") && live.getAttribute("aria-live") === "polite" ? "warning" : "status";
+          out[key] += ` ${node.textContent}`;
+        }
+        for (const key of ["status", "warning", "quiet"] as const) out[key] = out[key].replace(/\s+/g, " ").trim();
+        return out;
+      });
+
+    await page.clock.install();
+    await signInAs(page, "Ana Lopez");
+    await expect(banner(page).getByRole("status")).toHaveText(intro);
+    await expect(banner(page)).toContainText(`${intro} 60 min left.`);
+    expect(await byLiveRegion()).toEqual({ status: intro, warning: "", quiet: "60 min left. Return to admin", liveRegions: 2 });
+
+    for (const [forward, minutes, warning] of [
+      ["50:00", 10, ""],
+      ["05:00", 5, "5 min left."],
+      ["01:00", 4, ""],
+      ["03:00", 1, "1 min left."],
+    ] as const) {
+      await page.clock.fastForward(forward);
+      await expect(banner(page)).toContainText(`${intro} ${minutes} min left.`);
+      expect(await byLiveRegion()).toEqual({ status: intro, warning, quiet: `${minutes} min left. Return to admin`, liveRegions: 2 });
+    }
+
+    // The same sentence and button at phone width, without widening the page.
+    await page.setViewportSize({ width: 320, height: 740 });
+    await expect(banner(page)).toContainText(`${intro} 1 min left.`);
+    expect(await banner(page).evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await expect(banner(page).getByRole("button", { name: "Return to admin" })).toBeInViewport();
   });
 
   test("after the hour, the app is the admin again without a reload", async ({ page }) => {

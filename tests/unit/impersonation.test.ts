@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   canBeImpersonated,
+  impersonationBannerIntro,
   impersonationBannerText,
   impersonationRefusal,
   minutesLeft,
+  minutesLeftWarning,
   signedInAsState,
   signedInAsStateChanged,
   wholeMinutes,
@@ -55,7 +57,33 @@ describe("minutesLeft", () => {
   });
 });
 
+describe("impersonationBannerIntro", () => {
+  it("names the person and their role label, without the minutes", () => {
+    expect(impersonationBannerIntro({ name: "Ana Lopez", role: "user" })).toBe("You're signed in as Ana Lopez (Agent). Changes are recorded under your name.");
+    expect(impersonationBannerIntro({ name: "Max Manager", role: "manager" })).toBe(
+      "You're signed in as Max Manager (Manager). Changes are recorded under your name.",
+    );
+  });
+});
+
+describe("minutesLeftWarning", () => {
+  it("announces 5 and 1 minutes left, and nothing otherwise", () => {
+    expect(minutesLeftWarning(5)).toBe("5 min left.");
+    expect(minutesLeftWarning(1)).toBe("1 min left.");
+    for (const minutes of [60, 59, 10, 6, 4, 3, 2, 0]) expect(minutesLeftWarning(minutes)).toBe("");
+  });
+});
+
 describe("impersonationBannerText", () => {
+  it("is the intro followed by the minutes left", () => {
+    for (const target of [
+      { name: "Ana Lopez", role: "user" as const },
+      { name: "Max Manager", role: "manager" as const },
+    ]) {
+      expect(impersonationBannerText(target, 7)).toBe(`${impersonationBannerIntro(target)} 7 min left.`);
+    }
+  });
+
   it("names the person, their role label and the minutes left", () => {
     expect(impersonationBannerText({ name: "Ana Lopez", role: "user" }, 42)).toBe(
       "You're signed in as Ana Lopez (Agent). Changes are recorded under your name. 42 min left.",

@@ -158,7 +158,7 @@ The plan must list every route and action found for 1 to 4, with file paths. A t
   - text: "You're signed in as {Target name} ({role label}). Changes are recorded under your name. {N} min left."
   - a "Return to admin" button;
   - a distinct warning colour from the brand tokens;
-  - accessible, with `role="status"`;
+  - accessible: a landmark region named "Signed in as"; only the sentence is a status (`role="status"`), so the minutes left are not re-read every minute, and a visually hidden polite live region announces 5 and 1 minutes left;
   - it does not move focus.
   - The minutes left are rendered on the server. An optional small client component may refresh the count. It must not cause hydration errors, because e2e fails on console errors.
 - **Navigation.** It shows the target's navigation, so the role-based menu is unchanged. The admin link is absent because the target isn't an admin.

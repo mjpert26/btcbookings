@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { impersonationBannerText, wholeMinutes } from "@/lib/impersonation";
+import { impersonationBannerIntro, minutesLeftWarning, wholeMinutes } from "@/lib/impersonation";
 import type { Role } from "@/lib/permissions";
 
 /** How often the minutes left are recomputed, and how often an overdue refresh is retried. */
@@ -10,7 +10,11 @@ const TICK_MS = 15_000;
 
 /**
  * Shown at the top of every internal page while an admin is signed in as someone else
- * ("Sign in as"). It is a status region and does not take focus.
+ * ("Sign in as"). It does not take focus. It reads as impersonationBannerText(): the sentence
+ * and then "{N} min left.". For screen readers it is a landmark region ("Signed in as"); only
+ * the sentence is a live status, so it is announced when the banner appears but not re-read as
+ * the minutes change. A visually hidden polite live region says "{N} min left." at 5 and 1
+ * minutes (minutesLeftWarning()) and is empty otherwise.
  *
  * Layouts do not re-render on client-side navigation, so the banner keeps its own count:
  * `msLeft` is measured on the server when the layout renders (so a wrong client clock does not
@@ -65,9 +69,15 @@ export function ImpersonationBanner({
   }, [msLeft, router]);
 
   return (
-    <div role="status" className="border-b border-warning bg-warning text-white">
+    <div role="region" aria-label="Signed in as" className="border-b border-warning bg-warning text-white">
       <div className="mx-auto flex max-w-7xl flex-col gap-2 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
-        <p className="text-sm font-semibold">{impersonationBannerText({ name, role }, minutes)}</p>
+        <p className="text-sm font-semibold">
+          <span role="status">{impersonationBannerIntro({ name, role })}</span>
+          {` ${minutes} min left.`}
+        </p>
+        <p className="sr-only" aria-live="polite" aria-atomic="true">
+          {minutesLeftWarning(minutes)}
+        </p>
         <form action={returnAction}>
           <button
             type="submit"

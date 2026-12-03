@@ -74,7 +74,24 @@ export function signedInAsStateChanged(current: string, reported: unknown): bool
   return typeof reported === "string" && reported !== "" && reported !== current;
 }
 
+/**
+ * The banner's sentence without the minutes left. The banner announces it once, as a status;
+ * the minutes are shown after it but are not live, so a screen reader does not re-read the
+ * banner every minute.
+ */
+export function impersonationBannerIntro(target: { name: string; role: Role }): string {
+  return `You're signed in as ${target.name} (${ROLE_LABEL[target.role]}). Changes are recorded under your name.`;
+}
+
 /** The banner text shown on every internal page while an admin is signed in as someone else. */
 export function impersonationBannerText(target: { name: string; role: Role }, minutes: number): string {
-  return `You're signed in as ${target.name} (${ROLE_LABEL[target.role]}). Changes are recorded under your name. ${minutes} min left.`;
+  return `${impersonationBannerIntro(target)} ${minutes} min left.`;
+}
+
+/** Minutes left at which the banner warns screen reader users. */
+const WARN_AT_MINUTES = [5, 1];
+
+/** What the banner's hidden live region says: "{N} min left." at 5 and 1 minutes, else nothing. */
+export function minutesLeftWarning(minutes: number): string {
+  return WARN_AT_MINUTES.includes(minutes) ? `${minutes} min left.` : "";
 }

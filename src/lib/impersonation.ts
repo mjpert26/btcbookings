@@ -64,6 +64,16 @@ export function signedInAsState(user: { id: string; impersonator: { expiresAt: D
   return `${user.id}|${user.impersonator ? user.impersonator.expiresAt.toISOString() : ""}`;
 }
 
+/**
+ * True when `reported` (the `state` from GET /api/auth/state) is a state other than the tab's
+ * own `current`, so the tab must refresh to show who is signed in now. False for anything
+ * else, including null (no session) and whatever a failed or unexpected response yields: a
+ * refresh that fails makes Next.js reload the whole page, which loses unsaved input.
+ */
+export function signedInAsStateChanged(current: string, reported: unknown): boolean {
+  return typeof reported === "string" && reported !== "" && reported !== current;
+}
+
 /** The banner text shown on every internal page while an admin is signed in as someone else. */
 export function impersonationBannerText(target: { name: string; role: Role }, minutes: number): string {
   return `You're signed in as ${target.name} (${ROLE_LABEL[target.role]}). Changes are recorded under your name. ${minutes} min left.`;

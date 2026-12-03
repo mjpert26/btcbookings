@@ -13,8 +13,8 @@ import postgres from "postgres";
  * The interaction tests change data, so run them against a disposable database.
  *
  * E2E_SHOT_DIR (default test-results/shots) receives a full-page screenshot per page.
- * E2E_INTERNAL_DATABASE_URL (optional) is the app's database; the one test that changes data
- * directly (ending a Sign in as hour early) is skipped without it.
+ * E2E_INTERNAL_DATABASE_URL (optional) is the app's database; the tests that change data
+ * directly (ending a Sign in as early) are skipped without it.
  * Every test also fails on browser console errors, such as hydration mismatches (fixtures.ts).
  */
 const USER = process.env.E2E_USER_TOKEN;
@@ -431,6 +431,94 @@ test.describe("admin", () => {
   });
 });
 
+/**
+ * Records what happens in a page after an admin returns to it: checks of who is signed in
+ * (/api/auth/state), router refreshes (RSC requests that are not prefetches), document loads
+ * and main-frame navigations. `reloaded()` is true once the document was replaced.
+ */
+async function watchReturn(page: Page) {
+  const seen = { checks: 0, refreshes: 0, documents: 0, navigations: [] as string[] };
+  page.on("request", (r) => {
+    const h = r.headers();
+    if (new URL(r.url()).pathname === "/api/auth/state") seen.checks++;
+    if (r.resourceType() === "document") seen.documents++;
+    if (h["rsc"] === "1" && !h["next-router-prefetch"] && !h["next-router-segment-prefetch"]) seen.refreshes++;
+  });
+  page.on("framenavigated", (f) => {
+    if (f === page.mainFrame()) seen.navigations.push(f.url());
+  });
+  await page.evaluate(() => Object.assign(window, { __e2eDocument: true }));
+  const reloaded = async () => !(await page.evaluate(() => "__e2eDocument" in window));
+  return { seen, reloaded };
+}
+
+/** The tab becomes visible and focused again, after the watcher's 5-second gap. */
+async function returnToTab(page: Page) {
+  await page.clock.fastForward(6_000);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+}
+
+test.describe("admin returning to a tab", () => {
+  test.beforeEach(async ({ page }) => signIn(page, ADMIN!));
+  // Chrome logs each failed request of the failure cases below. One pattern: test.use() would
+  // read a second array element as fixture options.
+  test.use({ allowedConsoleErrors: [/status of 504|net::ERR_INTERNET_DISCONNECTED/] });
+
+  const failures = {
+    /** The browser knows it is offline (navigator.onLine is false), as right after a laptop wakes. */
+    offline: async (page: Page) => page.context().setOffline(true),
+    /** The server cannot be reached although the browser thinks it is online. */
+    unreachable: async (page: Page) => page.route("**/*", (route) => route.abort("internetdisconnected")),
+    /** Every request times out at the edge. */
+    "a 504": async (page: Page) =>
+      page.route("**/*", (route) => route.fulfill({ status: 504, contentType: "text/html", body: "<html><body>FUNCTION_INVOCATION_TIMEOUT</body></html>" })),
+  };
+
+  for (const [name, fail] of Object.entries(failures)) {
+    test(`keeps unsaved input on an admin page when the check fails (${name})`, async ({ page }) => {
+      await page.clock.install();
+      await go(page, "/admin/settings");
+      const input = page.getByRole("main").locator('input[name="value"][type="text"]').first();
+      await input.fill("unsaved value typed by the admin");
+      const url = page.url();
+      const { seen, reloaded } = await watchReturn(page);
+
+      await fail(page);
+      await returnToTab(page);
+      await page.waitForTimeout(2_000);
+      await page.context().setOffline(false);
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.waitForTimeout(1_000);
+
+      expect(page.url()).toBe(url);
+      expect(seen.navigations).toEqual([]);
+      expect(seen.documents).toBe(0);
+      expect(await reloaded()).toBe(false);
+      expect(seen.refreshes).toBe(0);
+      // Offline, the tab does not even try.
+      expect(seen.checks).toBe(name === "offline" ? 0 : 1);
+      await expect(input).toHaveValue("unsaved value typed by the admin");
+    });
+  }
+
+  test("does not refresh when nothing changed", async ({ page }) => {
+    await page.clock.install();
+    await go(page, "/admin/settings");
+    const input = page.getByRole("main").locator('input[name="value"][type="text"]').first();
+    await input.fill("unsaved value typed by the admin");
+    const { seen, reloaded } = await watchReturn(page);
+    await returnToTab(page);
+    await expect.poll(() => seen.checks).toBe(1);
+    await page.waitForTimeout(1_000);
+    expect(seen.refreshes).toBe(0);
+    expect(await reloaded()).toBe(false);
+    await expect(input).toHaveValue("unsaved value typed by the admin");
+  });
+});
+
 test.describe("admin signed in as an agent", () => {
   test.beforeEach(async ({ page }) => signIn(page, ADMIN!));
 
@@ -522,6 +610,25 @@ test.describe("admin signed in as an agent", () => {
     await expect(nav(page).getByRole("link", { name: "Admin" })).toBeVisible();
     await follow(page, nav(page).getByRole("link", { name: "Dashboard" }), /\/dashboard$/);
     await expect(page.locator("main h1")).toContainText("Mike");
+  });
+
+  test("an end noticed when the tab is focused again shows the admin without a reload", async ({ page }) => {
+    test.skip(!DB_URL, "E2E_INTERNAL_DATABASE_URL is required to end the Sign in as outside the browser");
+    await page.clock.install();
+    await signInAs(page, "Ana Lopez");
+    const { seen, reloaded } = await watchReturn(page);
+    // Ended elsewhere, for example by the runbook's SQL; no tab of this browser announced it.
+    const db = postgres(DB_URL!, { max: 1, onnotice: () => {} });
+    try {
+      await db`update app.impersonations set ended_at = now(), end_reason = 'invalid' where ended_at is null`;
+    } finally {
+      await db.end();
+    }
+    await returnToTab(page);
+    await expect(banner(page)).toHaveCount(0);
+    await expect(nav(page).getByRole("link", { name: "Admin" })).toBeVisible();
+    expect(seen.checks).toBe(1);
+    expect(await reloaded()).toBe(false);
   });
 
   test("another tab follows Sign in as and Return to admin without a reload", async ({ page, context }) => {

@@ -5,6 +5,7 @@ import {
   impersonationRefusal,
   minutesLeft,
   signedInAsState,
+  signedInAsStateChanged,
   wholeMinutes,
 } from "@/lib/impersonation";
 
@@ -83,5 +84,24 @@ describe("signedInAsState", () => {
     expect(asAna).toBe("ana|2026-12-03T16:00:00.000Z");
     expect(signedInAsState({ id: "ana", impersonator: { expiresAt: new Date("2026-12-03T16:05:00Z") } })).not.toBe(asAna);
     expect(signedInAsState({ id: "carla", impersonator: { expiresAt } })).not.toBe(asAna);
+  });
+});
+
+describe("signedInAsStateChanged", () => {
+  const current = "admin|";
+
+  it("is true only for a state that differs from the tab's own", () => {
+    expect(signedInAsStateChanged(current, "ana|2026-12-03T16:00:00.000Z")).toBe(true);
+    expect(signedInAsStateChanged("ana|2026-12-03T16:00:00.000Z", "admin|")).toBe(true);
+    expect(signedInAsStateChanged("ana|2026-12-03T16:00:00.000Z", "ana|2026-12-03T16:05:00.000Z")).toBe(true);
+    expect(signedInAsStateChanged(current, "admin|")).toBe(false);
+  });
+
+  it("is false for anything else a check can return", () => {
+    // No session: the next navigation sends the tab to sign-in; a refresh is not needed.
+    expect(signedInAsStateChanged(current, null)).toBe(false);
+    for (const reported of [undefined, "", 0, 1, true, {}, [], ["ana|"], { state: "ana|" }]) {
+      expect(signedInAsStateChanged(current, reported)).toBe(false);
+    }
   });
 });

@@ -10,6 +10,7 @@ import { pickDuration, slotsFor } from "@/server/booking/slots";
 import { BookingValidationError } from "@/server/booking/types";
 import { HEX_COLOR_RE, hostSchema, PAGES_ADMIN_ONLY, questionsSchema, REMINDER_CHOICES, SLUG_RE, type Question, type VariantGroupKey } from "@/lib/event-types";
 import { can } from "@/lib/permissions";
+import { DEFAULT_MERCHANT_CHANNELS } from "@/lib/reminders";
 import { ApiError, asCaller, forbidden, invalid, mapDbError, notFound, type Caller } from "@/server/api/context";
 
 const uuid = z.string().uuid();
@@ -392,13 +393,13 @@ export async function createEventType(caller: Caller, raw: unknown): Promise<Eve
           id, owner_user_id, team_id, slug, language, name, description, durations, default_duration,
           location_type, location_detail, schedule_id, buffer_before_min, buffer_after_min, min_notice_min,
           max_per_day, booking_window_days, slot_interval_min, scheduling_mode, rr_strategy,
-          rr_sticky_returning_invitee, reminder_offsets_min, is_active, is_listed, brand_accent
+          rr_sticky_returning_invitee, reminder_offsets_min, is_active, is_listed, brand_accent, merchant_reminder_channels
         ) values (
           ${id}, ${ownerUserId}, ${v.teamId ?? null}, ${v.slug}, ${v.language}, ${v.name}, ${tx.json(cleanDescription(v.description))},
           ${v.durations}, ${defaultDuration}, ${v.locationType}, ${v.locationDetail || null}, ${v.scheduleId},
           ${v.bufferBeforeMin}, ${v.bufferAfterMin}, ${v.minNoticeMin}, ${v.maxPerDay}, ${v.bookingWindowDays}, ${v.slotIntervalMin},
           ${v.teamId ? (v.schedulingMode ?? "round_robin") : "individual"}, ${v.rrStrategy},
-          ${v.teamId ? v.rrSticky : false}, ${v.reminderOffsetsMin}, ${v.isActive}, ${v.isListed}, ${v.brandAccent}
+          ${v.teamId ? v.rrSticky : false}, ${v.reminderOffsetsMin}, ${v.isActive}, ${v.isListed}, ${v.brandAccent}, ${DEFAULT_MERCHANT_CHANNELS}
         )
       `;
       await saveQuestions(tx, id, v.questions);

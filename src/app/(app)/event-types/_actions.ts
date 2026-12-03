@@ -12,7 +12,7 @@ import { bool, fail, invalid, isUuid, json, ok, pgCode, pgConstraint, requestIpH
 import { HEX_COLOR_RE, hostSchema, PAGES_ADMIN_ONLY, questionsSchema, REMINDER_CHOICES, SLUG_RE, VARIANT_GROUPS, type VariantGroupKey } from "@/lib/event-types";
 import { can } from "@/lib/permissions";
 import { isReservedSlug } from "@/server/auth/slug";
-import { AGENT_REMINDER_CHANNELS, AGENT_REMINDER_CHOICES, MERCHANT_REMINDER_CHANNELS, SMS_CHANNEL, SMS_UNAVAILABLE_MESSAGE, turnsOnSms } from "@/lib/reminders";
+import { AGENT_REMINDER_CHANNELS, AGENT_REMINDER_CHOICES, DEFAULT_AGENT_CHANNELS, DEFAULT_MERCHANT_CHANNELS, MERCHANT_REMINDER_CHANNELS, SMS_CHANNEL, SMS_UNAVAILABLE_MESSAGE, turnsOnSms } from "@/lib/reminders";
 import { smsChannelsAvailable } from "@/server/sms/readiness";
 import { auditSnapshot, canWrite, loadBundle } from "./_data";
 
@@ -238,7 +238,8 @@ export async function createEventTypeAction(_prev: ActionState, fd: FormData): P
   if (!owner) return fail(INVALID_OWNER, { owner: INVALID_OWNER });
   const teamId = owner.teamId;
   if (wantsSms(v) && !(await smsChannelsAvailable())) {
-    const smsErrors = smsChannelErrors({ merchant: [], agent: [] }, v);
+    // A new page starts from the default channels, so the default merchant texts can be saved.
+    const smsErrors = smsChannelErrors({ merchant: DEFAULT_MERCHANT_CHANNELS, agent: DEFAULT_AGENT_CHANNELS }, v);
     if (smsErrors) return fail(SMS_UNAVAILABLE_MESSAGE, smsErrors);
   }
 

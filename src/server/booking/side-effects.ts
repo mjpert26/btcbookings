@@ -8,6 +8,7 @@ import type { ResolvedEventType } from "@/server/scheduling";
 import { enqueueSfLeadOnReschedule } from "@/server/salesforce/jobs";
 import { sfLeadMaxAttempts } from "@/server/salesforce/retry";
 import { enqueueBookingSlackNotices } from "@/server/slack/booking-notices";
+import { DEFAULT_MERCHANT_CHANNELS } from "@/lib/reminders";
 
 /**
  * Outbox writes for booking changes. Every function here must run inside the transaction
@@ -88,10 +89,10 @@ export type ReminderSettings = {
   agentOffsetsMin: number[];
 };
 
-/** Column defaults: merchant email reminders only, as before agent and SMS reminders existed. */
+/** Column defaults: merchant reminders by email and text message, no agent reminders. */
 export const DEFAULT_REMINDER_SETTINGS: ReminderSettings = {
   merchantOffsetsMin: [1440, 60],
-  merchantChannels: ["email"],
+  merchantChannels: [...DEFAULT_MERCHANT_CHANNELS],
   agentChannels: [],
   agentOffsetsMin: [15],
 };
@@ -146,8 +147,14 @@ export async function enqueueReminders(
   }
 }
 
-/** Merchant text reminders at the merchant offsets. */
+/**
+ * Merchant text reminders at the merchant offsets, only for a booking whose merchant agreed
+ * to texts (bookings.sms_consent_at, recorded with a phone number at booking time). The
+ * sms_send handler checks consent again before sending.
+ */
 async function enqueueMerchantSms(db: Db, bookingId: string, startMs: number, offsetsMin: number[], now: number): Promise<void> {
+  const [consent] = await db<{ ok: boolean }[]>`select sms_consent_at is not null as ok from app.bookings where id = ${bookingId}`;
+  if (!consent?.ok) return;
   for (const { offset, runAt } of dueOffsets(startMs, offsetsMin, now)) {
     const payload: JobPayloads["sms_send"] = { template: "booking_reminder", bookingId, recipient: "invitee", offsetMin: offset };
     await enqueue(db, { kind: "sms_send", payload, idempotencyKey: `${bookingId}:sms:invitee:${offset}`, bookingId, runAt, maxAttempts: 5 });
@@ -193,8 +200,8 @@ export async function enqueueAgentReminders(
 
 /**
  * Every reminder for a booking: merchant email and SMS at the merchant offsets, and agent
- * reminders on the enabled channels. With the default settings this enqueues exactly the
- * merchant email reminders.
+ * reminders on the enabled channels. With the default settings this enqueues the merchant
+ * email reminders, and merchant texts at the same times when the merchant consented.
  */
 export async function enqueueAllReminders(
   db: Db,

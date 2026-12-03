@@ -427,6 +427,48 @@ test.describe("admin", () => {
   });
 });
 
+test.describe("admin signed in as an agent", () => {
+  test.beforeEach(async ({ page }) => signIn(page, ADMIN!));
+
+  test("signs in as Ana: banner, her dashboard, blocked controls, an audited change, return", async ({ page }) => {
+    await go(page, "/admin/users");
+    await page.getByRole("button", { name: "Sign in as Ana Lopez" }).click();
+    await page.waitForURL(/\/dashboard$/);
+    await page.waitForLoadState("networkidle");
+
+    const banner = page.getByRole("status").filter({ hasText: "You're signed in as Ana Lopez (Agent)." });
+    await expect(banner).toContainText("Changes are recorded under your name.");
+    await expect(banner).toContainText(/\d+ min left\./);
+    // Ana's navigation and account: no Admin link.
+    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Admin" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Ana Lopez/ })).toBeVisible();
+    await visit(page, "/dashboard", "impersonation-dashboard");
+
+    // Outlook and API keys stay with Ana.
+    await expect(page.getByRole("button", { name: "Disconnect Outlook" })).toBeDisabled();
+    await expect(page.getByText("Not available while signed in as someone else.").first()).toBeVisible();
+    await go(page, "/settings/integrations");
+    await expect(page.getByRole("button", { name: "Create API key" })).toBeDisabled();
+
+    // An allowed change is saved for Ana.
+    await go(page, "/availability");
+    const date = new Date(Date.now() + 21 * 86400_000).toISOString().slice(0, 10);
+    await page.locator('input[name="date"]').fill(date);
+    await page.getByRole("button", { name: "Add override" }).click();
+    await expect(page.getByText("Marked unavailable for that date.")).toBeVisible();
+
+    await page.getByRole("button", { name: "Return to admin" }).click();
+    await page.waitForURL(/\/admin\/users$/);
+    await page.waitForLoadState("networkidle");
+    await expect(page.getByRole("status").filter({ hasText: "You're signed in as" })).toHaveCount(0);
+
+    // The change is recorded under the admin's name.
+    await go(page, "/admin/audit?action=availability.override_set");
+    await expect(page.getByRole("table", { name: "Audit log entries" }).getByText("Mike Perticone as Ana Lopez").first()).toBeVisible();
+    await page.screenshot({ path: path.join(SHOTS, "impersonation-audit.png"), fullPage: true });
+  });
+});
+
 test.describe("not found", () => {
   // The browser logs a console error for every 404 document.
   test.use({ allowedConsoleErrors: [/status of 404/] });

@@ -39,7 +39,7 @@ Recipients are per page and are not hard-coded anywhere. Examples from the legac
 
 Checked in this order:
 
-1. The booking was cancelled (before the send, or while n8n was working): no email (`booking_cancelled`).
+1. The booking was cancelled (before the send, or while n8n was working): no email (`booking_cancelled`). For a booking that was rescheduled meanwhile, the newest booking of the reschedule chain counts: rescheduled and then cancelled is cancelled.
 2. A reschedule job: no email (`reschedule`). The partner was notified at the first booking. A reschedule job that takes over the intent of an original booking that never got its Lead is sent as a first booking and is not a reschedule here.
 3. **Meeting Booked**: sent for `created` and `existing` only. Otherwise `no_new_lead`.
 4. **Duplicate notice**, by `partnerCheck.kind` and the outcome:
@@ -58,7 +58,7 @@ Checked in this order:
 
 Never emailed: imported Calendly bookings (early return, and the `jobs_skip_imported_bookings` trigger drops any job carrying their booking id); bookings cancelled before the lead job ran; jobs superseded by a reschedule (they never call n8n); reschedule jobs; outcomes `error` and `failed`; and jobs that end before n8n is called (`already_has_lead`, `lead_creation_disabled`, `reschedule_in_create_mode`).
 
-When the email job runs it skips (job succeeds with `result.skipped`) when the booking no longer exists (`booking_not_found`), is imported (`imported_booking`) or cancelled (`booking_cancelled`), when the matching option was turned off since the job was queued (`partner_email_disabled`), or when there are no recipients (`no_recipients`). Turning an option off therefore stops emails that are still queued, as with reminders.
+When the email job runs it skips (job succeeds with `result.skipped`) when the booking no longer exists (`booking_not_found`), is imported (`imported_booking`) or cancelled (`booking_cancelled`; for a rescheduled booking, when the newest booking of the reschedule chain is cancelled), when the matching option was turned off since the job was queued (`partner_email_disabled`), or when there are no recipients (`no_recipients`). Turning an option off therefore stops emails that are still queued, as with reminders. When the booking was rescheduled before the email went out, the Meeting Booked email shows the newest booking's time and host, because reschedule jobs send no email of their own.
 
 ## Partner duplicate check (n8n)
 

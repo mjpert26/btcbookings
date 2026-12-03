@@ -5,7 +5,7 @@ import { service, type Db } from "@/server/db/client";
 import { PermanentJobError, type JobContext, type JobResult, type JobRow } from "@/server/jobs/types";
 import { sendEmail } from "@/server/email/send";
 import { renderPartnerEmail } from "@/server/email/templates/partner-notices";
-import { leadPartner, loadAnswers, loadBooking, loadPrimaryHost, type LeadBookingRow } from "@/server/salesforce/booking-data";
+import { latestRescheduledBooking, leadPartner, loadAnswers, loadBooking, loadPrimaryHost, type LeadBookingRow } from "@/server/salesforce/booking-data";
 import { PARTNER_EMAIL_TEMPLATES, type PartnerEmailTemplate } from "@/server/salesforce/partner-extras";
 import {
   buildLeadPayload,
@@ -21,7 +21,9 @@ import {
  * Salesforce lead job in the transaction that records the lead outcome. The payload holds
  * the booking id and the template the outcome decided; recipients, the page's options and
  * the booking data are read fresh, so turning an option off or emptying the recipients stops
- * emails that are still queued. Sent through Resend from EMAIL_FROM, English only.
+ * emails that are still queued. When the booking was rescheduled, the newest booking of the
+ * chain gives the status, time and host: no email once it is cancelled, otherwise the current
+ * time. Sent through Resend from EMAIL_FROM, English only.
  */
 
 const payloadSchema = z.object({
@@ -92,7 +94,8 @@ export async function handlePartnerEmail(
   const booking = await loadBooking(sql, bookingId);
   if (!booking) return skip("booking_not_found");
   if (booking.import_source) return skip("imported_booking");
-  if (booking.status === "cancelled") return skip("booking_cancelled");
+  const latest = await latestRescheduledBooking(sql, bookingId);
+  if (!latest || latest.status === "cancelled") return skip("booking_cancelled");
 
   const { settings } = await getEffectiveSfSettings(booking.event_type_id, sql);
   if (!settings || !optionOn(settings, template)) return skip("partner_email_disabled");
@@ -100,13 +103,13 @@ export async function handlePartnerEmail(
   if (!to.length) return skip("no_recipients");
   const bcc = settings.partner_email_bcc ?? [];
 
-  const host = await loadPrimaryHost(sql, bookingId);
+  const host = await loadPrimaryHost(sql, latest.id);
   const rendered = renderPartnerEmail(template, {
     inviteeName: booking.invitee_name,
     inviteeEmail: booking.invitee_email.trim().toLowerCase(),
     company: await companyFor(sql, booking, settings, host),
     repName: host?.name ?? "",
-    startEt: partnerStartEt(booking.start_at),
+    startEt: partnerStartEt(latest.start_at),
   });
 
   // Counts only: partner addresses and merchant data are never logged.

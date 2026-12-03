@@ -66,7 +66,8 @@ function duplicateDecision(kind: DuplicateKind, status: PartnerLeadStatus, check
 
 /**
  * Partner emails for one lead outcome. Rules, in order:
- *   1. A cancelled booking gets none (booking_cancelled).
+ *   1. A cancelled booking gets none (booking_cancelled). The caller passes the status of the
+ *      newest booking of the reschedule chain, so rescheduled and then cancelled counts too.
  *   2. A reschedule job gets none (reschedule); the partner was notified at the first booking.
  *   3. Meeting Booked: sent when the booking created a Lead (created or existing).
  *   4. Duplicate notice: by partnerCheck.kind and the outcome (see duplicateDecision).
@@ -78,6 +79,7 @@ export function decidePartnerEmails(input: {
   isReschedule: boolean;
   leadId: string | null;
   partnerCheck: PartnerCheck | null;
+  /** Status of the newest booking of the reschedule chain (latestRescheduledBooking). */
   bookingStatus: string;
 }): PartnerEmailPlan[] {
   const families: PartnerEmailFamily[] = [];

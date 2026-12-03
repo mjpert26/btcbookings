@@ -552,6 +552,30 @@ describe("Meeting Booked email (partner_notify_lead_created)", () => {
     expect((await sfJob(r.bookingId)).result).toMatchObject({ partnerEmails: [{ family: "lead_created", skipped: "booking_cancelled" }] });
   });
 
+  it("sends nothing when the booking was rescheduled and the new booking cancelled while n8n was working", async () => {
+    const p = await page({ notify: true });
+    const r = await book(p);
+    const fn = (async () => {
+      const r2 = await rescheduleByInvitee(r.token, { start: futureSlot(9, 16) });
+      await cancelByInvitee(r2.token, undefined);
+      return new Response(JSON.stringify({ status: "created", leadId: LEAD }), { status: 200 });
+    }) as typeof fetch;
+    await runJobs(createSalesforceHandlers({ fetch: fn }), { sql, kinds: ["sf_lead_create"] });
+    expect(await partnerJobs()).toHaveLength(0);
+    expect((await sfJob(r.bookingId)).result).toMatchObject({ status: "created", partnerEmails: [{ family: "lead_created", skipped: "booking_cancelled" }] });
+  });
+
+  it("still sends when the booking was rescheduled while n8n was working and the new booking is live", async () => {
+    const p = await page({ notify: true });
+    const r = await book(p);
+    const fn = (async () => {
+      await rescheduleByInvitee(r.token, { start: futureSlot(9, 16) });
+      return new Response(JSON.stringify({ status: "created", leadId: LEAD }), { status: 200 });
+    }) as typeof fetch;
+    await runJobs(createSalesforceHandlers({ fetch: fn }), { sql, kinds: ["sf_lead_create"] });
+    expect((await partnerJobs()).map((j) => [j.booking_id, j.payload.template])).toEqual([[r.bookingId, "partner_lead_created"]]);
+  });
+
   it("sends nothing for an imported booking", async () => {
     const p = await page({ notify: true });
     const r = await book(p);
@@ -800,6 +824,25 @@ describe("partner_email handler", () => {
     const cancelled = await queued();
     await cancelByInvitee(cancelled.r.token, undefined);
     expect(await handlePartnerEmail(cancelled.job, ctx)).toEqual({ result: { skipped: "booking_cancelled" } });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("follows a reschedule: the new time and host, or no email when the new booking was cancelled", async () => {
+    const moved = await queued();
+    const r2 = await rescheduleByInvitee(moved.r.token, { start: futureSlot(9, 16) });
+    const [b1] = await sql<{ start_at: Date; status: string }[]>`select start_at, status from app.bookings where id = ${moved.r.bookingId}`;
+    const [b2] = await sql<{ start_at: Date }[]>`select start_at from app.bookings where id = ${r2.bookingId}`;
+    expect(b1.status).toBe("rescheduled");
+    expect(await handlePartnerEmail(moved.job, ctx)).toEqual({ result: { sent: true, providerId: "re_partner" } });
+    expect(sent[0].html).toContain(`>${partnerStartEt(b2.start_at)} ET</td>`);
+    expect(sent[0].html).not.toContain(partnerStartEt(b1.start_at));
+    expect(sent[0].text).toContain(`Date & Time: ${partnerStartEt(b2.start_at)} ET`);
+
+    // Rescheduled twice, then the latest booking cancelled.
+    sent.length = 0;
+    const r3 = await rescheduleByInvitee(r2.token, { start: futureSlot(10, 15) });
+    await cancelByInvitee(r3.token, undefined);
+    expect(await handlePartnerEmail(moved.job, ctx)).toEqual({ result: { skipped: "booking_cancelled" } });
     expect(sent).toHaveLength(0);
   });
 

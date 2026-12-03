@@ -44,6 +44,33 @@ export async function loadBooking(db: Db, bookingId: string): Promise<LeadBookin
   return b ?? null;
 }
 
+export type LatestBooking = { id: string; status: string; start_at: Date };
+
+/**
+ * The newest booking of the reschedule chain that starts at this booking: the booking itself
+ * when it was never rescheduled, otherwise the booking it was last rescheduled to. Partner
+ * emails use it, so a booking that was rescheduled and then cancelled gets none, and the
+ * Meeting Booked email shows the current time. forUpdate locks that booking's row.
+ */
+export async function latestRescheduledBooking(db: Db, bookingId: string, opts: { forUpdate?: boolean } = {}): Promise<LatestBooking | null> {
+  const [b] = await db<LatestBooking[]>`
+    with recursive later(id, depth) as (
+      select id, 0 from app.bookings where id = ${bookingId}
+      union all
+      select b.id, l.depth + 1 from app.bookings b join later l on b.rescheduled_from_id = l.id
+      where l.depth < 100
+    )
+    select b.id, b.status, b.start_at from app.bookings b
+    where b.id = (
+      select l.id from later l join app.bookings x on x.id = l.id
+      order by l.depth desc, x.created_at desc, x.id desc
+      limit 1
+    )
+    ${opts.forUpdate ? db`for update of b` : db``}
+  `;
+  return b ?? null;
+}
+
 /**
  * The booking's primary host. A rescheduled booking has no active host any more; its hosts
  * at the time of the reschedule (not reassigned away) are used instead.

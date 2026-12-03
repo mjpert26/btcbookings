@@ -24,7 +24,7 @@ import {
   type LeadPayload,
   type SfSettingsRow,
 } from "@/server/salesforce/settings";
-import { leadPartner, loadAnswers, loadBooking, loadPrimaryHost } from "@/server/salesforce/booking-data";
+import { latestRescheduledBooking, leadPartner, loadAnswers, loadBooking, loadPrimaryHost } from "@/server/salesforce/booking-data";
 import { decidePartnerEmails, type PartnerCheck, type PartnerLeadStatus } from "@/server/salesforce/partner-extras";
 
 /**
@@ -156,14 +156,16 @@ async function recordOutcome(
 ): Promise<Record<string, unknown>[]> {
   return (await sql.begin(async (tx) => {
     await setLeadStatus(tx, a.bookingId, a.status, a.leadId);
-    const [b] = await tx<{ status: string }[]>`select status from app.bookings where id = ${a.bookingId} for update`;
+    // The newest booking of the reschedule chain decides: a booking that was rescheduled
+    // while n8n was working and whose new booking is cancelled gets no email.
+    const latest = await latestRescheduledBooking(tx, a.bookingId, { forUpdate: true });
     const plans = decidePartnerEmails({
       settings: a.settings,
       status: a.responseStatus,
       isReschedule: a.isReschedule,
       leadId: a.leadId ?? null,
       partnerCheck: a.partnerCheck,
-      bookingStatus: b?.status ?? "cancelled",
+      bookingStatus: latest?.status ?? "cancelled",
     });
     const notes: Record<string, unknown>[] = [];
     for (const plan of plans) {

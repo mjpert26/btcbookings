@@ -13,6 +13,7 @@ Each entry has:
 | `before`, `after` | Only the fields that changed, with their old and new values |
 | `via` | The channel: `web`, `api`, `mcp`, `sync`, `system` (jobs and webhooks) or `public` (an invitee on the public booking pages) |
 | `ip_hash` | Salted hash of the client IP for web changes; raw IPs are never stored |
+| `impersonator_user_id` | The admin who was signed in as the actor (**Admin > Users > Sign in as**); null otherwise. Set by the column default from `app.impersonator_id`, which `withUser()` sets for its transaction, or by `writeAudit()` from the audit context (`impersonatorUserId`) for service-connection writes |
 
 ## Settings changes (BTCSCHED-46)
 
@@ -43,6 +44,7 @@ Event-style entries:
 | Salesforce lead job retry | `sf_lead_job.retry` | `job` | Before: status, max attempts, last error. After: status, attempts, max attempts, booking id |
 | Salesforce lead job bulk retry | `sf_lead_job.retry_bulk` | `job` (entity id null) | The booking filter, the re-queued job ids, the skipped jobs with their reason, and whether more remain. Each re-queued job also gets `sf_lead_job.retry` |
 | Calendly go-live | `import.calendly.go_live` | `import`, `team` or `user` | Scope, page ids taken live, `skippedNotConnected` (Take everything live) and `liveWithoutCalendar` (rep or team pages taken live without a connected host) |
+| Sign in as (Admin > Users) | `user.impersonate_start`, `user.impersonate_end` | `user` (the person signed in as) | Actor: the admin, `web`. Start: `targetRole`, `expiresAt`. End: `reason` (`returned`, `signed_out`, `expired`, `replaced`) and `durationSeconds`. A row ended as `invalid` (the admin or the person lost their role or was deactivated, or the cookie came with another session) gets no end entry |
 
 Other event-style entries (team admins added or removed, queues linked, API keys, OAuth clients, callback URLs, imports) are unchanged.
 
@@ -97,7 +99,7 @@ Filters (query string; invalid values are ignored):
 | `from`, `to` | Whole days in the viewer's time zone |
 | `cursor` | Keyset cursor for the next (older) page |
 
-Pages hold 50 entries, newest first, ordered by `(created_at, id)`. Each row shows a readable field-level diff (old value struck through, new value). The data loader is `loadAuditPage()` in `src/server/audit-log.ts`; it reads under row-level security. The REST `GET /api/v1/audit` and MCP `list_audit_log` endpoints return the same entries with a `changes` diff.
+Entries made while an admin was signed in as someone show "Admin Name as User Name" in the **Who** column; filter on `user.impersonate` to list the starts and ends. The booking history timeline shows the person only (spec D3). Pages hold 50 entries, newest first, ordered by `(created_at, id)`. Each row shows a readable field-level diff (old value struck through, new value). The data loader is `loadAuditPage()` in `src/server/audit-log.ts`; it reads under row-level security. The REST `GET /api/v1/audit` and MCP `list_audit_log` endpoints return the same entries with a `changes` diff, and `impersonator` and `impersonatorUserId` when an admin was signed in as the actor.
 
 ## Code
 
@@ -109,4 +111,4 @@ src/lib/audit-diff.ts         fieldChanges, labels and value formatting (shared 
 src/components/app/AuditChanges.tsx  field-level diff component
 ```
 
-Tests: `tests/integration/audit-history.test.ts` (one entry per lifecycle path, RLS, viewer filters and pagination), `tests/integration/audit-settings.test.ts` (field diffs), `tests/unit/audit-diff.test.ts`.
+Tests: `tests/integration/audit-history.test.ts` (one entry per lifecycle path, RLS, viewer filters and pagination), `tests/integration/audit-settings.test.ts` (field diffs), `tests/integration/impersonation.test.ts` (Sign in as stamps and labels), `tests/unit/audit-diff.test.ts`.

@@ -15,7 +15,7 @@ English-only pages under `src/app/(app)` plus the sign-in page. Server component
 | `/teams`, `/teams/[id]` | user; roster for team admins | Members (add, pause, unpause, remove manual members), settings, team admins (admins), distribution, membership log |
 | `/admin/audit` | admin, manager (read-only) | Audit log with filters, keyset pagination and field-level diffs (see `docs/audit-log.md`) |
 | `/admin/time-off` | admin; manager (read-only, notes hidden) | Everyone's current and upcoming time off, filterable by person (`?user=<id>`, linked from Admin > Users). Admins add time off for the chosen person, in that person's time zone, and delete any block |
-| `/admin/**` (other pages) | admin | Overview, sync status (`/admin/sync`, see `docs/queue-slack-sync.md`), new team, queue sync (with per-team sync status and bookings to review), Slack channels and user group, Salesforce settings, bulk settings (`/admin/salesforce/bulk`) and jobs (`/admin/salesforce/jobs`, `?status=problem`, `?booking=<id>`), users (deactivate and reactivate; sign-ins waiting for confirmation, see `docs/calendly-import.md`), integrations, webhooks (`/admin/webhooks`, see `docs/webhooks.md`), integration settings (`/admin/settings`, see `docs/settings.md`), home page routing (`/admin/home-routing`, see `docs/home-page.md`), import, errors (`/admin/errors`, see `docs/error-log.md`) |
+| `/admin/**` (other pages) | admin | Overview, sync status (`/admin/sync`, see `docs/queue-slack-sync.md`), new team, queue sync (with per-team sync status and bookings to review), Slack channels and user group, Salesforce settings, bulk settings (`/admin/salesforce/bulk`) and jobs (`/admin/salesforce/jobs`, `?status=problem`, `?booking=<id>`), users (deactivate and reactivate; Sign in as, see [Sign in as](#sign-in-as-admins); sign-ins waiting for confirmation, see `docs/calendly-import.md`), integrations, webhooks (`/admin/webhooks`, see `docs/webhooks.md`), integration settings (`/admin/settings`, see `docs/settings.md`), home page routing (`/admin/home-routing`, see `docs/home-page.md`), import, errors (`/admin/errors`, see `docs/error-log.md`) |
 
 Authorization is checked on the server in every page and action (`requireUser` / `requireAdmin` / `requireCapability`, then RLS through `withUser`). Hidden UI is never the control. `src/app/(app)/admin/layout.tsx` requires `audit.read`; every admin page other than the audit log and time off lives in the `(admin-only)` route group, whose layout requires a global admin. The time-off page also requires `time_off.read_all` and shows add and delete controls only with `time_off.manage_all` (admins); its actions call `requireAdmin()`. The admin navigation shows managers only the audit log and time off.
 
@@ -59,6 +59,30 @@ The booking detail page shows a dead Outlook job next to the host whose calendar
 ## Users: deactivate and reactivate
 
 `/admin/users` lists each user's upcoming hosted bookings (`upcomingHostedBookings()` in `src/server/auth/admin.ts`) and marks an inactive user who still hosts bookings with **Reassign**. **Deactivate** opens a confirmation that states what ends and how many upcoming bookings the user hosts; `setUserActiveAction` calls `setUserActive()`, which, in one `withUser` transaction, checks the admin role, locks the active admins (two admins cannot deactivate each other), sets `is_active`, calls `app.admin_revoke_user_access()` (sessions, unused OAuth codes, API keys and OAuth tokens) and writes `user.deactivate` with the counts. **Reactivate** does the reverse (`user.reactivate`); revoked keys stay revoked. An admin cannot deactivate themselves, and the last active admin has neither button. Bookings are not moved; see `docs/runbook.md` ("Offboarding").
+
+## Sign in as (admins)
+
+**Admin > Users > Sign in as** opens the app as an active agent or manager for up to 60 minutes, to support them. The button is shown on the rows of active agents and managers other than the admin; admins and deactivated users cannot be signed in as. There is no confirmation and no renewal.
+
+- `startImpersonationAction` (`src/app/(app)/_actions/impersonation.ts`) calls `startImpersonation()` (`src/server/auth/impersonation.ts`). It checks the admin role on the request's own session, ends any open impersonation of that session (`replaced`), inserts an `app.impersonations` row that expires 60 minutes later, writes `user.impersonate_start` and sets the httpOnly cookie `__Host-btc_impersonation` (`btc_impersonation` in development). The admin's own session cookie and row are not changed. It then opens `/dashboard`.
+- `getSessionUser()` returns the person, with `impersonator: { id, name, expiresAt }`, while `currentImpersonation()` finds a valid row: open, unexpired, bound to this request's session, the admin still an active admin and the person still an active agent or manager. Pages and actions therefore see and change exactly what the person can, under row-level security, with their navigation. An expired row is ended once (`expired`, audited); any other invalid row is ended as `invalid` and ignored, and the request is the admin again. Sign-out and the daily maintenance cron close expired rows whose cookie the browser had already dropped.
+- **Banner.** Every internal page shows "You're signed in as {name} ({role}). Changes are recorded under your name. {N} min left." (`ImpersonationBanner`, rendered on the server) with **Return to admin** (`returnToAdminAction`: ends the impersonation as `returned` and opens Admin > Users).
+- **Sign out** while signed in as someone ends the impersonation (`signed_out`) and opens Admin > Users; the admin stays signed in.
+- **Silent.** The person is not notified by email, Slack or in the app. Their own views, including booking history, show the change as theirs. Admins and managers see "Admin Name as User Name" in Admin > Audit log.
+- **Audit stamp.** Web code passes the `SessionUser` to `withUser()`, which sets `app.impersonator_id` for the transaction; the column default of `app.audit_log.impersonator_user_id` records it on every entry. `audited(fn, user)` also puts it in the audit context for entries written on the service connection. `tests/unit/with-user-actor.test.ts` fails when a file under `src/app` passes an id to `withUser()`.
+- **Blocked while signed in as someone.** Refused on the server and disabled in the UI with "Not available while signed in as someone else.":
+
+  | What | Server | UI |
+  |---|---|---|
+  | Disconnect Outlook | `disconnectOutlookAction` (`requireRealUser()`) | Dashboard calendar card |
+  | Connect or reconnect Outlook, any Microsoft sign-in | `/api/auth/login` and `/api/auth/callback` redirect to `/dashboard?error=impersonation_blocked` | Dashboard calendar card, reconnect banner |
+  | Create or revoke API keys | `createApiKeyAction`, `revokeMyTokenAction` (`requireRealUser()`); `createMyApiKey()`, `revokeToken()` (`assertNotImpersonating()`) | Settings > Integrations |
+  | Disconnect a connected app | `disconnectAppAction`; `disconnectApp()` | Settings > Integrations |
+  | Approve an app (OAuth consent) | `decideAuthorization` (`assertNotImpersonating()`) | `/oauth/authorize` shows the reason |
+  | Another Sign in as | `startImpersonation()` (`already_impersonating`) | Admin > Users is not reachable |
+  | Every admin page and action | `requireAdmin()` sees the person, who is never an admin | No Admin link |
+
+- **Side effects** of allowed changes run as usual and are attributed to the person: invitee emails, Outlook updates through their connection, Salesforce jobs and Slack messages.
 
 ## Salesforce admin pages
 
@@ -104,7 +128,7 @@ E2E_USER_TOKEN=user-smoke-token E2E_ADMIN_TOKEN=admin-smoke-token E2E_SHOT_DIR=/
   CHROMIUM_PATH=/path/to/chrome pnpm test:e2e:internal
 ```
 
-The interaction tests change data (they remove a member, approve an alert, create a team and disconnect the admin's Outlook), so recreate the database before each run. Slack, n8n and Graph are not configured in this setup; the tests accept the "not configured" messages for the Slack preview, health check and Sync now.
+The interaction tests change data (they remove a member, approve an alert, create a team, disconnect the admin's Outlook and, signed in as Ana, add a date override), so recreate the database before each run. The "admin signed in as an agent" test signs in as Ana from Admin > Users, checks the banner and the disabled Outlook and API key controls, returns to admin and finds "Mike Perticone as Ana Lopez" in the audit log. Slack, n8n and Graph are not configured in this setup; the tests accept the "not configured" messages for the Slack preview, health check and Sync now.
 
 For an app on another port, set `E2E_BASE_URL` (where Playwright opens pages, default `http://localhost:3100`) and `E2E_APP_BASE_URL` (the app's `APP_BASE_URL`, which the public link check expects) to the same origin. Stop the dev server after the run.
 

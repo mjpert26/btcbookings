@@ -192,7 +192,7 @@ Defined in [`vercel.json`](vercel.json). Each route checks `Authorization: Beare
 | `/api/cron/reminders` | every 5 minutes | Safety net for reminders (email, SMS and Slack direct messages) |
 | `/api/cron/queue-sync-health` | every 10 minutes | Flag teams whose queue snapshot is stale |
 | `/api/cron/alerts` | every 10 minutes | Post new errors, dead jobs, broken Outlook connections, stalled calendar syncs and queue sync alerts to `SLACK_ADMIN_NOTIFY_CHANNEL`, each once; email reconnect links to reps whose connection broke and Outlook failure notices to hosts |
-| `/api/cron/maintenance` | daily 04:17 UTC | Purge expired sessions, OAuth state, codes and tokens, nonces, rate-limit windows, succeeded jobs (after 90 days; delta syncs after 7 days), old job attempts, old error log entries, and API request log entries and finished webhook deliveries older than 30 days |
+| `/api/cron/maintenance` | daily 04:17 UTC | Record the end of expired Sign in as sessions, purge expired sessions, OAuth state, codes and tokens, nonces, rate-limit windows, succeeded jobs (after 90 days; delta syncs after 7 days), old job attempts, old error log entries, and API request log entries and finished webhook deliveries older than 30 days |
 
 The per-minute crons need the Vercel Pro plan. After a deploy that changes `vercel.json`, check **Project > Settings > Cron Jobs**.
 
@@ -202,6 +202,7 @@ The per-minute crons need the Vercel Pro plan. After a deploy that changes `verc
 
 - **Monitoring.** Operations alerts arrive in the admin Slack channel. The Admin overview counts dead jobs of the last 7 days and retries dead Outlook event and email jobs (audited as `job.retry`); a booking's page shows a failed Outlook change next to the host. Admin > Errors lists errors with their context.
 - **Offboarding.** **Admin > Users > Deactivate** ends the person's sessions and revokes their API keys and connected apps in the same audited transaction; their bookings must be reassigned. **Reactivate** restores the account, not the keys. Requires migration `20261202130000_user_offboarding.sql`.
+- **Sign in as.** **Admin > Users > Sign in as** opens the app as an active agent or manager for up to 60 minutes, for support. Their Outlook, API keys, connected apps and admin pages are blocked; the person is not notified; every change is recorded in the audit log as "Admin Name as User Name". Requires migration `20261203120000_impersonation.sql`. See [`docs/runbook.md`](docs/runbook.md) ("Sign in as (support)").
 - **Rollback.** Pause a rep or team on Admin > Import, or use Vercel Instant Rollback and then Promote the fix. Never roll back to a deployment built before 2026-11-12, and keep migrations additive.
 - **Migrations** are applied before the code deploys; the runbook explains how to apply the launch migrations without blocking bookings.
 
@@ -254,7 +255,7 @@ Request errors are captured by the `onRequestError` hook in `src/instrumentation
 
 ## Audit log
 
-Settings changes and booking activity are recorded in `app.audit_log` with the actor, the channel (`web`, `api`, `mcp`, `sync`, `system`, `public`) and only the fields that changed. Every booking create, reschedule, cancel, reassign and flag writes exactly one `booking.*` entry, whichever path made it (public page, invitee link, host, REST, MCP, Outlook conflict, reassignment job). Agents see the history of the bookings in their name on the booking page; managers and admins see everything at **Admin > Audit log** (`/admin/audit`), which managers can open read-only. Secrets are never stored; phone numbers and webhook URLs are masked. No new environment variables. Details: [`docs/audit-log.md`](docs/audit-log.md).
+Settings changes and booking activity are recorded in `app.audit_log` with the actor, the channel (`web`, `api`, `mcp`, `sync`, `system`, `public`) and only the fields that changed. Every booking create, reschedule, cancel, reassign and flag writes exactly one `booking.*` entry, whichever path made it (public page, invitee link, host, REST, MCP, Outlook conflict, reassignment job). Agents see the history of the bookings in their name on the booking page; managers and admins see everything at **Admin > Audit log** (`/admin/audit`), which managers can open read-only. Changes an admin makes while signed in as someone (**Admin > Users > Sign in as**) read "Admin Name as User Name". Secrets are never stored; phone numbers and webhook URLs are masked. No new environment variables. Details: [`docs/audit-log.md`](docs/audit-log.md).
 
 ## Partner page branding
 

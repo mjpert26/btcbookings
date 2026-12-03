@@ -214,6 +214,30 @@ The REST API (`PATCH /api/v1/users/{id}` with `{"isActive": false}`) and the MCP
 
 Requires migration `20261202130000_user_offboarding.sql`.
 
+## Sign in as (support)
+
+To see what an agent or manager sees and make changes for them, use **Admin > Users > Sign in as** on their row. It lasts at most 60 minutes and cannot be renewed; start again if needed. The banner at the top of every page shows who you are signed in as and the minutes left. **Return to admin** (or **Sign out**) ends it and returns to Admin > Users; you stay signed in.
+
+- Only active agents and managers can be signed in as; never admins, deactivated users or yourself.
+- The person is not notified. Their own views, including booking history, show the change as theirs.
+- Not available while signed in as someone: connecting, reconnecting or disconnecting their Outlook, creating or revoking their API keys, disconnecting their connected apps, approving an app, and every admin page. Ask the person to do these themselves.
+- Everything else has its normal effects, attributed to the person: invitee emails, Outlook updates through their connection, Salesforce jobs and Slack messages.
+
+**Who acted as whom.** Admin > Audit log shows "Admin Name as Agent Name" in the Who column for every change made while signed in as someone; filter Action on `user.impersonate` for the starts and ends. In SQL:
+
+```sql
+select a.created_at, imp.name as admin, act.name as signed_in_as, a.action, a.entity_type, a.entity_id
+from app.audit_log a
+join app.users imp on imp.id = a.impersonator_user_id
+left join app.users act on act.id = a.actor_user_id
+order by a.created_at desc
+limit 100;
+```
+
+Open sessions: `select * from app.impersonations where ended_at is null and expires_at > now();`. To end one at once, for example when a laptop is lost, run `update app.impersonations set ended_at = now(), end_reason = 'invalid' where id = '<id>';` The admin's next request is the admin again. Deactivating the admin also ends it.
+
+Requires migration `20261203120000_impersonation.sql`.
+
 ---
 
 ## Rollback

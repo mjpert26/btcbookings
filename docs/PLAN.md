@@ -98,6 +98,7 @@ All primary keys are UUIDv4. Every table has `created_at` and `updated_at`. RLS 
 | `users` | `id`, `entra_oid` (unique), `email` (citext, unique), `name`, `timezone`, `slug` (unique), `languages` (text[], e.g. `{en,es}`), `role` (`user` / `admin`), `photo_url`, `is_active` | `role` is global. Team admin rights live in `team_admins`. |
 | `admin_seeds` | `email` | Emails promoted to `admin` on first login and on every login. Seeded from `ADMIN_EMAILS`. |
 | `sessions` | `id` (opaque token hash), `user_id`, `expires_at`, `user_agent`, `ip_hash` | Server-side sessions. Revocable. |
+| `impersonations` | `id` (cookie token hash), `admin_user_id`, `admin_session_id`, `target_user_id`, `started_at`, `expires_at`, `ended_at`, `end_reason` | Admin "Sign in as" (section 6.1). At most 60 minutes, bound to the admin's session. |
 | `calendar_connections` | `user_id`, `status` (`healthy` / `broken` / `disconnected`), `access_token_enc`, `refresh_token_enc`, `token_expires_at`, `scopes`, `subscription_id`, `subscription_expires_at`, `client_state_hash`, `delta_link_enc`, `last_synced_at`, `last_error` | One row per user in v1. |
 | `busy_blocks` | `user_id`, `graph_event_id`, `ical_uid`, `start_at`, `end_at`, `show_as`, `is_all_day`, `booking_id` (nullable, set for the app's own events) | GiST index on `(user_id, tstzrange(start_at, end_at))`. |
 
@@ -253,6 +254,10 @@ Added 2026-10-23 (BTCSCHED-49 to 51): removals also cover collective hosts, kept
 - Inbound webhooks: Graph `clientState` comparison in constant time. HMAC with timestamp window (5 minutes) and nonce replay table for the queue push, queue snapshot and any n8n callback.
 - Secrets live only in env vars (Vercel encrypted env). Graph tokens and delta links are encrypted in the database. The Slack bot token stays in Vercel env rather than the database in v1. See question 6.
 - Content Security Policy, HSTS, and `server-only` imports on every secret-bearing module so they cannot be bundled for the client.
+
+### 6.1 Admin "Sign in as" (2026-12-03)
+
+Admins can sign in as an active agent or manager for at most 60 minutes to support them (spec `docs/superpowers/specs/2026-12-03-admin-sign-in-as-design.md`). A server-side `app.impersonations` row bound to the admin's own session, referenced by a second httpOnly cookie, makes `getSessionUser()` return the person, so RLS and every page apply unchanged. Outlook, sign-in, API keys, connected apps, OAuth consent and admin pages are blocked. The person is not notified; every audit entry records the admin in `audit_log.impersonator_user_id`, and Admin > Audit log shows "Admin as User".
 
 ## 7. Phases
 

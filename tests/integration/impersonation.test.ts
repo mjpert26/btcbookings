@@ -392,6 +392,22 @@ describe("ending", () => {
     expect((await rows())[0]).toMatchObject({ end_reason: "invalid", ended: true });
   });
 
+  it("runbook: ending the row leaves the device signed in as the admin; revoking the sessions signs it out", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    await impersonate(admin.id, agent.id);
+    // "Stop one Sign in as at once": the same browser is the admin again, with admin rights.
+    await sql`update app.impersonations set ended_at = now(), end_reason = 'invalid' where ended_at is null`;
+    expect(await getSessionUser()).toMatchObject({ id: admin.id, role: "admin", impersonator: null });
+
+    // "Lost or stolen device": revoking the admin's sessions signs the browser out and removes
+    // the Sign in as rows.
+    await impersonate(admin.id, agent.id);
+    await sql`delete from app.sessions where user_id = ${admin.id}`;
+    expect(await getSessionUser()).toBeNull();
+    expect(await rows()).toEqual([]);
+  });
+
   it("ignores a copied impersonation cookie presented with another session", async () => {
     const admin = await makeUser(sql, { role: "admin" });
     const agent = await makeUser(sql);

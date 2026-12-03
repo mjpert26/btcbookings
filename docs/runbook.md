@@ -234,9 +234,12 @@ order by a.created_at desc
 limit 100;
 ```
 
-Open sessions: `select * from app.impersonations where ended_at is null and expires_at > now();`. To end one at once, for example when a laptop is lost, run `update app.impersonations set ended_at = now(), end_reason = 'invalid' where id = '<id>';` The admin's next request is the admin again. Deactivating the admin also ends it.
+Open sessions: `select * from app.impersonations where ended_at is null and expires_at > now();`.
 
-Requires migration `20261203120000_impersonation.sql`.
+- **To stop one Sign in as at once** (the admin is still at their own device), run `update app.impersonations set ended_at = now(), end_reason = 'invalid' where id = '<id>';`. This does not sign the admin out: their next request is the admin again, with full admin rights.
+- **Lost or stolen device.** Do not only end the Sign in as row: whoever holds the device would then be the admin. Revoke the admin's sessions instead, which also removes their Sign in as rows: `delete from app.sessions where user_id = '<admin id>';`. Another admin can instead deactivate the admin at **Admin > Users** (audited), which revokes sessions, API keys and OAuth tokens; reactivate them afterwards. Also follow the company's lost-device process for the Microsoft account.
+
+Requires migrations `20261203120000_impersonation.sql` and `20261203150000_impersonation_one_open_per_session.sql`.
 
 ---
 

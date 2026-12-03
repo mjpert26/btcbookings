@@ -37,7 +37,7 @@ vi.mock("@/server/auth/session", async (importOriginal) => ({
 
 const { saveSfSettingsAction } = await import("@/app/(app)/admin/_actions/salesforce");
 const { toggleOverrideAction } = await import("@/app/(app)/event-types/_actions");
-const { applySfSettingsBulk, saveSfSettings, SfSettingsValidationError } = await import("@/server/salesforce/admin");
+const { applySfSettingsBulk, previewSfSettingsBulk, saveSfSettings, SfSettingsValidationError } = await import("@/server/salesforce/admin");
 const { getEffectiveSfSettings } = await import("@/server/salesforce/settings");
 const { retrySfLeadJob } = await import("@/server/salesforce/admin");
 const { createSalesforceHandlers } = await import("@/server/salesforce/jobs");
@@ -399,6 +399,69 @@ describe("partner extras in bulk", () => {
     const [pageAudit] = await sql<{ after: Record<string, unknown> }[]>`
       select after from app.audit_log where action = 'sf_settings.update' and entity_id = ${existing.id}`;
     expect(pageAudit.after).toMatchObject({ partnerDuplicateCheck: true, partnerEmailTo: ["partner@example.com"] });
+  });
+
+  it("keeps each page's partner extras on replace unless the template turns them on, and previews them", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const host = await makeHost(sql);
+    const ev = await makeEvent(sql, { userId: host.id });
+    const plain = await makeEvent(sql, { userId: host.id });
+    await saveSfSettings(admin, ev.id, {
+      ...base,
+      logSkippedConverted: true,
+      partnerNotifyLeadCreated: true,
+      partnerDuplicateCheck: true,
+      partnerEmailTo: ["partner.inbox@example.com"],
+      partnerEmailBcc: ["audit@example.com"],
+      partnerEmailReplyTo: "reply@example.com",
+    });
+    await saveSfSettings(admin, plain.id, base);
+    const own = {
+      log_skipped_converted: true,
+      partner_notify_lead_created: true,
+      partner_duplicate_check: true,
+      partner_email_to: ["partner.inbox@example.com"],
+      partner_email_bcc: ["audit@example.com"],
+      partner_email_reply_to: "reply@example.com",
+    };
+    const target = { kind: "list" as const, pages: [ev.id, plain.id] };
+    const replace = (template: SfSettingsInput) => applySfSettingsBulk(admin, { target, template, replaceExisting: true, eventTypeIds: [ev.id, plain.id] });
+
+    // The preview shows each page's partner extras.
+    const preview = await previewSfSettingsBulk(admin, target);
+    const byId = new Map(preview.pages.map((p) => [p.eventTypeId, p]));
+    expect(byId.get(ev.id)?.partnerExtras).toEqual({ logSkippedConverted: true, partnerNotifyLeadCreated: true, partnerDuplicateCheck: true });
+    expect(byId.get(plain.id)?.partnerExtras).toEqual({ logSkippedConverted: false, partnerNotifyLeadCreated: false, partnerDuplicateCheck: false });
+
+    // A template that only changes the campaign keeps the page's partner extras and recipients.
+    const res = await replace({ ...base, campaignId: "701Hp000001AbCdIAK" });
+    expect(res).toMatchObject({ replaced: expect.arrayContaining([ev.id, plain.id]), keptPartnerExtras: [ev.id] });
+    expect(await rawRow(ev.id)).toEqual(own);
+    const [row] = await sql<{ campaign_id: string }[]>`select campaign_id from app.event_type_sf_settings where event_type_id = ${ev.id}`;
+    expect(row.campaign_id).toBe("701Hp000001AbCdIAK");
+    const [bulk] = await sql<{ after: Record<string, unknown> }[]>`
+      select after from app.audit_log where action = 'sf_settings.bulk_apply' order by created_at desc limit 1`;
+    expect(bulk.after).toMatchObject({ keptPartnerExtras: [ev.id] });
+
+    // A template that turns on a partner email replaces the page's email settings and recipients
+    // as a group; the log the template leaves off is kept.
+    await replace({ ...base, partnerNotifyLeadCreated: true, partnerEmailTo: ["new.partner@example.com"] });
+    expect(await rawRow(ev.id)).toEqual({
+      log_skipped_converted: true,
+      partner_notify_lead_created: true,
+      partner_duplicate_check: false,
+      partner_email_to: ["new.partner@example.com"],
+      partner_email_bcc: [],
+      partner_email_reply_to: null,
+    });
+    expect(await rawRow(plain.id)).toMatchObject({ log_skipped_converted: false, partner_notify_lead_created: true, partner_email_to: ["new.partner@example.com"] });
+
+    // A kept log still needs the ISO, unless the page ends up in create mode.
+    await expect(replace({ ...base, isoAccountId: null })).rejects.toThrow(/isoAccountId: .*Skipped Converted/);
+    expect(await rawRow(ev.id)).toMatchObject({ log_skipped_converted: true });
+    // Both pages now have partner extras of their own, and both keep them.
+    const created = await replace({ ...base, isoAccountId: null, leadMode: "create" });
+    expect([...created.keptPartnerExtras].sort()).toEqual([ev.id, plain.id].sort());
   });
 });
 

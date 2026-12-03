@@ -383,6 +383,26 @@ test.describe("admin", () => {
     await expect(page.getByText("Set the Lead source (ISO) first. The log row records it.")).toHaveCount(0);
   });
 
+  test("bulk replace keeps a page's partner extras", async ({ page }) => {
+    // Runs after the partner extras tests: the page has both partner emails on.
+    await go(page, "/admin/salesforce/bulk");
+    await page.getByRole("radio", { name: /A list of pages/ }).check();
+    await page.getByRole("textbox", { name: "Pages", exact: true }).fill("e1000000-0000-4000-8000-000000000003");
+    await page.getByLabel("Lead source (ISO)").fill("0015e00000AbCdEAAV");
+    await page.getByRole("checkbox", { name: "Replace existing settings" }).check();
+    await page.getByRole("button", { name: "Preview pages" }).click();
+    const preview = page.getByRole("table", { name: "Pages in this preview" });
+    await expect(preview.getByText("Partner email")).toBeVisible();
+    await expect(preview.getByText("Duplicate check")).toBeVisible();
+    await expect(preview.getByText("Keeps its partner extras unless the settings above turn them on")).toBeVisible();
+    await page.getByRole("button", { name: "Apply to 1 page" }).click();
+    await expect(page.getByText(/1 replaced page kept its own partner extras\./)).toBeVisible();
+
+    await go(page, "/admin/event-types/e1000000-0000-4000-8000-000000000003/salesforce");
+    await expect(page.getByRole("switch", { name: "Email the partner when a new Lead is created" })).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByLabel("Partner recipients")).toHaveValue("partner@example.com\nops@example.com");
+  });
+
   test("variant salesforce inheritance page", async ({ page }) => {
     await visit(page, "/admin/event-types/e1000000-0000-4000-8000-000000000002/salesforce", "admin-sf-variant");
     await expect(page.getByRole("switch", { name: "Override Salesforce settings" })).toBeVisible();

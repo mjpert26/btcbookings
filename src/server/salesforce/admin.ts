@@ -445,6 +445,8 @@ export type SfBulkPage = {
   leadMode: SfLeadMode | null;
   /** Booking-question mappings in the page's own row. A replace keeps them (see mergeQuestionMappings). */
   questionMappings: number;
+  /** The page's partner extras switches; null without settings. A replace keeps them unless the template turns them on. */
+  partnerExtras: { logSkippedConverted: boolean; partnerNotifyLeadCreated: boolean; partnerDuplicateCheck: boolean } | null;
 };
 
 export type SfBulkPreview = {
@@ -474,6 +476,9 @@ type BulkPageRow = {
   create_sf_lead: boolean | null;
   lead_mode: SfLeadMode | null;
   question_mappings: number;
+  log_skipped_converted: boolean | null;
+  partner_notify_lead_created: boolean | null;
+  partner_duplicate_check: boolean | null;
 };
 
 /** SQL condition on et (event_types), t (teams), u (owner) and s (own settings row). */
@@ -519,7 +524,8 @@ async function resolveBulkTarget(tx: Tx, target: SfBulkTarget): Promise<{ rows: 
            (et.parent_event_type_id is not null and not (${SF_SETTINGS_OVERRIDE_KEY} = any (et.overrides))) as inherits,
            (s.event_type_id is not null) as has_settings,
            s.create_sf_lead, s.lead_mode::text as lead_mode,
-           (select count(*)::int from jsonb_object_keys(coalesce(s.field_mapping, '{}'::jsonb)) k where k like 'q:%') as question_mappings
+           (select count(*)::int from jsonb_object_keys(coalesce(s.field_mapping, '{}'::jsonb)) k where k like 'q:%') as question_mappings,
+           s.log_skipped_converted, s.partner_notify_lead_created, s.partner_duplicate_check
     from app.event_types et
     left join app.teams t on t.id = et.team_id
     left join app.users u on u.id = et.owner_user_id
@@ -555,6 +561,13 @@ function toBulkPage(r: BulkPageRow): SfBulkPage {
     createSfLead: r.create_sf_lead,
     leadMode: r.lead_mode,
     questionMappings: r.question_mappings,
+    partnerExtras: r.has_settings
+      ? {
+          logSkippedConverted: r.log_skipped_converted === true,
+          partnerNotifyLeadCreated: r.partner_notify_lead_created === true,
+          partnerDuplicateCheck: r.partner_duplicate_check === true,
+        }
+      : null,
   };
 }
 
@@ -589,6 +602,8 @@ export type SfBulkApplyResult = {
   keptExisting: string[];
   /** Confirmed pages that no longer match the target (or now inherit). Not changed. */
   notInTarget: string[];
+  /** Replaced pages that kept partner extras of their own (see applySfSettingsBulk). */
+  keptPartnerExtras: string[];
 };
 
 const bulkApplySchema = z
@@ -655,7 +670,12 @@ function ownSettingsView(et: Pick<BulkPageRow, "id" | "parent_event_type_id" | "
  * Applies one settings template to many pages in one transaction. The target is resolved
  * again and intersected with the pages the admin confirmed, so a page that stopped matching
  * after the preview is left alone. Pages with settings are kept unless replaceExisting is
- * set; a replace keeps the page's booking-question mappings (mergeQuestionMappings). Each
+ * set; a replace keeps the page's booking-question mappings (mergeQuestionMappings) and, like
+ * them, its page-specific partner extras unless the template turns them on: the Skipped
+ * Converted log is kept unless the template turns it on, and the partner emails (both
+ * switches and the recipients, as one group) are kept unless the template turns either email
+ * on. A kept log still needs the ISO outside create mode, so a template without an ISO that
+ * would leave such a page without one is refused. Each
  * changed page is audited like a single save (sf_settings.update with the changed fields,
  * sf_settings.toggle when lead creation turns on or off), and the run as a whole as
  * sf_settings.bulk_apply with the page ids.
@@ -687,6 +707,20 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
     const keptExisting: string[] = replaceExisting ? [] : pageIds.filter((id) => before.has(id));
 
     const leadMode = input.leadMode ?? null;
+    // Partner extras are page-specific: a replace keeps the page's own unless the template turns them on.
+    const templateEmails = input.partnerNotifyLeadCreated || input.partnerDuplicateCheck;
+    const keepsLog = (r: SfSettingsRow) => !input.logSkippedConverted && r.log_skipped_converted;
+    const keepsEmails = (r: SfSettingsRow) => !templateEmails && (r.partner_notify_lead_created || r.partner_duplicate_check);
+    const keptPartnerExtras = replaceIds.filter((id) => keepsLog(before.get(id)!) || keepsEmails(before.get(id)!));
+    if (!input.staticValues[ISO_FIELD]) {
+      const needIso = replaceIds.filter((id) => keepsLog(before.get(id)!) && (input.leadMode ?? before.get(id)!.lead_mode) !== "create");
+      if (needIso.length) {
+        const paths = pages.filter((p) => needIso.includes(p.id)).map((p) => p.path);
+        throw new SfSettingsValidationError(
+          `isoAccountId: ${paths.join(", ")} log${needIso.length === 1 ? "s" : ""} Skipped Converted Leads, which needs the Lead source (ISO). Set the ISO in these settings, or turn the log off on ${needIso.length === 1 ? "that page" : "those pages"} first.`,
+        );
+      }
+    }
     const created = createIds.length
       ? await tx<{ event_type_id: string }[]>`
           insert into app.event_type_sf_settings
@@ -724,12 +758,12 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
             create_task = ${input.createTask}::boolean,
             create_note = ${input.createNote}::boolean,
             set_meeting_booked_fields = ${input.setMeetingBookedFields}::boolean,
-            log_skipped_converted = ${input.logSkippedConverted}::boolean,
-            partner_notify_lead_created = ${input.partnerNotifyLeadCreated}::boolean,
-            partner_duplicate_check = ${input.partnerDuplicateCheck}::boolean,
-            partner_email_to = ${input.partnerEmailTo}::text[],
-            partner_email_bcc = ${input.partnerEmailBcc}::text[],
-            partner_email_reply_to = ${input.partnerEmailReplyTo}::text,
+            log_skipped_converted = ${input.logSkippedConverted}::boolean or s.log_skipped_converted,
+            partner_notify_lead_created = case when ${templateEmails}::boolean then ${input.partnerNotifyLeadCreated}::boolean else s.partner_notify_lead_created end,
+            partner_duplicate_check = case when ${templateEmails}::boolean then ${input.partnerDuplicateCheck}::boolean else s.partner_duplicate_check end,
+            partner_email_to = case when ${templateEmails}::boolean then ${input.partnerEmailTo}::text[] else s.partner_email_to end,
+            partner_email_bcc = case when ${templateEmails}::boolean then ${input.partnerEmailBcc}::text[] else s.partner_email_bcc end,
+            partner_email_reply_to = case when ${templateEmails}::boolean then ${input.partnerEmailReplyTo}::text else s.partner_email_reply_to end,
             updated_by = ${actor.id}::uuid
           from jsonb_to_recordset(${tx.json(
             replaceIds.map((id) => ({
@@ -815,10 +849,17 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
           replaced: replacedIds,
           keptExisting,
           notInTarget,
+          keptPartnerExtras: keptPartnerExtras.filter((id) => replacedIds.includes(id)),
         },
       });
     }
-    return { created: createdIds, replaced: replacedIds, keptExisting, notInTarget };
+    return {
+      created: createdIds,
+      replaced: replacedIds,
+      keptExisting,
+      notInTarget,
+      keptPartnerExtras: keptPartnerExtras.filter((id) => replacedIds.includes(id)),
+    };
   });
 }
 

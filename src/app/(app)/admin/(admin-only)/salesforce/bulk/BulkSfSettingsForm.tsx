@@ -24,6 +24,17 @@ const TARGETS: { value: TargetKind; label: string; hint: string }[] = [
 
 const LEAD_MODE_SHORT: Record<string, string> = Object.fromEntries(SF_LEAD_MODE_OPTIONS.map((o) => [o.value, o.short]));
 
+/** The page's partner extras as the Lead routing page labels them. The log is not used in create mode. */
+function partnerBadges(p: SfBulkPreview["pages"][number]): string[] {
+  const x = p.partnerExtras;
+  if (!x) return [];
+  return [
+    x.logSkippedConverted && p.leadMode !== "create" ? "Skip log" : null,
+    x.partnerNotifyLeadCreated ? "Partner email" : null,
+    x.partnerDuplicateCheck ? "Duplicate check" : null,
+  ].filter((b): b is string => b !== null);
+}
+
 type Props = { values: SfFormValues; sources: { value: string; label: string }[]; owners: SelectOption[]; teams: SelectOption[] };
 
 export function BulkSfSettingsForm(props: Props) {
@@ -95,7 +106,7 @@ function BulkFields({ values, sources, owners, teams }: Props) {
           <Checkbox
             name="replaceExisting"
             label="Replace existing settings"
-            hint="Off: pages that already have Salesforce settings keep them. On: their settings are replaced with the settings below, except mappings from booking questions, which each page keeps."
+            hint="Off: pages that already have Salesforce settings keep them. On: their settings are replaced with the settings below, except mappings from booking questions, which each page keeps, and partner extras: each page keeps its Skipped Converted log unless it is turned on below, and its partner emails and recipients unless a partner email is turned on below."
             checked={replace}
             onChange={(e) => setReplace(e.target.checked)}
           />
@@ -191,6 +202,15 @@ function PreviewPanel({ preview, replace }: { preview: SfBulkPreview; replace: b
                     <>
                       {p.createSfLead ? <Badge tone="success">On</Badge> : <Badge>Off</Badge>}{" "}
                       <span className="text-xs text-muted">{p.leadMode ? (LEAD_MODE_SHORT[p.leadMode] ?? p.leadMode) : ""}</span>
+                      {partnerBadges(p).length ? (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {partnerBadges(p).map((b) => (
+                            <Badge key={b} tone="neutral">
+                              {b}
+                            </Badge>
+                          ))}
+                        </div>
+                      ) : null}
                     </>
                   ) : (
                     <span className="text-muted">None</span>
@@ -202,6 +222,9 @@ function PreviewPanel({ preview, replace }: { preview: SfBulkPreview; replace: b
                     <div className="text-xs text-muted">
                       Keeps {p.questionMappings} question mapping{p.questionMappings === 1 ? "" : "s"}
                     </div>
+                  ) : null}
+                  {p.hasSettings && replace && partnerBadges(p).length ? (
+                    <div className="text-xs text-muted">Keeps its partner extras unless the settings above turn them on</div>
                   ) : null}
                 </TD>
               </TR>

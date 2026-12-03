@@ -331,6 +331,9 @@ export async function bulkSfSettingsAction(_prev: ActionState, fd: FormData): Pr
           ? `Salesforce settings applied to ${count(applied, "page")} (${res.created.length} new, ${res.replaced.length} replaced).`
           : "No pages were changed.",
         res.keptExisting.length ? `${count(res.keptExisting.length, "page")} already had settings and kept them.` : "",
+        res.keptPartnerExtras.length
+          ? `${count(res.keptPartnerExtras.length, "replaced page")} kept ${res.keptPartnerExtras.length === 1 ? "its" : "their"} own partner extras.`
+          : "",
         res.notInTarget.length ? `${count(res.notInTarget.length, "page")} no longer matched the selection and were skipped.` : "",
       ]
         .filter(Boolean)

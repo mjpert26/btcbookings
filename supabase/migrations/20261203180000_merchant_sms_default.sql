@@ -38,7 +38,7 @@ begin
         'merchantReminderChannelsDefault', jsonb_build_array('email', 'sms'),
         'added', 'sms',
         'pagesUpdated', updated,
-        'migration', '20261203170000_merchant_sms_default'
+        'migration', '20261203180000_merchant_sms_default'
       ),
       'system'
     );

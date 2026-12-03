@@ -44,7 +44,7 @@ const { POST: mcpPOST } = await import("@/app/api/mcp/route");
 const { importCalendly } = await import("@/server/import/calendly/run");
 const { snapshotSchema } = await import("@/server/import/calendly/map");
 
-const MIGRATION = "20261203170000_merchant_sms_default.sql";
+const MIGRATION = "20261203180000_merchant_sms_default.sql";
 const MIGRATIONS_DIR = path.resolve(__dirname, "../../supabase/migrations");
 
 let sql: Sql;

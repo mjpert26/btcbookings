@@ -47,6 +47,8 @@ const { cancelBookingAction } = await import("@/app/(app)/bookings/_actions");
 const { addTimeOffAction } = await import("@/app/(app)/availability/_actions");
 const { setMemberStatusAction } = await import("@/app/(app)/teams/_actions");
 const { startImpersonationAction, returnToAdminAction } = await import("@/app/(app)/_actions/impersonation");
+const { POST: logoutPOST } = await import("@/app/api/auth/logout/route");
+const { GET: maintenanceGET } = await import("@/app/api/cron/maintenance/route");
 
 /** Development cookie names (tests do not run with NODE_ENV=production). */
 const SESSION = "btc_session";
@@ -432,5 +434,51 @@ describe("Sign in as and Return to admin", () => {
       status: "error",
       message: "Return to admin before signing in as someone else.",
     });
+  });
+});
+
+describe("sign-out", () => {
+  it("while signed in as someone, ends the impersonation and keeps the admin signed in", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    const token = await impersonate(admin.id, agent.id);
+    const res = await logoutPOST();
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe("http://localhost:3000/admin/users");
+    expect(await sql`select 1 from app.sessions where id = ${sha256Hex(token)}`).toHaveLength(1);
+    expect(jar.values.get(SESSION)).toBe(token);
+    expect(jar.values.has(IMPERSONATION)).toBe(false);
+    expect((await rows())[0]).toMatchObject({ end_reason: "signed_out", ended: true });
+    expect((await auditOf("user.impersonate_end")).map((e) => e.after!.reason)).toEqual(["signed_out"]);
+    expect(await getSessionUser()).toMatchObject({ id: admin.id, impersonator: null });
+  });
+
+  it("as the admin themselves, records an expired impersonation's end, then deletes the session and both cookies", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    const token = await impersonate(admin.id, agent.id);
+    await sql`update app.impersonations set started_at = now() - interval '61 minutes', expires_at = now() - interval '1 minute'`;
+    jar.values.delete(IMPERSONATION); // the browser dropped the expired cookie
+    const res = await logoutPOST();
+    expect(res.headers.get("location")).toBe("http://localhost:3000/login?signedOut=1");
+    expect(await sql`select 1 from app.sessions where id = ${sha256Hex(token)}`).toHaveLength(0);
+    expect(jar.deleted).toEqual(expect.arrayContaining([SESSION, IMPERSONATION]));
+    // The row went with the session; its end was recorded first.
+    expect(await rows()).toEqual([]);
+    expect((await auditOf("user.impersonate_end")).map((e) => e.after)).toEqual([{ reason: "expired", durationSeconds: 3600 }]);
+  });
+});
+
+describe("maintenance", () => {
+  it("closes expired impersonations once, with an end entry each", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    await impersonate(admin.id, agent.id);
+    await sql`update app.impersonations set started_at = now() - interval '61 minutes', expires_at = now() - interval '1 minute'`;
+    const cron = () => maintenanceGET(new Request("http://localhost:3000/api/cron/maintenance", { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } }));
+    expect((await cron()).status).toBe(200);
+    expect((await cron()).status).toBe(200);
+    expect((await rows())[0]).toMatchObject({ end_reason: "expired", ended: true });
+    expect(await auditOf("user.impersonate_end")).toHaveLength(1);
   });
 });

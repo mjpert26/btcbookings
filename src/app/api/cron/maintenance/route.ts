@@ -1,16 +1,19 @@
 import { NextResponse } from "next/server";
 import { assertCron } from "@/server/http/cron";
-import { service } from "@/server/db/client";
+import { service, serviceTx } from "@/server/db/client";
 import { purgeRateLimits } from "@/server/http/rate-limit";
 import { purgeErrorLog } from "@/server/errors/admin";
+import { closeExpiredImpersonations } from "@/server/auth/impersonation";
 
 export const dynamic = "force-dynamic";
 
-/** Daily cleanup of expired sessions, OAuth state and tokens, nonces, rate-limit windows, old job attempts, succeeded jobs (90 days; delta syncs 7 days), old error log entries, the 30-day API request log and finished webhook deliveries older than 30 days. */
+/** Daily cleanup: records the end of expired "Sign in as" sessions, then purges expired sessions, OAuth state and tokens, nonces, rate-limit windows, old job attempts, succeeded jobs (90 days; delta syncs 7 days), old error log entries, the 30-day API request log and finished webhook deliveries older than 30 days. */
 export async function GET(req: Request) {
   const denied = assertCron(req);
   if (denied) return denied;
   const sql = service();
+  // Before sessions are purged, because their impersonation rows are deleted with them.
+  await serviceTx((tx) => closeExpiredImpersonations(tx));
   await sql`delete from app.sessions where expires_at < now()`;
   await sql`delete from app.oauth_states where expires_at < now()`;
   await sql`delete from app.webhook_nonces where received_at < now() - interval '1 day'`;

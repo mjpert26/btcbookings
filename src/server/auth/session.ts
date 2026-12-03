@@ -1,14 +1,14 @@
 import "server-only";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { service, type Db } from "@/server/db/client";
+import { service, serviceTx, type Db } from "@/server/db/client";
 import { randomToken, sha256Hex } from "@/server/crypto/random";
 import { hashIp } from "@/server/http/ip";
 import { can, type Capability, type Role } from "@/lib/permissions";
 import { IMPERSONATION_BLOCKED } from "@/lib/impersonation";
 import { loginUrl, REQUEST_PATH_HEADER } from "@/server/auth/request-path";
-import { sessionCookieName } from "@/server/auth/cookies";
-import { currentImpersonation } from "@/server/auth/impersonation";
+import { impersonationCookieName, sessionCookieName } from "@/server/auth/cookies";
+import { closeExpiredImpersonations, currentImpersonation } from "@/server/auth/impersonation";
 
 export const SESSION_TTL_DAYS = 14;
 
@@ -68,11 +68,22 @@ export async function createSession(db: Db, userId: string): Promise<string> {
   return token;
 }
 
+/**
+ * Signs the browser out: records the end of the session's expired impersonations, deletes the
+ * session row (its impersonation rows cascade) and deletes both cookies.
+ */
 export async function destroySession(): Promise<void> {
   const jar = await cookies();
   const token = jar.get(sessionCookieName())?.value;
-  if (token) await service()`delete from app.sessions where id = ${sha256Hex(token)}`;
+  if (token && token.length <= 100) {
+    const id = sha256Hex(token);
+    await serviceTx(async (tx) => {
+      await closeExpiredImpersonations(tx, { adminSessionId: id });
+      await tx`delete from app.sessions where id = ${id}`;
+    });
+  }
   jar.delete(sessionCookieName());
+  jar.delete(impersonationCookieName());
 }
 
 /**

@@ -21,7 +21,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         <AppNav user={{ name: user.name, email: user.email, slug: user.slug, role: user.role, photoUrl: user.photoUrl }} />
         {needsReconnect ? (
           <Suspense fallback={null}>
-            <ReconnectBanner status={user.calendarStatus} />
+            <ReconnectBanner status={user.calendarStatus} blocked={Boolean(user.impersonator)} />
           </Suspense>
         ) : null}
         <main id="main" className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">

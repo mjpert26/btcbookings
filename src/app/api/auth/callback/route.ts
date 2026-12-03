@@ -8,6 +8,7 @@ import { decryptSecret } from "@/server/crypto/aes";
 import { env } from "@/server/env";
 import { fetchGraphProfile } from "@/server/graph/profile";
 import { oauthBindingCookieName } from "@/server/auth/oauth-binding";
+import { currentImpersonation } from "@/server/auth/impersonation";
 import { cookies } from "next/headers";
 
 export const dynamic = "force-dynamic";
@@ -17,6 +18,11 @@ function fail(code: string) {
 }
 
 export async function GET(req: Request) {
+  // No sign-in completes while an admin is signed in as someone else (see /api/auth/login).
+  if (await currentImpersonation()) {
+    (await cookies()).delete(oauthBindingCookieName());
+    return NextResponse.redirect(`${env().APP_BASE_URL}/dashboard?error=impersonation_blocked`);
+  }
   const url = new URL(req.url);
   if (url.searchParams.get("error")) {
     // e.g. access_denied when the user cancels or consent is blocked by tenant policy.

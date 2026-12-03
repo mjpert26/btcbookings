@@ -6,6 +6,7 @@ import { encryptSecret } from "@/server/crypto/aes";
 import { safeReturnTo } from "@/server/http/redirects";
 import { OAUTH_BINDING_MAX_AGE, oauthBindingCookieName } from "@/server/auth/oauth-binding";
 import { EnvConfigError } from "@/server/env";
+import { currentImpersonation } from "@/server/auth/impersonation";
 
 export const dynamic = "force-dynamic";
 
@@ -25,6 +26,11 @@ export async function GET(req: Request) {
 }
 
 async function startSignIn(req: Request): Promise<NextResponse> {
+  // An admin signed in as someone else cannot start a Microsoft sign-in or an Outlook
+  // reconnect: the callback would create a new session and change an Outlook connection.
+  if (await currentImpersonation()) {
+    return NextResponse.redirect(new URL("/dashboard?error=impersonation_blocked", req.url), 303);
+  }
   const url = new URL(req.url);
   const returnTo = safeReturnTo(url.searchParams.get("returnTo"));
   const purpose = url.searchParams.get("reconnect") === "1" ? "reconnect" : "login";

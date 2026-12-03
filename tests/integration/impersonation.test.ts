@@ -49,6 +49,9 @@ const { setMemberStatusAction } = await import("@/app/(app)/teams/_actions");
 const { startImpersonationAction, returnToAdminAction } = await import("@/app/(app)/_actions/impersonation");
 const { POST: logoutPOST } = await import("@/app/api/auth/logout/route");
 const { GET: maintenanceGET } = await import("@/app/api/cron/maintenance/route");
+const { disconnectOutlookAction } = await import("@/app/(app)/dashboard/_actions");
+const { GET: loginGET } = await import("@/app/api/auth/login/route");
+const { GET: callbackGET } = await import("@/app/api/auth/callback/route");
 
 /** Development cookie names (tests do not run with NODE_ENV=production). */
 const SESSION = "btc_session";
@@ -480,5 +483,47 @@ describe("maintenance", () => {
     expect((await cron()).status).toBe(200);
     expect((await rows())[0]).toMatchObject({ end_reason: "expired", ended: true });
     expect(await auditOf("user.impersonate_end")).toHaveLength(1);
+  });
+});
+
+describe("guardrails: Outlook and sign-in", () => {
+  it("refuses to disconnect the person's Outlook", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    await impersonate(admin.id, agent.id);
+    await expect(disconnectOutlookAction()).rejects.toThrow("redirect:/dashboard?error=impersonation_blocked");
+    const [cc] = await sql<{ status: string }[]>`select status from app.calendar_connections where user_id = ${agent.id}`;
+    expect(cc.status).toBe("healthy");
+    expect(await auditOf("calendar.disconnect")).toEqual([]);
+  });
+
+  it("refuses to start a Microsoft sign-in or an Outlook reconnect", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    await impersonate(admin.id, agent.id);
+    for (const query of ["", "?reconnect=1&returnTo=%2Fdashboard"]) {
+      const res = await loginGET(new Request(`http://localhost:3000/api/auth/login${query}`));
+      expect(res.status).toBe(303);
+      expect(res.headers.get("location")).toBe("http://localhost:3000/dashboard?error=impersonation_blocked");
+    }
+    expect(await sql`select 1 from app.oauth_states`).toHaveLength(0);
+  });
+
+  it("refuses to complete a sign-in: no new session and the admin's cookie is kept", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const agent = await makeUser(sql);
+    const token = await impersonate(admin.id, agent.id);
+    const res = await callbackGET(new Request("http://localhost:3000/api/auth/callback?code=c&state=s"));
+    expect(res.headers.get("location")).toBe("http://localhost:3000/dashboard?error=impersonation_blocked");
+    expect(await sql`select id from app.sessions`).toEqual([{ id: sha256Hex(token) }]);
+    expect(jar.values.get(SESSION)).toBe(token);
+  });
+
+  it("still lets the admin start a sign-in as themselves", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    await signIn(admin.id);
+    const res = await loginGET(new Request("http://localhost:3000/api/auth/login?reconnect=1"));
+    expect(res.status).toBe(307);
+    expect(await sql`select 1 from app.oauth_states`).toHaveLength(1);
   });
 });

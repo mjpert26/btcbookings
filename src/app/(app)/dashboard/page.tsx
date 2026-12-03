@@ -12,6 +12,8 @@ import { Notice } from "@/components/ui/Toast";
 import StatCard from "@/components/reactbits/StatCard";
 import { CopyButton } from "@/components/app/CopyButton";
 import { ConfirmAction } from "@/components/app/ConfirmAction";
+import { BlockedControl } from "@/components/app/BlockedControl";
+import { IMPERSONATION_BLOCKED } from "@/lib/impersonation";
 import { disconnectOutlookAction } from "./_actions";
 import { formatRange, formatRelative, LOCATION_LABELS } from "@/lib/format";
 
@@ -64,6 +66,8 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     return { upcoming, counts, calendar, teams };
   });
 
+  // Outlook belongs to the person: an admin signed in as them cannot connect or disconnect it.
+  const blocked = Boolean(user.impersonator);
   const publicPath = `/${user.slug}`;
   const publicUrl = `${env().APP_BASE_URL.replace(/\/$/, "")}${publicPath}`;
 
@@ -74,6 +78,11 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       {sp.error === "forbidden" ? (
         <Notice tone="warning" title="You do not have access to that page" className="mb-6">
           The page you tried to open is limited to administrators.
+        </Notice>
+      ) : null}
+      {sp.error === "impersonation_blocked" ? (
+        <Notice tone="warning" title={IMPERSONATION_BLOCKED} className="mb-6">
+          Outlook connections, API keys and connected apps can only be changed by the person themselves. Return to admin to work as yourself.
         </Notice>
       ) : null}
 
@@ -131,20 +140,28 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
               )}
               <p className="text-muted">Last synced: {formatRelative(data.calendar?.last_synced_at)}</p>
               {data.calendar?.status !== "healthy" ? (
-                <a href={`/api/auth/login?reconnect=1&returnTo=${encodeURIComponent("/dashboard")}`} className="inline-flex font-semibold text-primary underline">
-                  Reconnect Outlook
-                </a>
+                blocked ? (
+                  <BlockedControl label="Reconnect Outlook" />
+                ) : (
+                  <a href={`/api/auth/login?reconnect=1&returnTo=${encodeURIComponent("/dashboard")}`} className="inline-flex font-semibold text-primary underline">
+                    Reconnect Outlook
+                  </a>
+                )
               ) : (
                 <div className="pt-1">
-                  <ConfirmAction
-                    action={disconnectOutlookAction}
-                    trigger="Disconnect Outlook"
-                    triggerSize="sm"
-                    triggerVariant="ghost"
-                    title="Disconnect your Outlook calendar?"
-                    description="BTC Scheduling stops reading your busy times and writing new bookings to Outlook, and deletes its stored access. Round-robin skips you and your booking pages cannot be booked reliably until you reconnect. Existing Outlook events are not changed."
-                    confirmLabel="Disconnect"
-                  />
+                  {blocked ? (
+                    <BlockedControl label="Disconnect Outlook" />
+                  ) : (
+                    <ConfirmAction
+                      action={disconnectOutlookAction}
+                      trigger="Disconnect Outlook"
+                      triggerSize="sm"
+                      triggerVariant="ghost"
+                      title="Disconnect your Outlook calendar?"
+                      description="BTC Scheduling stops reading your busy times and writing new bookings to Outlook, and deletes its stored access. Round-robin skips you and your booking pages cannot be booked reliably until you reconnect. Existing Outlook events are not changed."
+                      confirmLabel="Disconnect"
+                    />
+                  )}
                 </div>
               )}
             </CardBody>

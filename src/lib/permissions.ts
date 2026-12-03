@@ -2,7 +2,8 @@
  * Role-based permissions shared by the web app, the REST API and the MCP server.
  *
  * Global roles:
- * - admin: everything.
+ * - admin: everything, including Settings > Integrations, the REST API and the MCP server
+ *   (canUseIntegrations()).
  * - manager: reads all bookings, booking pages, teams and the audit log; changes nothing that
  *   belongs to others.
  * - user (shown as "Agent"): their own bookings and booking pages.
@@ -45,6 +46,19 @@ export type Capability = keyof typeof CAPABILITIES;
 export function can(role: Role, capability: Capability): boolean {
   return (CAPABILITIES[capability] as readonly Role[]).includes(role);
 }
+
+/**
+ * API keys, connected apps (OAuth consent for MCP clients), the REST API and the MCP server are
+ * for admins only. The REST API and MCP server check this on every request with the token
+ * owner's current role (src/server/api/token-auth.ts), so a demoted admin's tokens stop working
+ * at once. Admin > Integrations (integrations.manage) is separate.
+ */
+export function canUseIntegrations(role: Role): boolean {
+  return role === "admin";
+}
+
+/** Shown on the OAuth consent screen, and returned by its action, to a non-admin. */
+export const CONNECT_APPS_ADMIN_ONLY = "Only admins can connect apps to BTC Scheduler.";
 
 export function isRole(value: unknown): value is Role {
   return typeof value === "string" && (ROLES as readonly string[]).includes(value);

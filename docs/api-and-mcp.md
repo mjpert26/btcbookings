@@ -7,6 +7,8 @@ BTC Scheduler exposes the same capabilities two ways:
 
 Both act as the signed-in user, with that user's current role and permissions. Both use the service layer in `src/server/api/services/`, under row-level security. Every change is recorded in the audit log with its channel (`api` or `mcp`). Bookings scheduled, rescheduled or cancelled through either write exactly one `booking.*` entry each, from the booking engine; see [`audit-log.md`](audit-log.md).
 
+**Admins only.** Only admins can use either. A request with a valid API key or OAuth access token whose user is not currently an active admin is refused with HTTP 403 and error code `admin_only` (REST: `{ "error": { "code": "admin_only", "message": ... } }`; MCP: `{ "error": "admin_only", "error_description": ... }`, without a `WWW-Authenticate` challenge). The check is in `authenticateBearer()` (`src/server/api/token-auth.ts`), which both endpoints use, and reads the user's role on every request: demoting an admin stops their keys and tokens at once, and promoting them again restores them. Refused requests are neither rate limited nor written to the request log, like requests without a valid token. Settings > Integrations, its actions (`createMyApiKey()`, `revokeToken()`, `disconnectApp()`, which check `app.is_admin()`) and OAuth consent are admin-only as well; the rule is `canUseIntegrations()` in `src/lib/permissions.ts`.
+
 ## Roles
 
 | Role | Bookings | Booking pages | Users | Audit log |
@@ -15,7 +17,7 @@ Both act as the signed-in user, with that user's current role and permissions. B
 | Manager (`manager`) | All (read) | All (read); create and edit their own | Directory | Read |
 | Admin (`admin`) | All | All | Add users, change roles, deactivate | Read |
 
-Team admins also manage their teams' members and pages. The matrix lives in `src/lib/permissions.ts`.
+Team admins also manage their teams' members and pages. The matrix lives in `src/lib/permissions.ts`. Only admins reach the REST API and MCP server (see above); the services and tools still enforce each caller's role and row-level security.
 
 ## MCP server
 
@@ -25,7 +27,7 @@ Team admins also manage their teams' members and pages. The matrix lives in `src
 - **Directly** (claude.ai or the desktop app): Settings > Connectors > Add custom connector, then paste `https://book.bigthinkcapital.com/mcp`. Sign in with Microsoft and approve the connection.
 - **Claude Code, directly**: `claude mcp add --transport http btc-scheduler https://book.bigthinkcapital.com/mcp`
 
-Each user sees and disconnects their connected apps under **Settings > Integrations**.
+Only admins can approve a connection: for anyone else the consent screen says "Only admins can connect apps to BTC Scheduler." and offers nothing to approve. Admins see and disconnect their connected apps under **Settings > Integrations**.
 
 ### Authorization
 
@@ -97,7 +99,7 @@ Notes:
 
 ## REST API
 
-Create an API key under **Settings > Integrations** and send it as `Authorization: Bearer btc_pat_...`.
+An admin creates an API key under **Settings > Integrations** and sends it as `Authorization: Bearer btc_pat_...`. Keys of users who are not admins are refused with 403 `admin_only`.
 
 - **Behavior.** Keys are shown once, can expire, and act with the owner's current role. Each key is limited to 120 requests per minute.
 - **Responses.** Results are wrapped in `{ "data": ... }`. Errors are `{ "error": { "code", "message", "details? } }` with the matching HTTP status.
@@ -133,7 +135,7 @@ On booking pages that send merchant reminders by text, the invitee is texted onl
 
 - **Rate limits:** 120 requests per minute per API key on the REST API, and 240 per minute per token on the MCP server. Over the limit, the response is 429 with `Retry-After`.
 - **Request log:** every authenticated request is written to `app.api_request_log` after the response is sent. Each entry records the user, the API key or OAuth app, the method, the route with identifiers replaced by `:id`, the JSON-RPC methods (for example `tools/call list_bookings`), the status and the duration. Request and response bodies, query strings and headers are never stored, and the client IP is stored only as a salted hash. Entries are deleted after 30 days.
-- **Who sees it:** users see their own last 25 requests on **Settings > Integrations**; admins see the last 100 from everyone on **Admin > Integrations**.
+- **Who sees it:** admins see their own last 25 requests on **Settings > Integrations** and the last 100 from everyone on **Admin > Integrations**.
 - **Errors:** unexpected failures are also recorded in the error log (**Admin > Errors**).
 
 ## Code layout
@@ -143,6 +145,7 @@ src/lib/permissions.ts          roles and capabilities
 src/server/oauth/               authorization server, tokens, metadata
 src/server/api/context.ts       Caller, ApiError, asCaller (RLS and audit channel)
 src/server/api/services/        bookings, booking pages and questions, teams, users, audit
+src/server/api/token-auth.ts    bearer token authentication for REST and MCP (admins only)
 src/server/api/http.ts          REST plumbing (API keys, rate limits, errors)
 src/server/api/request-log.ts   request log for the REST API and MCP server
 src/server/mcp/                 MCP protocol handler and tools

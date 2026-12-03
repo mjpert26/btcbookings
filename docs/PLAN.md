@@ -261,6 +261,10 @@ Added 2026-10-23 (BTCSCHED-49 to 51): removals also cover collective hosts, kept
 
 Admins can sign in as an active agent or manager for at most 60 minutes to support them (spec `docs/superpowers/specs/2026-12-03-admin-sign-in-as-design.md`). A server-side `app.impersonations` row bound to the admin's own session, referenced by a second httpOnly cookie, makes `getSessionUser()` return the person, so RLS and every page apply unchanged. Outlook, sign-in, API keys, connected apps, OAuth consent and admin-only pages and actions are blocked; signed in as a manager, the manager's read-only Audit log and Time off stay available. The person is not notified; every audit entry records the admin in `audit_log.impersonator_user_id`, and Admin > Audit log shows "Admin as User".
 
+### 6.2 Integrations are admin-only (2026-12-03)
+
+Only admins can open Settings > Integrations, create or revoke API keys, connect apps through the OAuth consent screen, and use the REST API and the MCP server. A REST or MCP request made with an API key or OAuth access token whose user is not currently an active admin gets HTTP 403 with error code `admin_only`; the role is read on every request (`authenticateBearer()` in `src/server/api/token-auth.ts`), so demoting an admin stops their tokens at once. The rule is `canUseIntegrations()` in `src/lib/permissions.ts`. Admin > Integrations (`integrations.manage`) is unchanged. Details: `docs/api-and-mcp.md`.
+
 ## 7. Phases
 
 Each phase ends with: migrations applied to a Supabase branch, the app running, tests passing, a written report of what works and what does not, and a Jira update plus Confluence notes (or paste-ready text if those are unreachable).

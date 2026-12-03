@@ -10,7 +10,7 @@ import { POST as registerPOST } from "@/app/api/oauth/register/route";
 import { POST as revokePOST } from "@/app/api/oauth/revoke/route";
 import { POST as mcpPOST } from "@/app/api/mcp/route";
 import { GET as meGET } from "@/app/api/v1/me/route";
-import { GET as bookingsGET, POST as bookingsPOST } from "@/app/api/v1/bookings/route";
+import { POST as bookingsPOST } from "@/app/api/v1/bookings/route";
 import { GET as eventTypesGET, POST as eventTypesPOST } from "@/app/api/v1/event-types/route";
 import { GET as eventTypeGET, PATCH as eventTypePATCH } from "@/app/api/v1/event-types/[id]/route";
 import { POST as questionsPOST } from "@/app/api/v1/event-types/[id]/questions/route";
@@ -24,6 +24,11 @@ import { GET as asMetadataGET } from "@/app/.well-known/oauth-authorization-serv
 import { isAllowedRedirect, matchesPattern } from "@/lib/oauth-redirects";
 import { rpcMethodsOf } from "@/server/api/request-log";
 import { withUser } from "@/server/db/client";
+import { loadActiveUser } from "@/server/auth/session";
+import { handleBody } from "@/server/mcp/server";
+import { listBookings } from "@/server/api/services/bookings";
+import { createUser } from "@/server/api/services/directory";
+import type { Caller } from "@/server/api/context";
 
 let sql: Sql;
 beforeAll(() => {
@@ -83,6 +88,20 @@ async function oauthTokens(userId: string) {
 async function rpc(token: string | undefined, method: string, params: Record<string, unknown> = {}, id: number | "notification" = 1) {
   const res = await mcpPOST(req("/mcp", { method: "POST", token, body: JSON.stringify({ jsonrpc: "2.0", ...(id === "notification" ? {} : { id }), method, params }) }));
   return { status: res.status, headers: res.headers, body: res.status === 202 ? null : ((await res.json()) as Record<string, unknown>) };
+}
+
+/** The caller a token of this user would give, for the layer below the HTTP routes. */
+async function callerOf(userId: string, via: "api" | "mcp"): Promise<Caller> {
+  return { user: (await loadActiveUser(sql, userId))!, via, tokenId: null, clientId: null };
+}
+
+/**
+ * Runs a JSON-RPC message as the user through the MCP handler. Only admins get past the HTTP
+ * route (integrations-admin-only.test.ts); below it, the tools still apply each caller's role
+ * and row-level security, which these tests check for agents.
+ */
+async function rpcAs(userId: string, method: string, params: Record<string, unknown> = {}) {
+  return { body: (await handleBody(await callerOf(userId, "mcp"), { jsonrpc: "2.0", id: 1, method, params })) as unknown as Record<string, unknown> };
 }
 
 describe("callback URL rules", () => {
@@ -168,7 +187,7 @@ describe("OAuth authorization server", () => {
   });
 
   it("revokes tokens", async () => {
-    const user = await makeUser(sql);
+    const user = await makeUser(sql, { role: "admin" });
     const t = await oauthTokens(user.id);
     expect((await rpc(t.access_token, "ping")).status).toBe(200);
     await revokePOST(req("/api/oauth/revoke", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: `token=${t.refresh_token}` }));
@@ -186,14 +205,15 @@ describe("MCP server", () => {
   it("initializes, lists every tool, and runs tools as the user within their role", async () => {
     const agent = await makeHost(sql, { name: "Agent A" });
     const admin = await makeUser(sql, { role: "admin", name: "Admin" });
-    const agentTok = (await oauthTokens(agent.id)).access_token;
     const adminTok = (await oauthTokens(admin.id)).access_token;
 
-    const init = await rpc(agentTok, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+    const init = await rpc(adminTok, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
     expect(init.body).toMatchObject({ result: { protocolVersion: "2025-06-18", serverInfo: { name: "btc-scheduler" } } });
-    expect((await rpc(agentTok, "notifications/initialized", {}, "notification")).status).toBe(202);
+    expect((await rpc(adminTok, "notifications/initialized", {}, "notification")).status).toBe(202);
 
-    const agentTools = ((await rpc(agentTok, "tools/list")).body as { result: { tools: { name: string; inputSchema: { type: string } }[] } }).result.tools;
+    // An agent's token is refused at the route; below it, the tools apply the agent's role.
+    expect((await rpc((await oauthTokens(agent.id)).access_token, "tools/list")).status).toBe(403);
+    const agentTools = ((await rpcAs(agent.id, "tools/list")).body as { result: { tools: { name: string; inputSchema: { type: string } }[] } }).result.tools;
     const adminTools = ((await rpc(adminTok, "tools/list")).body as { result: { tools: { name: string }[] } }).result.tools;
     expect(agentTools.map((t) => t.name)).toContain("schedule_meeting");
     // The list is the same for every role (a gateway syncs it with one person's token);
@@ -202,10 +222,10 @@ describe("MCP server", () => {
     expect(agentTools.map((t) => t.name)).toEqual(expect.arrayContaining(["create_user", "update_user", "list_audit_log"]));
     expect(agentTools.every((t) => t.inputSchema.type === "object")).toBe(true);
 
-    const who = (await rpc(agentTok, "tools/call", { name: "whoami", arguments: {} })).body as { result: { structuredContent: { role: string; roleLabel: string }; isError: boolean } };
+    const who = (await rpcAs(agent.id, "tools/call", { name: "whoami", arguments: {} })).body as { result: { structuredContent: { role: string; roleLabel: string }; isError: boolean } };
     expect(who.result).toMatchObject({ isError: false, structuredContent: { role: "user", roleLabel: "Agent" } });
 
-    const denied = (await rpc(agentTok, "tools/call", { name: "create_user", arguments: { email: "x@bigthinkcapital.com", name: "X" } })).body as { result: { isError: boolean } };
+    const denied = (await rpcAs(agent.id, "tools/call", { name: "create_user", arguments: { email: "x@bigthinkcapital.com", name: "X" } })).body as { result: { isError: boolean } };
     expect(denied.result.isError).toBe(true);
     expect(await sql`select 1 from app.users where email = 'x@bigthinkcapital.com'`).toHaveLength(0);
 
@@ -215,28 +235,27 @@ describe("MCP server", () => {
     expect(audit.via).toBe("mcp");
   });
 
-  it("schedules a meeting through MCP and scopes bookings to the agent", async () => {
+  it("schedules a meeting with the MCP tools and scopes bookings to the agent", async () => {
     const a = await makeHost(sql, { name: "Agent A" });
     const b = await makeHost(sql, { name: "Agent B" });
     const evA = await makeEvent(sql, { userId: a.id });
     const evB = await makeEvent(sql, { userId: b.id });
     await createBooking({ owner: { kind: "user", slug: b.slug }, eventSlug: evB.slug, language: "en", start: futureSlot(3), durationMin: 30, ...invitee() });
-    const tok = (await oauthTokens(a.id)).access_token;
 
     const start = futureSlot(2);
-    const slots = (await rpc(tok, "tools/call", { name: "find_available_times", arguments: { eventTypeId: evA.id, from: futureSlot(2, 0), to: futureSlot(3, 0) } })).body as {
+    const slots = (await rpcAs(a.id, "tools/call", { name: "find_available_times", arguments: { eventTypeId: evA.id, from: futureSlot(2, 0), to: futureSlot(3, 0) } })).body as {
       result: { structuredContent: { result: { start: string }[] } };
     };
     expect(slots.result.structuredContent.result.some((s) => Date.parse(s.start) === Date.parse(start))).toBe(true);
 
-    const booked = (await rpc(tok, "tools/call", {
+    const booked = (await rpcAs(a.id, "tools/call", {
       name: "schedule_meeting",
       arguments: { eventTypeId: evA.id, start, invitee: { name: "Merchant", email: "merchant@example.com", timezone: "America/New_York" } },
     })).body as { result: { isError: boolean; structuredContent: { id: string; createdVia: string } } };
     expect(booked.result.isError).toBe(false);
     expect(booked.result.structuredContent.createdVia).toBe("mcp");
 
-    const list = (await rpc(tok, "tools/call", { name: "list_bookings", arguments: {} })).body as { result: { structuredContent: { result: { id: string }[] } } };
+    const list = (await rpcAs(a.id, "tools/call", { name: "list_bookings", arguments: {} })).body as { result: { structuredContent: { result: { id: string }[] } } };
     expect(list.result.structuredContent.result.map((x) => x.id)).toEqual([booked.result.structuredContent.id]);
   });
 });
@@ -244,17 +263,22 @@ describe("MCP server", () => {
 describe("REST API", () => {
   it("authenticates API keys and enforces roles", async () => {
     expect((await meGET(req("/api/v1/me"), ctx({}))).status).toBe(401);
-    const agent = await makeHost(sql);
-    const { key } = await createApiKey(agent.id, "test", { expiresInDays: 30 });
+    const admin = await makeUser(sql, { role: "admin" });
+    const { key } = await createApiKey(admin.id, "test", { expiresInDays: 30 });
     const me = (await (await meGET(req("/api/v1/me", { token: key }), ctx({}))).json()) as { data: { role: string; capabilities: string[] } };
-    expect(me.data.role).toBe("user");
-    expect(me.data.capabilities).not.toContain("users.manage");
+    expect(me.data.role).toBe("admin");
+    expect(me.data.capabilities).toContain("users.manage");
 
-    const denied = await usersPOST(req("/api/v1/users", { method: "POST", token: key, body: JSON.stringify({ email: "a@bigthinkcapital.com", name: "A" }) }), ctx({}));
+    // An agent's key is refused at the route; below it, the services apply the agent's role.
+    const agent = await makeHost(sql);
+    const agentKey = (await createApiKey(agent.id, "test", { expiresInDays: 30 })).key;
+    const denied = await usersPOST(req("/api/v1/users", { method: "POST", token: agentKey, body: JSON.stringify({ email: "a@bigthinkcapital.com", name: "A" }) }), ctx({}));
     expect(denied.status).toBe(403);
+    await expect(createUser(await callerOf(agent.id, "api"), { email: "a@bigthinkcapital.com", name: "A" })).rejects.toMatchObject({ status: 403, code: "forbidden" });
+    expect(await sql`select 1 from app.users where email = 'a@bigthinkcapital.com'`).toHaveLength(0);
 
     // OAuth access tokens are for the MCP server, not the REST API.
-    const oauth = (await oauthTokens(agent.id)).access_token;
+    const oauth = (await oauthTokens(admin.id)).access_token;
     expect((await meGET(req("/api/v1/me", { token: oauth }), ctx({}))).status).toBe(401);
   });
 
@@ -267,15 +291,15 @@ describe("REST API", () => {
     await createBooking({ owner: { kind: "user", slug: b.slug }, eventSlug: evB.slug, language: "en", start: futureSlot(3), durationMin: 30, ...invitee() });
     const manager = await makeUser(sql, { name: "Manager" });
     await sql`update app.users set role = 'manager' where id = ${manager.id}`;
-    const keyA = (await createApiKey(a.id, "a", { expiresInDays: 30 })).key;
-    const keyM = (await createApiKey(manager.id, "m", { expiresInDays: 30 })).key;
-    const list = async (k: string) => ((await (await bookingsGET(req("/api/v1/bookings", { token: k }), ctx({}))).json()) as { data: unknown[] }).data;
-    expect(await list(keyA)).toHaveLength(1);
-    expect(await list(keyM)).toHaveLength(2);
+    // Their keys are refused at the route (admins only); the service behind GET /bookings scopes by role.
+    expect(await listBookings(await callerOf(a.id, "api"), {})).toHaveLength(1);
+    expect(await listBookings(await callerOf(manager.id, "api"), {})).toHaveLength(2);
   });
 
   it("creates and edits booking pages and questions, schedules a meeting, and audits field changes", async () => {
     const host = await makeHost(sql);
+    // Only admins can use the REST API.
+    await sql`update app.users set role = 'admin' where id = ${host.id}`;
     const { key } = await createApiKey(host.id, "rest", { expiresInDays: 30 });
     const created = await eventTypesPOST(
       req("/api/v1/event-types", { method: "POST", token: key, body: JSON.stringify({ name: "Intro", slug: "intro", durations: [15, 30], isActive: true, minNoticeMin: 0 }) }),
@@ -364,7 +388,8 @@ describe("request log", () => {
   });
 
   it("records authenticated API and MCP requests without bodies and scopes them by user", async () => {
-    const agent = await makeHost(sql, { name: "Agent A" });
+    // Only admins can use the API; "agent" is an admin until after the requests.
+    const agent = await makeUser(sql, { role: "admin", name: "Agent A" });
     const admin = await makeUser(sql, { role: "admin", name: "Admin" });
     const { key } = await createApiKey(agent.id, "logged", { expiresInDays: 30 });
     const tok = (await oauthTokens(admin.id)).access_token;
@@ -381,6 +406,10 @@ describe("request log", () => {
     expect(rows[1]).toMatchObject({ via: "mcp", user_id: admin.id, method: "POST", rpc_methods: ["tools/call whoami"], status: 200 });
     expect(rows[1].client_id).not.toBeNull();
 
+    // Demoted to agent: their key is refused and the refusal is not recorded; they read only their own entries.
+    await sql`update app.users set role = 'user' where id = ${agent.id}`;
+    expect((await meGET(req("/api/v1/me", { token: key }), ctx({}))).status).toBe(403);
+    expect(await sql`select 1 from app.api_request_log`).toHaveLength(2);
     const seenByAgent = await withUser(agent.id, (tx) => tx`select user_id from app.api_request_log`);
     const seenByAdmin = await withUser(admin.id, (tx) => tx`select user_id from app.api_request_log`);
     expect(seenByAgent.map((r) => r.user_id)).toEqual([agent.id]);
@@ -408,26 +437,26 @@ describe("partner extras", () => {
       expect(text).not.toMatch(KEYS);
     };
 
-    for (const userId of [admin.id, host.id]) {
-      const { key } = await createApiKey(userId, "px", { expiresInDays: 30 });
-      const list = await eventTypesGET(req("/api/v1/event-types", { token: key }), ctx({}));
-      expect(list.status).toBe(200);
-      expectNothingPartner(await list.json());
-      const one = await eventTypeGET(req(`/api/v1/event-types/${ev.id}`, { token: key }), ctx({ id: ev.id }));
-      expect(one.status).toBe(200);
-      expectNothingPartner(await one.json());
+    // Only admins can use the REST API and MCP server. They can also read the settings rows, so
+    // this is the widest view.
+    const { key } = await createApiKey(admin.id, "px", { expiresInDays: 30 });
+    const list = await eventTypesGET(req("/api/v1/event-types", { token: key }), ctx({}));
+    expect(list.status).toBe(200);
+    expectNothingPartner(await list.json());
+    const one = await eventTypeGET(req(`/api/v1/event-types/${ev.id}`, { token: key }), ctx({ id: ev.id }));
+    expect(one.status).toBe(200);
+    expectNothingPartner(await one.json());
 
-      const tok = (await oauthTokens(userId)).access_token;
-      const pages = await rpc(tok, "tools/call", { name: "list_booking_pages", arguments: {} });
-      expect((pages.body as { result: { isError: boolean } }).result.isError).toBe(false);
-      expectNothingPartner(pages.body);
-      const page = await rpc(tok, "tools/call", { name: "get_booking_page", arguments: { eventTypeId: ev.id } });
-      expect((page.body as { result: { isError: boolean } }).result.isError).toBe(false);
-      expectNothingPartner(page.body);
-    }
+    const tok = (await oauthTokens(admin.id)).access_token;
+    const pages = await rpc(tok, "tools/call", { name: "list_booking_pages", arguments: {} });
+    expect((pages.body as { result: { isError: boolean } }).result.isError).toBe(false);
+    expectNothingPartner(pages.body);
+    const page = await rpc(tok, "tools/call", { name: "get_booking_page", arguments: { eventTypeId: ev.id } });
+    expect((page.body as { result: { isError: boolean } }).result.isError).toBe(false);
+    expectNothingPartner(page.body);
   });
 
-  it("are masked in the audit entries that managers read through the REST API and MCP", async () => {
+  it("are masked in the audit entries read through the REST API and MCP", async () => {
     const PARTNER = ["partner.inbox@example.com", "bcc.inbox@example.com", "reply.inbox@example.com"];
     const admin = await makeUser(sql, { role: "admin", name: "Admin" });
     const manager = await makeUser(sql, { role: "manager", name: "Manager" });
@@ -458,7 +487,8 @@ describe("partner extras", () => {
       expect(text).toContain("r***@example.com");
     };
 
-    const { key } = await createApiKey(manager.id, "audit", { expiresInDays: 30 });
+    // Only admins can use the REST API and MCP server; managers read the same entries at Admin > Audit log.
+    const { key } = await createApiKey(admin.id, "audit", { expiresInDays: 30 });
     const res = await auditGET(req("/api/v1/audit?action=sf_settings", { token: key }), ctx({}));
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -466,7 +496,7 @@ describe("partner extras", () => {
     expect(JSON.stringify(body)).toContain("sf_settings.bulk_apply");
     expectMasked(body);
 
-    const tok = (await oauthTokens(manager.id)).access_token;
+    const tok = (await oauthTokens(admin.id)).access_token;
     const mcp = await rpc(tok, "tools/call", { name: "list_audit_log", arguments: { action: "sf_settings" } });
     expect((mcp.body as { result: { isError: boolean } }).result.isError).toBe(false);
     expectMasked(mcp.body);

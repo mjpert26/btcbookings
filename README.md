@@ -208,13 +208,11 @@ The per-minute crons need the Vercel Pro plan. After a deploy that changes `verc
 
 ## REST API and MCP server
 
-AI assistants connect to the MCP server at `<APP_BASE_URL>/mcp`, usually through the BTC MCP Gateway (`https://mcp.bigthinkcapital.com/mcp`, system `btc_scheduler`), signing in with Microsoft through OAuth 2.1. Scripts use the REST API at `<APP_BASE_URL>/api/v1` with an API key. Both act as the signed-in user with their role:
+AI assistants connect to the MCP server at `<APP_BASE_URL>/mcp`, usually through the BTC MCP Gateway (`https://mcp.bigthinkcapital.com/mcp`, system `btc_scheduler`), signing in with Microsoft through OAuth 2.1. Scripts use the REST API at `<APP_BASE_URL>/api/v1` with an API key. Both act as the signed-in user with their role.
 
-- **Agent:** their own bookings and pages.
-- **Manager:** reads everything.
-- **Admin:** manages everything.
+**Admins only.** Only admins can create API keys, connect apps (OAuth consent) or open **Settings > Integrations**; agents and managers have no Integrations link, the page sends them to the dashboard, and the consent screen tells them only admins can connect apps. Every REST API and MCP request made with a token whose user is not currently an active admin gets HTTP 403 with error code `admin_only`. The role is read on every request, so demoting an admin stops their keys and connected apps at once. No migration or environment variable is involved.
 
-Every change is audited with its channel. Each authenticated request is recorded in `app.api_request_log` (caller, key or app, route, JSON-RPC methods, status and duration; never bodies) for 30 days. Users manage their API keys and connected apps, and see their recent requests, under **Settings > Integrations**. Admins manage the allowed OAuth callback URLs and clients, and see all recent requests, under **Admin > Integrations**. For setup (including the gateway registration), the tool list and the endpoints, see [`docs/api-and-mcp.md`](docs/api-and-mcp.md).
+Every change is audited with its channel. Each authenticated request is recorded in `app.api_request_log` (caller, key or app, route, JSON-RPC methods, status and duration; never bodies) for 30 days. Admins manage their own API keys and connected apps, and see their recent requests, under **Settings > Integrations**. Admins manage the allowed OAuth callback URLs and clients, and see all recent requests, under **Admin > Integrations**. For setup (including the gateway registration), the tool list and the endpoints, see [`docs/api-and-mcp.md`](docs/api-and-mcp.md).
 
 ## Outbound webhooks
 

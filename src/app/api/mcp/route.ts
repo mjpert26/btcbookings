@@ -1,11 +1,8 @@
-import { service } from "@/server/db/client";
-import { loadActiveUser } from "@/server/auth/session";
-import { resolveBearer } from "@/server/oauth/server";
 import { acceptedResources, protectedResourceMetadataUrl } from "@/server/oauth/config";
 import { CORS_HEADERS, corsJson, preflight, requestOrigin } from "@/server/oauth/http";
 import { BATCH_NOT_SUPPORTED, handleBody, INVALID_REQUEST, PARSE_ERROR, rpcError } from "@/server/mcp/server";
 import { rateLimit } from "@/server/http/rate-limit";
-import type { Caller } from "@/server/api/context";
+import { ADMIN_ONLY_CODE, ADMIN_ONLY_MESSAGE, authenticateBearer, type BearerAuth } from "@/server/api/token-auth";
 import { reportMcpError } from "@/server/mcp/report";
 import { logRequest, rpcMethodsOf } from "@/server/api/request-log";
 
@@ -23,23 +20,22 @@ function unauthorized(req: Request, error: "invalid_request" | "invalid_token" =
   );
 }
 
-async function callerFor(req: Request): Promise<Caller | null> {
-  const m = /^Bearer\s+(\S+)$/i.exec(req.headers.get("authorization") ?? "");
-  if (!m) return null;
-  const t = await resolveBearer(m[1]);
-  if (!t) return null;
+/** API keys and OAuth access tokens; only admins get through (src/server/api/token-auth.ts). */
+function authenticate(req: Request): Promise<BearerAuth> {
   // OAuth tokens must have been issued for this MCP server (RFC 8707 audience check).
-  if (t.kind === "oauth_access" && !(t.resource && acceptedResources().includes(t.resource))) return null;
-  const user = await loadActiveUser(service(), t.userId);
-  if (!user) return null;
-  return { user, via: "mcp", tokenId: t.tokenId, clientId: t.clientId };
+  return authenticateBearer(req, "mcp", (t) => t.kind !== "oauth_access" || Boolean(t.resource && acceptedResources().includes(t.resource)));
 }
 
 /** POST /mcp (Streamable HTTP): JSON-RPC requests in, JSON responses out. */
 export async function POST(req: Request) {
   const startedAt = Date.now();
-  const caller = await callerFor(req);
-  if (!caller) return unauthorized(req, req.headers.get("authorization") ? "invalid_token" : "invalid_request");
+  const auth = await authenticate(req);
+  if (!auth.ok) {
+    // No WWW-Authenticate challenge: signing in again would not help a non-admin.
+    if (auth.reason === "admin_only") return corsJson({ error: ADMIN_ONLY_CODE, error_description: ADMIN_ONLY_MESSAGE }, 403);
+    return unauthorized(req, req.headers.get("authorization") ? "invalid_token" : "invalid_request");
+  }
+  const caller = auth.caller;
   let rpcMethods: string[] = [];
   const res = await (async (): Promise<Response> => {
     const limited = await rateLimit(`mcp:${caller.tokenId}`, 240, 60);

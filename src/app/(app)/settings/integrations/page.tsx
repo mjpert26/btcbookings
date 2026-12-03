@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { requireUser } from "@/server/auth/session";
+import { requireAdmin } from "@/server/auth/session";
 import { env } from "@/server/env";
 import { mcpResource } from "@/server/oauth/config";
 import { myIntegrations } from "@/server/integrations/admin";
@@ -21,8 +21,9 @@ function Code({ children }: { children: string }) {
   return <code className="block overflow-x-auto rounded-lg bg-surface-alt px-3 py-2 font-mono text-xs text-ink">{children}</code>;
 }
 
+/** Admins only (canUseIntegrations in src/lib/permissions.ts); the layout checks too. */
 export default async function IntegrationsPage() {
-  const user = await requireUser();
+  const user = await requireAdmin();
   const { keys, apps, requests } = await myIntegrations(user);
   const mcpUrl = mcpResource();
   const apiBase = `${env().APP_BASE_URL}/api/v1`;

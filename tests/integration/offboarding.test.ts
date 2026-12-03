@@ -509,7 +509,7 @@ describe("new API keys", () => {
   });
 
   it("expire within a year; never-expiring keys can no longer be created", async () => {
-    const u = await makeUser(sql);
+    const u = await makeUser(sql, { role: "admin" });
     await signIn(u.id);
     const never = await createApiKeyAction({ status: "idle" }, form({ name: "forever", expires: "never" }));
     expect(never.status).toBe("error");

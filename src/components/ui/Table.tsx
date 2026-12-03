@@ -1,10 +1,14 @@
 import type { ComponentProps, ReactNode } from "react";
 import { cn } from "@/lib/cn";
 
-/** Responsive data table. Scrolls horizontally on narrow screens; the caption names it for screen readers. */
+/**
+ * Responsive data table. Scrolls horizontally on narrow screens; the caption names it for screen
+ * readers. The scroll box is positioned, so visually hidden text in the cells (sr-only, absolutely
+ * positioned) scrolls with the table instead of widening the page.
+ */
 export function Table({ caption, children, className, captionVisible = false }: { caption: string; children: ReactNode; className?: string; captionVisible?: boolean }) {
   return (
-    <div className={cn("w-full overflow-x-auto", className)}>
+    <div className={cn("relative w-full overflow-x-auto", className)}>
       <table className="w-full min-w-[36rem] border-collapse text-left text-sm">
         <caption className={cn(captionVisible ? "pb-2 text-left text-sm font-semibold text-navy" : "sr-only")}>{caption}</caption>
         {children}

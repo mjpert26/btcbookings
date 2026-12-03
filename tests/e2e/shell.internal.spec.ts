@@ -299,3 +299,14 @@ test.describe("menu drawer @mobile", () => {
     await page.screenshot({ path: path.join(SHOTS, "shell-320.png") });
   });
 });
+
+test.describe("narrow screens @mobile", () => {
+  test("wide tables scroll inside their card, not the page @mobile", async ({ page }) => {
+    await signIn(page, ADMIN!);
+    for (const url of ["/bookings", "/admin/salesforce/jobs", "/admin/audit"]) {
+      await go(page, url);
+      await expect(page.getByRole("main").locator("table").first()).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), url).toBeLessThanOrEqual(0);
+    }
+  });
+});

@@ -588,14 +588,21 @@ test.describe("laptop widths", () => {
   }
 
   test("where a table still scrolls (1024 px), the row actions stay in view", async ({ page }) => {
-    test.skip(!DB_URL, "E2E_INTERNAL_DATABASE_URL is required to add an open sync alert");
+    test.skip(!DB_URL, "E2E_INTERNAL_DATABASE_URL is required to add an open sync alert and a dead lead job");
     await page.setViewportSize({ width: 1024, height: 768 });
     await signIn(page, ADMIN!);
-    // An open mass-removal alert, so the Sync alerts table has row actions whatever ran before.
+    // An open mass-removal alert and a dead lead job, so the Sync alerts and Salesforce jobs
+    // tables have row actions whatever ran before.
     const db = postgres(DB_URL!, { max: 1, onnotice: () => {} });
     const [alert] = await db<{ id: string }[]>`
       insert into app.sync_alerts (team_id, kind, detail)
       values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'mass_removal_blocked', '{"removals": 5, "active": 6, "thresholdPct": 50}')
+      returning id
+    `;
+    const [job] = await db<{ id: string }[]>`
+      insert into app.jobs (kind, payload, status, attempts, last_error, booking_id, idempotency_key)
+      values ('sf_lead_create', '{"bookingId": "b1000000-0000-4000-8000-000000000002"}', 'dead', 8, 'n8n returned 502 Bad Gateway',
+              'b1000000-0000-4000-8000-000000000002', ${`e2e-sticky-${Date.now()}`})
       returning id
     `;
     try {
@@ -605,6 +612,7 @@ test.describe("laptop widths", () => {
       expect(await stickyEdgeOpacity(page)).toBeGreaterThan(0);
     } finally {
       await db`delete from app.sync_alerts where id = ${alert.id}`;
+      await db`delete from app.jobs where id = ${job.id}`;
       await db.end();
     }
     await go(page, "/admin/users");

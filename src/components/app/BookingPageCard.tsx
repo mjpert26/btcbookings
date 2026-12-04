@@ -38,7 +38,7 @@ export type BookingPageCardData = {
  * `/event-types#page-<id>` targets (HashTargetFocus focuses it and marks it data-targeted).
  */
 const CARD_CLASS =
-  "flex w-full min-w-0 scroll-mt-24 flex-col gap-3 p-5 outline-primary focus:outline-3 focus:outline-offset-2 data-[targeted]:outline-3 data-[targeted]:outline-offset-2";
+  "flex w-full min-w-0 scroll-mt-24 flex-col gap-3 p-5 outline-primary focus-visible:outline-3 focus-visible:outline-offset-2 data-[targeted]:outline-3 data-[targeted]:outline-offset-2";
 
 function details(page: BookingPageCardData): string {
   const parts = [page.durations.map(formatMinutes).join(" / "), LOCATION_LABELS[page.locationType] ?? page.locationType];

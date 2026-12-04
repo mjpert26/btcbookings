@@ -141,3 +141,20 @@ test("a booking page result opened from the menu drawer focuses its card @mobile
   await expect(card).toBeFocused();
   await expect(card).toBeInViewport();
 });
+
+test("a booking page result opened from the list with a notice focuses its card", async ({ page }) => {
+  await signIn(page, USER!);
+  // The editor sends an agent to /event-types?notice=admins_only.
+  await go(page, "/event-types/new");
+  await expect(page).toHaveURL(/\/event-types\?notice=admins_only$/);
+  await page.keyboard.press("Control+k");
+  const search = page.getByRole("dialog", { name: "Quick search" });
+  await expect(search.getByRole("combobox")).toBeFocused();
+  await page.keyboard.type("funding");
+  await expect(search.getByRole("group", { name: "Booking pages" }).getByRole("option", { name: /Funding consultation/ })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Enter");
+  await page.waitForURL(/\/event-types#page-e1000000-0000-4000-8000-000000000003$/);
+  const card = page.getByRole("article", { name: "Funding consultation" });
+  await expect(card).toBeFocused();
+  await expect(card).toHaveAttribute("data-targeted", "");
+});

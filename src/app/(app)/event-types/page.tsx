@@ -128,7 +128,8 @@ export default async function EventTypesPage({ searchParams }: { searchParams: P
         }
         actions={manage ? <ButtonLink href="/event-types/new">New booking page</ButtonLink> : undefined}
       />
-      <HashTargetFocus prefix={bookingPageElementId("")} />
+      {/* Keyed by the query, so it runs again after a navigation that only changes the query and the hash. */}
+      <HashTargetFocus key={JSON.stringify(sp)} prefix={bookingPageElementId("")} />
       {sp.deleted ? (
         <Notice tone="success" className="mb-6">
           Booking page deleted.

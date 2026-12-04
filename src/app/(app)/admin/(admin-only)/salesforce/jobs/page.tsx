@@ -123,7 +123,7 @@ export default async function SfJobsPage({ searchParams }: { searchParams: Promi
                 <TH>Status</TH>
                 <TH className="text-right">Attempts</TH>
                 <TH>Lead</TH>
-                <TH className="min-w-56">Last error and history</TH>
+                <TH className="min-w-40">Last error and history</TH>
                 <TH>
                   <span className="sr-only">Actions</span>
                 </TH>

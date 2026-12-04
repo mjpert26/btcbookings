@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Role } from "@/lib/permissions";
+import { can, type Role } from "@/lib/permissions";
 
 /**
  * Quick search (Ctrl+K): shared by GET /api/search (src/app/api/search/route.ts),
@@ -11,9 +11,28 @@ export const PAGES_LIMIT = 8;
 /** The dialog asks the server this long after the last keystroke. */
 export const SEARCH_DEBOUNCE_MS = 200;
 
-const querySchema = z.string().trim().min(2).max(100);
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 
-/** The trimmed search text, or null when it is missing, not a string, or not 2 to 100 characters. */
+/**
+ * Whether `text` contains a control character (U+0000 to U+001F, U+007F). Search text with one
+ * is refused before it reaches a query: Postgres rejects U+0000 in a text parameter, which would
+ * otherwise fail the request and log an error.
+ */
+export function hasControlCharacters(text: string): boolean {
+  return CONTROL_CHARACTERS.test(text);
+}
+
+const querySchema = z
+  .string()
+  .trim()
+  .min(2)
+  .max(100)
+  .refine((text) => !hasControlCharacters(text));
+
+/**
+ * The trimmed search text, or null when it is missing, not a string, not 2 to 100 characters,
+ * or contains a control character.
+ */
 export function parseSearchQuery(raw: unknown): string | null {
   const parsed = querySchema.safeParse(raw);
   return parsed.success ? parsed.data : null;
@@ -27,8 +46,21 @@ export function escapeLike(text: string): string {
 /** A person (admins only): what the dialog shows and what opening needs. */
 export type SearchPerson = { id: string; name: string; email: string; role: Role; active: boolean };
 
-/** A booking page: opened at /event-types/<id>; publicPath is copied with the app's base URL. */
-export type SearchPage = { id: string; name: string; publicPath: string; teamName: string | null };
+/**
+ * A booking page. Opening it goes to `href` (bookingPageHref()); publicPath is copied with the
+ * app's base URL.
+ */
+export type SearchPage = { id: string; name: string; publicPath: string; teamName: string | null; href: string };
+
+/**
+ * Where quick search opens a booking page. Only people who can change any booking page
+ * (pages.manage_all: admins) open the editor at /event-types/<id>. Everyone else opens the
+ * Booking pages list, which shows the page with its public link and Copy link: with the launch
+ * permissions, the editor sends anyone else back to the list with an "admins only" notice.
+ */
+export function bookingPageHref(role: Role, id: string): string {
+  return can(role, "pages.manage_all") ? `/event-types/${id}` : "/event-types";
+}
 
 export type SearchResponse = { people: SearchPerson[]; pages: SearchPage[] };
 
@@ -52,4 +84,30 @@ export function moveActive(current: number, delta: number, count: number): numbe
   if (count <= 0) return -1;
   if (current < 0) return delta > 0 ? 0 : count - 1;
   return (((current + delta) % count) + count) % count;
+}
+
+/** The keys of a keydown event that decide whether it is the quick search shortcut. */
+export type ShortcutKeyEvent = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">;
+
+/** The part of `navigator` that tells Apple platforms apart (userAgentData is Chromium only). */
+export type PlatformInfo = { platform?: string; userAgentData?: { platform?: string } };
+
+/** Whether the browser runs on macOS, iOS or iPadOS, where the shortcut is Cmd+K. */
+export function isApplePlatform(nav: PlatformInfo | undefined): boolean {
+  const platform = nav?.userAgentData?.platform || nav?.platform || "";
+  return /mac|iphone|ipad|ipod/i.test(platform);
+}
+
+/**
+ * Quick search opens with Cmd+K on Apple platforms and Ctrl+K elsewhere. On Apple platforms
+ * Ctrl+K is left alone: in a text field it deletes to the end of the line.
+ */
+export function isQuickSearchShortcut(e: ShortcutKeyEvent, apple: boolean): boolean {
+  if (e.altKey || e.shiftKey || e.key.toLowerCase() !== "k") return false;
+  return apple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+}
+
+/** The shortcut as the search button shows it (`hint`) and announces it (aria-keyshortcuts). */
+export function quickSearchShortcut(apple: boolean): { hint: string; aria: string } {
+  return apple ? { hint: "\u2318K", aria: "Meta+K" } : { hint: "Ctrl K", aria: "Control+K" };
 }

@@ -73,3 +73,15 @@ export async function removeSession(token: string): Promise<void> {
     await db.end();
   }
 }
+
+/**
+ * Whether the element draws a visible outline of at least 2 px. Unlike background colours, an
+ * outline stays visible in forced colours (Windows High Contrast), where colours are replaced.
+ */
+export function outlined(locator: Locator): Promise<boolean> {
+  return locator.evaluate((el) => {
+    const s = getComputedStyle(el);
+    const transparent = s.outlineColor === "transparent" || /rgba\(.*,\s*0\)$/.test(s.outlineColor);
+    return s.outlineStyle !== "none" && parseFloat(s.outlineWidth) >= 2 && !transparent;
+  });
+}

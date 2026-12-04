@@ -13,6 +13,7 @@ import { ConfirmAction } from "@/components/app/ConfirmAction";
 import { MASS_REMOVAL_APPROVAL_MINUTES } from "@/server/sync/admin";
 import { MASS_REMOVAL_ALERT } from "@/server/sync/apply";
 import { formatDateTime, formatRelative } from "@/lib/format";
+import { DateTimeText } from "@/components/ui/DateTimeText";
 import { linkQueueAction, requestSyncNowAction, resolveAlertAction, setSyncSettingsAction, unlinkQueueAction } from "../../../../_actions/sync";
 import { AddQueueForm, SyncSettingsForm } from "./SyncForms";
 import { loadReviewBookings, loadSyncStatus } from "@/server/sync/status";
@@ -201,7 +202,7 @@ export default async function TeamSyncPage({ params, searchParams }: { params: P
         {alerts.length === 0 ? (
           <p className="px-5 py-4 text-sm text-muted">No alerts for this team.</p>
         ) : (
-          <Table caption="Sync alerts">
+          <Table caption="Sync alerts" stickyActions>
             <THead>
               <TR>
                 <TH>Raised</TH>
@@ -216,12 +217,15 @@ export default async function TeamSyncPage({ params, searchParams }: { params: P
             <TBody>
               {alerts.map((a) => (
                 <TR key={a.id}>
-                  <TD className="whitespace-nowrap">{formatDateTime(a.created_at, user.timezone)}</TD>
+                  <TD>
+                    <DateTimeText at={a.created_at} zone={user.timezone} />
+                  </TD>
                   <TD>
                     <Badge tone="warning">{a.kind.replace(/_/g, " ")}</Badge>
                   </TD>
                   <TD>
-                    <code className="block max-w-md whitespace-pre-wrap break-words text-xs text-muted">{JSON.stringify(a.detail)}</code>
+                    {/* wrap-anywhere: the JSON has no spaces, and must not keep the column wider than the card. */}
+                    <code className="block max-w-md whitespace-pre-wrap wrap-anywhere text-xs text-muted">{JSON.stringify(a.detail)}</code>
                   </TD>
                   <TD>{a.resolved_at ? <span className="text-sm text-muted">Resolved {a.resolved_by_name ? `by ${a.resolved_by_name}` : ""}</span> : <Badge tone="danger">Open</Badge>}</TD>
                   <TD>

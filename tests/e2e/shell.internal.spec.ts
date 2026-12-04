@@ -1,7 +1,8 @@
 import type { Page } from "@playwright/test";
 import path from "node:path";
+import postgres from "postgres";
 import { expect, test } from "./fixtures";
-import { ADMIN, APP_BASE, DB_URL, MARA_ID, SHOTS, USER, addSession, follow, go, removeSession, signIn } from "./internal-helpers";
+import { ADMIN, APP_BASE, DB_URL, MARA_ID, SHOTS, USER, addSession, follow, go, outlined, removeSession, signIn } from "./internal-helpers";
 
 /**
  * The app shell (docs/superpowers/specs/2026-12-03-ui-refresh-navigation-design.md): the sidebar
@@ -82,6 +83,68 @@ test.describe("sidebar", () => {
       await expect(current, url).toHaveCount(1);
       await expect(current, url).toHaveText(label);
     }
+  });
+});
+
+test.describe("sidebar, accessibility", () => {
+  test("the current page stays marked in forced colours", async ({ page }) => {
+    await page.emulateMedia({ forcedColors: "active" });
+    await signIn(page, ADMIN!);
+    await go(page, "/admin/users");
+    expect(await outlined(mainNav(page).locator('[aria-current="page"]'))).toBe(true);
+    expect(await outlined(mainNav(page).getByRole("link", { name: "Time off" }))).toBe(false);
+    await page.screenshot({ path: path.join(SHOTS, "shell-sidebar-forced-colors.png") });
+  });
+
+  test("every control is inside a landmark, the account menu in the sidebar's", async ({ page }) => {
+    await signIn(page, ADMIN!);
+    await go(page, "/admin/users");
+    const outside = await page.evaluate(() => {
+      const landmark = [
+        "main", "nav", "aside", "header", "footer", "form[aria-label]", "form[aria-labelledby]", "section[aria-label]", "section[aria-labelledby]",
+        '[role="main"]', '[role="navigation"]', '[role="complementary"]', '[role="banner"]', '[role="contentinfo"]', '[role="search"]', '[role="region"]', '[role="form"]',
+      ].join(",");
+      const focusable = 'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
+      return [...document.querySelectorAll<HTMLElement>(focusable)]
+        .filter((el) => el.getClientRects().length > 0 && !el.closest(landmark))
+        .map((el) => `${el.tagName.toLowerCase()} ${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim()}`);
+    });
+    // The skip link comes before every landmark by design.
+    expect(outside).toEqual(["a Skip to content"]);
+    const sidebar = page.getByRole("complementary", { name: "Sidebar" });
+    await expect(sidebar.getByRole("link", { name: "BTC Scheduling" })).toBeVisible();
+    await expect(sidebar.getByRole("navigation", { name: "Main" })).toBeVisible();
+    await expect(sidebar.getByRole("button", { name: /Account menu/ })).toBeVisible();
+  });
+
+  test("the focus ring is never cut off by the scrolling navigation", async ({ page }) => {
+    // A short window, so the admin's navigation scrolls and Tab scrolls items into view.
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await signIn(page, ADMIN!);
+    await go(page, "/dashboard");
+    await page.getByRole("link", { name: "BTC Scheduling", exact: true }).focus();
+    const count = await mainNav(page).getByRole("link").count();
+    expect(count).toBeGreaterThan(10);
+    for (let i = 0; i < count; i++) {
+      await page.keyboard.press("Tab");
+      const room = await page.evaluate(() => {
+        const a = document.activeElement as HTMLElement;
+        const nav = a.closest("nav")!;
+        const r = a.getBoundingClientRect();
+        const n = nav.getBoundingClientRect();
+        const s = getComputedStyle(a);
+        return {
+          label: a.textContent?.trim(),
+          ring: parseFloat(s.outlineWidth) + parseFloat(s.outlineOffset),
+          inNav: nav.getAttribute("aria-label") === "Main",
+          space: Math.min(r.top - n.top, n.bottom - r.bottom, r.left - n.left, n.right - r.right),
+        };
+      });
+      expect(room.inNav, `Tab ${i + 1}`).toBe(true);
+      expect(room.ring, room.label).toBeGreaterThan(0);
+      expect(room.space, `room for the ring around ${room.label}`).toBeGreaterThanOrEqual(room.ring);
+    }
+    await page.screenshot({ path: path.join(SHOTS, "shell-sidebar-focus-ring.png") });
   });
 });
 
@@ -223,8 +286,85 @@ test.describe("quick search", () => {
     await input.fill("intro");
     const intro = dialog(page).getByRole("group", { name: "Booking pages" }).getByRole("option", { name: /Intro call/ });
     await expect(intro).toHaveAttribute("aria-selected", "true");
+    // Only admins change booking pages, so an agent lands on the Booking pages list, which
+    // shows the page and its Copy link, not on the editor.
     await page.keyboard.press("Enter");
-    await page.waitForURL(/\/event-types\/e1000000-0000-4000-8000-000000000001$/);
+    await page.waitForURL(/\/event-types$/);
+    await expect(page.getByRole("main").getByRole("link", { name: "Intro call" })).toBeVisible();
+    await expect(page.getByRole("main").getByText("/ana-lopez/intro-call")).toBeVisible();
+  });
+
+  test("an admin opens a booking page result in the editor", async ({ page }) => {
+    await signIn(page, ADMIN!);
+    await go(page, "/dashboard");
+    await page.keyboard.press("Control+k");
+    await expect(dialog(page).getByRole("combobox")).toBeFocused();
+    await page.keyboard.type("funding");
+    const option = dialog(page).getByRole("group", { name: "Booking pages" }).getByRole("option", { name: /Funding consultation/ });
+    await expect(option).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    await expect(option).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/\/event-types\/e1000000-0000-4000-8000-000000000003$/);
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Funding consultation");
+  });
+
+  test("elsewhere than on a Mac the shortcut is Ctrl+K, and Cmd (Meta) +K does nothing", async ({ page }) => {
+    await signIn(page, ADMIN!);
+    await go(page, "/dashboard");
+    await expect(searchButton(page)).toHaveAttribute("aria-keyshortcuts", "Control+K");
+    await expect(searchButton(page).locator("kbd")).toHaveText("Ctrl K");
+    await page.keyboard.press("Meta+k");
+    await expect(dialog(page)).toHaveCount(0);
+    await page.keyboard.press("Control+k");
+    await expect(dialog(page).getByRole("combobox")).toBeFocused();
+  });
+
+  test("on a Mac the shortcut is Cmd+K, and Ctrl+K stays with the text field", async ({ page }) => {
+    // Ctrl+K in a macOS text field deletes to the end of the line; quick search must not take it.
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, "platform", { configurable: true, get: () => "MacIntel" });
+      Object.defineProperty(Navigator.prototype, "userAgentData", { configurable: true, get: () => ({ platform: "macOS", mobile: false, brands: [] }) });
+    });
+    await signIn(page, ADMIN!);
+    await go(page, "/admin/users");
+    await expect(searchButton(page)).toHaveAttribute("aria-keyshortcuts", "Meta+K");
+    await expect(searchButton(page).locator("kbd")).toHaveText("\u2318K");
+    const field = page.getByLabel("Search users");
+    await field.fill("ana lopez");
+    await field.press("Home");
+    await page.evaluate(() => {
+      const w = window as unknown as { ctrlKPrevented?: boolean };
+      document.addEventListener("keydown", (e) => {
+        if (e.key.toLowerCase() === "k") setTimeout(() => (w.ctrlKPrevented = e.defaultPrevented));
+      });
+    });
+    await page.keyboard.press("Control+k");
+    await expect.poll(() => page.evaluate(() => (window as unknown as { ctrlKPrevented?: boolean }).ctrlKPrevented)).toBe(false);
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(field).toBeFocused();
+    await page.keyboard.press("Meta+k");
+    await expect(dialog(page).getByRole("combobox")).toBeFocused();
+  });
+
+  test("the selected option has an outline, which stays in forced colours", async ({ page }) => {
+    await signIn(page, USER!);
+    await go(page, "/dashboard");
+    for (const forcedColors of ["none", "active"] as const) {
+      await page.emulateMedia({ forcedColors });
+      await page.keyboard.press("Control+k");
+      await expect(dialog(page).getByRole("combobox")).toBeFocused();
+      await page.keyboard.type("book");
+      const options = dialog(page).getByRole("option");
+      await expect(options).toHaveText([/Bookings/, /Booking pages/]);
+      await page.keyboard.press("ArrowDown");
+      await expect(options.nth(1)).toHaveAttribute("aria-selected", "true");
+      expect(await outlined(options.nth(1)), `selected, forced colours ${forcedColors}`).toBe(true);
+      expect(await outlined(options.nth(0)), `not selected, forced colours ${forcedColors}`).toBe(false);
+      if (forcedColors === "active") await page.screenshot({ path: path.join(SHOTS, "shell-quick-search-forced-colors.png") });
+      await page.keyboard.press("Escape");
+      await expect(dialog(page)).toHaveCount(0);
+    }
   });
 
   test("Shift+Enter copies a booking page's public link and keeps the dialog open", async ({ page, context }) => {
@@ -284,6 +424,58 @@ test.describe("menu drawer @mobile", () => {
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
   });
 
+  test("a link to the current path with another query closes it @mobile", async ({ page }) => {
+    await signIn(page, ADMIN!);
+    await go(page, "/admin/users?role=admin");
+    const rows = page.getByRole("table", { name: /^Users/ }).locator("tbody tr");
+    await expect(rows).toHaveCount(1);
+    const toggle = page.getByRole("button", { name: "Open menu" });
+    await toggle.click();
+    const drawer = page.getByRole("dialog", { name: "Menu" });
+    await drawer.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Users" }).click();
+    await page.waitForURL(/\/admin\/users$/);
+    await expect(rows).toHaveCount(6);
+    await expect(drawer).toHaveCount(0);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle).toBeFocused();
+  });
+
+  test("the logo and the current page's own link close it @mobile", async ({ page }) => {
+    await signIn(page, USER!);
+    await go(page, "/dashboard");
+    const toggle = page.getByRole("button", { name: "Open menu" });
+    const drawer = page.getByRole("dialog", { name: "Menu" });
+    await toggle.click();
+    await drawer.getByRole("link", { name: "BTC Scheduling" }).click();
+    await expect(drawer).toHaveCount(0);
+    await toggle.click();
+    await drawer.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Dashboard" }).click();
+    await expect(drawer).toHaveCount(0);
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("opening a quick search result closes it @mobile", async ({ page }) => {
+    await signIn(page, ADMIN!);
+    await go(page, "/admin/users");
+    const toggle = page.getByRole("button", { name: "Open menu" });
+    await toggle.click();
+    const drawer = page.getByRole("dialog", { name: "Menu" });
+    await expect(drawer.getByRole("button", { name: "Close menu" })).toBeFocused();
+    await page.keyboard.press("Control+k");
+    const search = page.getByRole("dialog", { name: "Quick search" });
+    await expect(search.getByRole("combobox")).toBeFocused();
+    await page.keyboard.type("carla");
+    await expect(search.getByRole("group", { name: "People" }).getByRole("option", { name: /Carla Diaz/ })).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/\/admin\/users\?q=carla\.diaz%40bigthinkcapital\.com$/);
+    await expect(search).toHaveCount(0);
+    await expect(drawer).toHaveCount(0);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle).toBeFocused();
+    await expect(page.getByRole("table", { name: /^Users/ }).locator("tbody tr")).toHaveCount(1);
+  });
+
   test("the top bar fits a 320 px screen with the menu, search and copy buttons @mobile", async ({ page }) => {
     await signIn(page, USER!);
     await page.setViewportSize({ width: 320, height: 740 });
@@ -321,3 +513,102 @@ test.describe("narrow screens @mobile", () => {
     }
   });
 });
+
+test.describe("laptop widths", () => {
+  const ADMIN_TABLE_PAGES = [
+    "/admin",
+    "/admin/users",
+    "/admin/time-off",
+    "/admin/salesforce/lead-routing",
+    "/admin/integrations",
+    "/admin/salesforce/jobs",
+    "/admin/sync",
+    "/admin/teams/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/sync",
+    "/admin/webhooks",
+    "/admin/settings",
+    "/admin/audit",
+    "/admin/errors",
+    "/bookings",
+  ];
+
+  /** scrollWidth minus clientWidth of every table's scroll box in <main>. */
+  const tableOverflow = (page: Page) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll<HTMLTableElement>("main table")].map((t) => ({ caption: t.caption?.textContent ?? "", overflow: t.parentElement!.scrollWidth - t.parentElement!.clientWidth })),
+    );
+
+  for (const width of [1280, 1366]) {
+    test(`at ${width} px the admin's tables fit beside the sidebar`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await signIn(page, ADMIN!);
+      let tables = 0;
+      for (const url of ADMIN_TABLE_PAGES) {
+        await go(page, url);
+        for (const t of await tableOverflow(page)) {
+          tables++;
+          expect(t.overflow, `${url}: ${t.caption}`).toBeLessThanOrEqual(0);
+        }
+      }
+      expect(tables).toBeGreaterThan(8);
+      // Nothing scrolls under the sticky actions column, so its edge shadow is hidden.
+      await go(page, "/admin/users");
+      expect(await stickyEdgeOpacity(page)).toBe(0);
+      if (width === 1280) await page.screenshot({ path: path.join(SHOTS, "laptop-1280-users.png") });
+    });
+  }
+
+  test("where a table still scrolls (1024 px), the row actions stay in view", async ({ page }) => {
+    test.skip(!DB_URL, "E2E_INTERNAL_DATABASE_URL is required to add an open sync alert");
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await signIn(page, ADMIN!);
+    // An open mass-removal alert, so the Sync alerts table has row actions whatever ran before.
+    const db = postgres(DB_URL!, { max: 1, onnotice: () => {} });
+    const [alert] = await db<{ id: string }[]>`
+      insert into app.sync_alerts (team_id, kind, detail)
+      values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'mass_removal_blocked', '{"removals": 5, "active": 6, "thresholdPct": 50}')
+      returning id
+    `;
+    try {
+      await checkActionsInView(page);
+      // Columns are hidden under the sticky actions column, so its edge shows a shadow.
+      await go(page, "/admin/users");
+      expect(await stickyEdgeOpacity(page)).toBeGreaterThan(0);
+    } finally {
+      await db`delete from app.sync_alerts where id = ${alert.id}`;
+      await db.end();
+    }
+    await go(page, "/admin/users");
+    await page.screenshot({ path: path.join(SHOTS, "laptop-1024-users.png") });
+  });
+});
+
+/** At the current width, every row action in the Users and Sync alerts tables is inside the table's visible box. */
+async function checkActionsInView(page: Page) {
+  for (const [url, caption, action] of [
+    ["/admin/users", /^Users/, /^More actions for /],
+    ["/admin/teams/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/sync", "Sync alerts", /^(Approve mass removal|Resolve)/],
+  ] as const) {
+    await go(page, url);
+    const table = page.getByRole("table", { name: caption });
+    const box = (await table.locator("xpath=..").boundingBox())!;
+    const buttons = table.getByRole("button", { name: action });
+    expect(await buttons.count(), url).toBeGreaterThan(0);
+    for (const button of await buttons.all()) {
+      const name = (await button.getAttribute("aria-label")) ?? (await button.textContent());
+      const b = (await button.boundingBox())!;
+      expect(b.x, `${url}: ${name}`).toBeGreaterThanOrEqual(box.x - 0.5);
+      expect(b.x + b.width, `${url}: ${name}`).toBeLessThanOrEqual(box.x + box.width + 0.5);
+    }
+  }
+}
+
+/** Opacity of the shadow at the edge of the Users table's sticky actions column (first body row). */
+function stickyEdgeOpacity(page: Page): Promise<number> {
+  return page
+    .getByRole("table", { name: /^Users/ })
+    .locator("tbody tr")
+    .first()
+    .locator("td")
+    .last()
+    .evaluate((td) => Number(getComputedStyle(td, "::before").opacity));
+}

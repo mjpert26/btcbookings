@@ -5,6 +5,7 @@ import {
   needsAttention,
   outlookState,
   parseUserFilter,
+  parseUserSearch,
   USER_FILTER_LABEL,
   USER_FILTERS,
   userFilterParam,
@@ -87,5 +88,20 @@ describe("outlookState", () => {
     expect(outlookState("broken")).toEqual({ tone: "warning", label: "Needs reconnect" });
     expect(outlookState("disconnected")).toEqual({ tone: "danger", label: "Disconnected" });
     expect(outlookState(null)).toEqual({ tone: "neutral", label: "Not connected" });
+  });
+});
+
+describe("parseUserSearch", () => {
+  it("trims and keeps at most 100 characters", () => {
+    expect(parseUserSearch("  carla  ")).toBe("carla");
+    expect(parseUserSearch("x".repeat(120))).toBe("x".repeat(100));
+  });
+
+  it("is empty for a missing, repeated or non-string parameter", () => {
+    for (const v of [undefined, null, 42, ["carla", "ana"]]) expect(parseUserSearch(v)).toBe("");
+  });
+
+  it("ignores search text with control characters, which Postgres cannot take (U+0000)", () => {
+    for (const v of ["ab\u0000cd", "carla\u0007", "a\tb"]) expect(parseUserSearch(v), JSON.stringify(v)).toBe("");
   });
 });

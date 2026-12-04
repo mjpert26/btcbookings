@@ -186,3 +186,31 @@ count on the Errors item, booking search in quick search, and Sign in as from qu
   landmark for admins).
 - `pnpm typecheck`, `pnpm lint`, unit, integration, internal and public e2e, and `pnpm build` pass.
 - Screenshots at 1280 px and 390 px for admin, manager and agent are reviewed before deploy.
+
+## 7. Changes after the review (2026-12-04)
+
+The review of the built branch found defects; these fixes refine the design above.
+
+- **Booking page search** uses the Booking pages list's own rule until the launch permissions are
+  merged: pages the user owns and pages of teams the user is a team admin of (every team for
+  admins). Membership or hosting alone, including paused or pending membership, no longer returns
+  a team's pages. Plan Task I5 moves the list and search to one helper after the merge.
+- **Opening a booking page result** goes to `/event-types/<id>` only for people who can change any
+  page (`pages.manage_all`, admins). Everyone else opens the Booking pages list, which shows the
+  page and its Copy link; with the launch permissions the editor refuses them.
+- **`q`** with a control character (for example U+0000, which Postgres refuses) is invalid and
+  gives an empty result. Admin > Users ignores such a search.
+- **Shortcut:** Cmd+K on macOS and iOS (hint "⌘K"), Ctrl+K elsewhere ("Ctrl K"). On Apple
+  platforms Ctrl+K is left to text fields.
+- **Drawer:** it also closes when a link inside it leads to the current path (another query, or
+  the same page) and when quick search opens a result.
+- **Forced colours:** the selected quick search option has an outline (also in normal colours),
+  and the selected filter chip and the sidebar's current item keep an outline.
+- **Landmarks:** the desktop sidebar is `<aside aria-label="Sidebar">`.
+- **Laptop widths:** table cells use 12 px between columns and 20 px at the edges (as in the
+  mockup), the main column has 24 px side padding below 1536 px, and `Table` gains
+  `stickyActions` (Admin > Users, Sync alerts), so the admin tables fit at 1280 px and row actions
+  stay in view where a table still scrolls. The Team members table (`/teams/[id]`) gets
+  `stickyActions` after the launch-permissions merge (plan Task I5).
+- **Menus:** when a menu leaves the page while focused (a role change filters its row out), focus
+  moves to a nearby row's menu button or to the list.

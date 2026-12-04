@@ -261,6 +261,62 @@
  * edge shows at the top or the bottom only while more items lie beyond it. The white covers
  * scroll with the content and hide each shadow once that end is reached.
  */
+/*
+ * Table stickyActions: the last column (the row actions) stays at the right edge of a table that
+ * scrolls sideways, over an opaque background. The scroll box takes its card's rounded corners, so
+ * the opaque cells do not square them off. Where scroll-driven animations are supported, a shadow
+ * marks the column's edge while other columns are hidden under it.
+ */
+.btc-sticky-actions {
+  border-radius: inherit;
+}
+.btc-sticky-actions :is(th, td):last-child {
+  position: sticky;
+  right: 0;
+  background-color: var(--btc-surface);
+}
+.btc-sticky-actions tbody tr:hover > td:last-child {
+  background-color: color-mix(in srgb, var(--btc-hover-tint) 60%, var(--btc-surface));
+}
+/*
+ * A sticky cell is a stacking context, so a Menu panel opened inside it would be painted under the
+ * sticky cells of the rows below. Lift the cell whose menu is open.
+ */
+.btc-sticky-actions td:last-child:has([aria-expanded="true"]) {
+  z-index: 1;
+}
+@supports (animation-timeline: scroll()) {
+  .btc-sticky-actions {
+    scroll-timeline: --btc-table-x inline;
+  }
+  .btc-sticky-actions :is(th, td):last-child::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 100%;
+    width: 0.75rem;
+    background: linear-gradient(to left, rgb(11 61 102 / 0.14), transparent);
+    pointer-events: none;
+    /* Hidden unless the table scrolls: without overflow the timeline is inactive and the animation has no effect. */
+    opacity: 0;
+    animation: btc-sticky-edge linear both;
+    animation-timeline: --btc-table-x;
+  }
+}
+/* Visible while columns are hidden under the sticky column, gone once scrolled to the end. */
+@keyframes btc-sticky-edge {
+  from {
+    opacity: 1;
+  }
+  99% {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
 .btc-scroll-shadows {
   background:
     linear-gradient(var(--btc-surface) 30%, transparent) top / 100% 2.5rem no-repeat local,

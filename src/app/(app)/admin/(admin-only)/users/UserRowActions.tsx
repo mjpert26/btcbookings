@@ -31,6 +31,9 @@ export function UserRowActions({
 }) {
   const [deactivating, setDeactivating] = useState(false);
   const canDeactivate = user.isActive && !isSelf && !lastAdmin;
+  // A successful deactivation removes the open dialog without closing it. Forget that it was
+  // open, so that Reactivate does not show the confirmation again (adjusted during render).
+  if (deactivating && !canDeactivate) setDeactivating(false);
   return (
     <div className="flex items-center justify-end gap-1.5">
       {canSignInAs ? (

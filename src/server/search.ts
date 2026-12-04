@@ -1,31 +1,21 @@
 import "server-only";
 import type { Tx } from "@/server/db/client";
 import { can, type Role } from "@/lib/permissions";
-import { escapeLike, PAGES_LIMIT, PEOPLE_LIMIT, type SearchPage, type SearchPerson, type SearchResponse } from "@/lib/search";
+import { bookingPageHref, escapeLike, PAGES_LIMIT, PEOPLE_LIMIT, type SearchPage, type SearchPerson, type SearchResponse } from "@/lib/search";
 
 export type SearchViewer = { id: string; role: Role };
 
 /**
  * SQL condition: the booking page `et` (alias of app.event_types) is on the viewer's Booking
- * pages list. Admins: their own pages and every team page. Everyone else: pages they own, team
- * pages they host, and pages of teams where they have an active membership or are a team admin.
- * It must match the list in src/app/(app)/event-types/page.tsx (plan Task I5 checks this after
- * the launch-permissions merge). Run it in the viewer's RLS transaction.
+ * pages list, so quick search never offers a page the list does not show. This is the list's own
+ * rule in src/app/(app)/event-types/page.tsx: pages the viewer owns, and pages of teams the viewer
+ * administers (app.is_team_admin(), true for every team when the viewer is an admin). Membership
+ * or hosting alone does not put a team's pages on the list. When the list's rule changes (plan
+ * Task I5, after the launch-permissions merge), change this with it, or make the list use this.
+ * Run it in the viewer's RLS transaction: app.is_team_admin() reads that transaction's user.
  */
 export function bookingPagesVisibleTo(tx: Tx, viewer: SearchViewer) {
-  if (can(viewer.role, "pages.manage_all")) {
-    return tx`(et.owner_user_id = ${viewer.id} or et.team_id is not null)`;
-  }
-  return tx`(
-    et.owner_user_id = ${viewer.id}
-    or exists (
-      select 1 from app.event_type_hosts h
-      join app.team_members m on m.id = h.team_member_id
-      where h.event_type_id = et.id and m.user_id = ${viewer.id}
-    )
-    or exists (select 1 from app.team_members m where m.team_id = et.team_id and m.user_id = ${viewer.id} and m.status = 'active')
-    or exists (select 1 from app.team_admins a where a.team_id = et.team_id and a.user_id = ${viewer.id})
-  )`;
+  return tx`(et.owner_user_id = ${viewer.id} or (et.team_id is not null and app.is_team_admin(et.team_id)))`;
 }
 
 /**
@@ -60,6 +50,7 @@ export async function searchFor(tx: Tx, viewer: SearchViewer, query: string): Pr
     name: r.name,
     publicPath: r.team_slug ? `/t/${r.team_slug}/${r.slug}` : `/${r.owner_slug}/${r.slug}`,
     teamName: r.team_name,
+    href: bookingPageHref(viewer.role, r.id),
   }));
   return {
     people: people.map((p) => ({ id: p.id, name: p.name, email: p.email, role: p.role, active: p.active })),

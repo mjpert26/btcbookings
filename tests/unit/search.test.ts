@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { EMPTY_SEARCH, escapeLike, matchNavItems, moveActive, parseSearchQuery, type CommandNavItem } from "@/lib/search";
+import {
+  bookingPageHref,
+  EMPTY_SEARCH,
+  escapeLike,
+  hasControlCharacters,
+  isApplePlatform,
+  isQuickSearchShortcut,
+  matchNavItems,
+  moveActive,
+  parseSearchQuery,
+  quickSearchShortcut,
+  type CommandNavItem,
+} from "@/lib/search";
 
 describe("parseSearchQuery", () => {
   it("trims and accepts 2 to 100 characters", () => {
@@ -10,6 +22,74 @@ describe("parseSearchQuery", () => {
 
   it("refuses missing, short, blank, long and non-string values", () => {
     for (const v of [null, undefined, "", "a", " a ", "     ", "x".repeat(101), 42, ["an"]]) expect(parseSearchQuery(v)).toBeNull();
+  });
+
+  it("refuses control characters, which Postgres cannot take in a text parameter (U+0000)", () => {
+    for (const v of ["ab\u0000cd", "\u0000\u0000", "ab\u0007", "a\u007fb", "ab\tcd", "ab\ncd", "\u0000 ana"]) expect(parseSearchQuery(v), JSON.stringify(v)).toBeNull();
+    // Surrounding whitespace is trimmed first, so a trailing newline is not refused.
+    expect(parseSearchQuery("ana\n")).toBe("ana");
+  });
+});
+
+describe("hasControlCharacters", () => {
+  it("finds U+0000 to U+001F and U+007F, and nothing else", () => {
+    for (const v of ["\u0000", "a\u001fb", "\u007f", "a\tb"]) expect(hasControlCharacters(v), JSON.stringify(v)).toBe(true);
+    for (const v of ["", "ana lopez", "50% off", "a_b\\c", "llamada de planificación", "\u0080", "\u00a0"]) expect(hasControlCharacters(v), JSON.stringify(v)).toBe(false);
+  });
+});
+
+describe("bookingPageHref", () => {
+  it("opens the editor only for people who can change any booking page (admins)", () => {
+    expect(bookingPageHref("admin", "e1")).toBe("/event-types/e1");
+  });
+
+  it("opens the Booking pages list for everyone else, whose editor access is refused", () => {
+    expect(bookingPageHref("manager", "e1")).toBe("/event-types");
+    expect(bookingPageHref("user", "e1")).toBe("/event-types");
+  });
+});
+
+describe("quick search shortcut", () => {
+  const key = (over: Partial<Parameters<typeof isQuickSearchShortcut>[0]> = {}) => ({ key: "k", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...over });
+
+  it("is Ctrl+K on Windows and Linux", () => {
+    expect(isQuickSearchShortcut(key({ ctrlKey: true }), false)).toBe(true);
+    expect(isQuickSearchShortcut(key({ ctrlKey: true, key: "K" }), false)).toBe(true);
+    expect(isQuickSearchShortcut(key({ metaKey: true }), false)).toBe(false);
+    expect(isQuickSearchShortcut(key({ ctrlKey: true, metaKey: true }), false)).toBe(false);
+  });
+
+  it("is Cmd+K on Apple platforms, leaving Ctrl+K to the text fields (delete to the end of the line)", () => {
+    expect(isQuickSearchShortcut(key({ metaKey: true }), true)).toBe(true);
+    expect(isQuickSearchShortcut(key({ ctrlKey: true }), true)).toBe(false);
+    expect(isQuickSearchShortcut(key({ ctrlKey: true, metaKey: true }), true)).toBe(false);
+  });
+
+  it("ignores Alt, Shift, other keys and a bare K", () => {
+    for (const apple of [false, true]) {
+      const mod = apple ? { metaKey: true } : { ctrlKey: true };
+      expect(isQuickSearchShortcut(key({ ...mod, altKey: true }), apple)).toBe(false);
+      expect(isQuickSearchShortcut(key({ ...mod, shiftKey: true }), apple)).toBe(false);
+      expect(isQuickSearchShortcut(key({ ...mod, key: "j" }), apple)).toBe(false);
+      expect(isQuickSearchShortcut(key(), apple)).toBe(false);
+    }
+  });
+
+  it("names the shortcut for the hint and for aria-keyshortcuts", () => {
+    expect(quickSearchShortcut(false)).toEqual({ hint: "Ctrl K", aria: "Control+K" });
+    expect(quickSearchShortcut(true)).toEqual({ hint: "\u2318K", aria: "Meta+K" });
+  });
+
+  it("recognises Apple platforms from userAgentData or navigator.platform", () => {
+    expect(isApplePlatform({ platform: "MacIntel" })).toBe(true);
+    expect(isApplePlatform({ platform: "iPhone" })).toBe(true);
+    expect(isApplePlatform({ platform: "iPad" })).toBe(true);
+    expect(isApplePlatform({ platform: "Linux x86_64", userAgentData: { platform: "macOS" } })).toBe(true);
+    expect(isApplePlatform({ platform: "Win32" })).toBe(false);
+    expect(isApplePlatform({ platform: "Linux x86_64" })).toBe(false);
+    expect(isApplePlatform({ platform: "MacIntel", userAgentData: { platform: "Windows" } })).toBe(false);
+    expect(isApplePlatform({ platform: "", userAgentData: { platform: "" } })).toBe(false);
+    expect(isApplePlatform(undefined)).toBe(false);
   });
 });
 

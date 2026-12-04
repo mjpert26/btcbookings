@@ -1,7 +1,21 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/cn";
 
-export function Card({ children, className, as: Tag = "section", ...rest }: { children: ReactNode; className?: string; as?: "section" | "div" | "article"; "aria-labelledby"?: string }) {
+export function Card({
+  children,
+  className,
+  as: Tag = "section",
+  ...rest
+}: {
+  children: ReactNode;
+  className?: string;
+  as?: "section" | "div" | "article";
+  "aria-labelledby"?: string;
+  "aria-label"?: string;
+  tabIndex?: number;
+  /** Receives focus when a Menu inside it is removed while focused (see Menu). Needs tabIndex={-1}. */
+  "data-focus-fallback"?: boolean;
+}) {
   return (
     <Tag className={cn("rounded-card border border-border bg-surface shadow-card", className)} {...rest}>
       {children}

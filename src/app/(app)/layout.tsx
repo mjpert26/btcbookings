@@ -38,9 +38,12 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         }
         notice={
           needsReconnect ? (
-            <Suspense fallback={null}>
-              <ReconnectBanner status={user.calendarStatus} blocked={Boolean(user.impersonator)} />
-            </Suspense>
+            // A named region, so Reconnect Outlook is inside a landmark like every other control.
+            <section aria-label="Outlook connection">
+              <Suspense fallback={null}>
+                <ReconnectBanner status={user.calendarStatus} blocked={Boolean(user.impersonator)} />
+              </Suspense>
+            </section>
           ) : null
         }
       >

@@ -22,6 +22,7 @@ import {
   matchesUserFilter,
   outlookState,
   parseUserFilter,
+  parseUserSearch,
   USER_FILTER_LABEL,
   USER_FILTERS,
   userFilterParam,
@@ -48,7 +49,7 @@ const ROLE_TONE = { admin: "navy", manager: "primary", user: "neutral" } as cons
 export default async function UsersPage({ searchParams }: { searchParams: Promise<{ q?: string | string[]; role?: string | string[] }> }) {
   const user = await requireAdmin();
   const sp = await searchParams;
-  const q = (typeof sp.q === "string" ? sp.q : "").trim().slice(0, 100);
+  const q = parseUserSearch(sp.q);
   const filter = parseUserFilter(sp.role);
   const like = `%${q.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
 
@@ -152,9 +153,10 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
           </Button>
         </form>
       </div>
-      <Card>
+      {/* Named and focusable, so focus has somewhere to go when a role change empties the filtered list (see Menu). */}
+      <Card aria-label="User list" tabIndex={-1} data-focus-fallback>
         {shown.length ? (
-          <Table caption={`Users (${shown.length})`}>
+          <Table caption={`Users (${shown.length})`} stickyActions>
             <THead>
               <TR>
                 <TH>User</TH>

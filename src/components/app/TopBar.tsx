@@ -11,12 +11,13 @@ import { brand } from "@/theme/brand";
 
 /**
  * The top bar (64 px): below 1024 px the menu button and the logo; from 1024 px the breadcrumb
- * from the navigation ("Admin / People / Users"). Always the quick search button (Ctrl+K) and
- * Copy my link. Below 640 px the search and copy buttons show only their icons.
+ * from the navigation ("Admin / People / Users"). Always the quick search button (Ctrl+K, or
+ * Cmd+K on macOS) and Copy my link. Below 640 px the search and copy buttons show only their icons.
  */
 export function TopBar({
   nav,
   myLink,
+  shortcut,
   menuOpen,
   menuButtonRef,
   onOpenMenu,
@@ -24,6 +25,8 @@ export function TopBar({
 }: {
   nav: Nav;
   myLink: string;
+  /** The quick search shortcut for this platform (quickSearchShortcut()): "Ctrl K", or "⌘K" on macOS. */
+  shortcut: { hint: string; aria: string };
   menuOpen: boolean;
   menuButtonRef: RefObject<HTMLButtonElement | null>;
   onOpenMenu: () => void;
@@ -32,7 +35,7 @@ export function TopBar({
   const pathname = usePathname();
   const crumbs = breadcrumb(nav, pathname);
   return (
-    <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center gap-2 border-b border-border bg-surface px-3 sm:gap-3 sm:px-6 lg:px-8">
+    <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center gap-2 border-b border-border bg-surface px-3 sm:gap-3 sm:px-6 2xl:px-8">
       <button
         ref={menuButtonRef}
         type="button"
@@ -74,14 +77,14 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenSearch}
-          aria-keyshortcuts="Control+K Meta+K"
+          aria-keyshortcuts={shortcut.aria}
           className="flex h-11 min-w-11 items-center justify-center gap-2.5 rounded-lg border border-border bg-surface-alt px-3 text-sm text-muted transition-colors hover:border-primary/40 hover:text-navy sm:w-72 sm:justify-start lg:w-80 xl:w-96"
         >
           <Icon name="search" className="size-4" strokeWidth={2} />
           <span className="hidden truncate sm:inline">Search pages, people and booking pages</span>
           <span className="sr-only sm:hidden">Search pages, people and booking pages</span>
           <kbd aria-hidden="true" className="ml-auto hidden shrink-0 whitespace-nowrap rounded-md border border-border bg-surface px-1.5 py-0.5 font-sans text-xs text-ink md:inline">
-            Ctrl K
+            {shortcut.hint}
           </kbd>
         </button>
         <CopyMyLink url={myLink} />

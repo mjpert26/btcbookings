@@ -30,8 +30,12 @@ export function Sidebar({ nav, user, myLink }: { nav: Nav; user: AccountUser; my
         <Image src={brand.logo.light.src} alt="" width={brand.logo.light.width} height={brand.logo.light.height} className="h-8 w-auto" loading="eager" />
         <span className="text-xs font-semibold tracking-[0.02em] text-navy">{brand.productName}</span>
       </Link>
-      {/* On short windows the navigation scrolls; btc-scroll-shadows shows that more items lie above or below. */}
-      <nav aria-label="Main" className="btc-scroll-shadows -mx-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1 pb-1">
+      {/*
+        On short windows the navigation scrolls; btc-scroll-shadows shows that more items lie above
+        or below. The 6 px padding (offset by negative margins) and scroll padding keep the 5 px
+        focus ring inside the scroll box, which would clip it, also for items Tab scrolls into view.
+      */}
+      <nav aria-label="Main" className="btc-scroll-shadows -mx-1.5 -mt-1.5 flex min-h-0 flex-1 scroll-py-1.5 flex-col gap-3 overflow-y-auto p-1.5">
         {nav.sections.map((section) => (
           <div key={section.id} className={cn("flex flex-col gap-0.5", section.id !== "main" && "border-t border-border pt-3")}>
             {section.heading ? (
@@ -80,7 +84,10 @@ function SidebarLink({ item, current }: { item: NavItem; current: boolean }) {
       aria-current={current ? "page" : undefined}
       className={cn(
         "flex min-h-10 items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors",
-        current ? "bg-primary-tint font-semibold text-primary" : "font-medium text-muted hover:bg-hover-tint hover:text-navy",
+        // Forced colours remove the tint; an outline keeps the current page marked.
+        current
+          ? "bg-primary-tint font-semibold text-primary forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]"
+          : "font-medium text-muted hover:bg-hover-tint hover:text-navy",
       )}
     >
       <Icon name={item.icon} className="size-[18px]" />

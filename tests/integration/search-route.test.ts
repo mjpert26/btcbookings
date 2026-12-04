@@ -89,17 +89,19 @@ async function page(p: { name: string; slug: string; owner?: string; team?: stri
 
 /**
  * Quinn (agent) owns "Planning call" (with a Spanish variant), is an active member of Alpha, a
- * paused member of Bravo who hosts one Bravo page, and a team admin of Charlie. Delta has nothing
- * to do with Quinn; Mona (manager) is an active member of Delta. Olive (agent) owns a page.
+ * paused member of Bravo who hosts one Bravo page, a pending member of Echo who hosts one Echo
+ * page, and a team admin of Charlie. Delta has nothing to do with Quinn; Mona (manager) is an
+ * active member of Delta. Olive (agent) owns a page.
  */
 async function world() {
   const admin = await makeUser(sql, { role: "admin", name: "Ada Admin" });
   const manager = await makeUser(sql, { role: "manager", name: "Mona Manager" });
   const agent = await makeUser(sql, { name: "Quinn Agent" });
   const olive = await makeUser(sql, { name: "Olive Other", email: `olive.other-${randomUUID().slice(0, 6)}@bigthinkcapital.com` });
-  const [alpha, bravo, charlie, delta] = [await team("Alpha"), await team("Bravo"), await team("Charlie"), await team("Delta")];
+  const [alpha, bravo, charlie, delta, echo] = [await team("Alpha"), await team("Bravo"), await team("Charlie"), await team("Delta"), await team("Echo")];
   await member(alpha.id, agent, "active", "005000000000001AAA");
   const bravoMember = await member(bravo.id, agent, "paused");
+  const echoMember = await member(echo.id, agent, "pending_onboarding");
   await sql`insert into app.team_admins (team_id, user_id) values (${charlie.id}, ${agent.id})`;
   await member(delta.id, manager, "active");
 
@@ -109,6 +111,8 @@ async function world() {
   const hosted = await page({ name: "Planning Bravo hosted", slug: "planning-bravo-hosted", team: bravo.id });
   await sql`insert into app.event_type_hosts (event_type_id, team_member_id) values (${hosted}, ${bravoMember})`;
   await page({ name: "Planning Bravo other", slug: "planning-bravo-other", team: bravo.id });
+  const echoHosted = await page({ name: "Planning Echo hosted", slug: "planning-echo-hosted", team: echo.id });
+  await sql`insert into app.event_type_hosts (event_type_id, team_member_id) values (${echoHosted}, ${echoMember})`;
   await page({ name: "Planning Charlie", slug: "planning-charlie", team: charlie.id });
   await page({ name: "Planning Delta", slug: "planning-delta", team: delta.id });
   await page({ name: "Planning Olive", slug: "planning-olive", owner: olive.id });
@@ -132,25 +136,28 @@ describe("GET /api/search", () => {
   it("returns an empty result for a missing, short, blank or long q", async () => {
     const { agent } = await world();
     await signIn(agent.id);
-    for (const q of [null, "", "p", " p ", "     ", "x".repeat(101)]) {
+    // Control characters: Postgres refuses U+0000 in a text parameter, which used to answer 500.
+    for (const q of [null, "", "p", " p ", "     ", "x".repeat(101), "ab\u0000cd", "\u0000\u0000", "plan\u0000ning", "pl\u0007an"]) {
       expect(await search(q), String(q)).toEqual({ status: 200, cacheControl: "no-store", body: { people: [], pages: [] } });
     }
     // The text is trimmed before it is used.
     expect(names(await search("  planning call  "))).toEqual(["Planning call"]);
   });
 
-  it("gives an agent the pages they own, host, and of teams they are an active member or admin of", async () => {
-    const { agent, alpha } = await world();
+  it("gives an agent the pages on their Booking pages list: their own, and those of teams they are a team admin of", async () => {
+    const { agent, own } = await world();
     await signIn(agent.id);
     const res = await search("planning");
     expect(res.status).toBe(200);
     expect(res.cacheControl).toBe("no-store");
     expect(res.body.people).toEqual([]);
-    // Not: Bravo's other page (paused there, not a host), Delta (not on it), Olive's page, the Spanish variant.
-    expect(names(res)).toEqual(["Planning Alpha", "Planning Bravo hosted", "Planning Charlie", "Planning call"].sort());
+    // Not: Alpha (an active member only), Bravo and Echo (paused or pending, even as a host),
+    // Delta (not on it), Olive's page, the Spanish variant.
+    expect(names(res)).toEqual(["Planning Charlie", "Planning call"]);
     const byName = new Map(res.body.pages.map((p) => [p.name, p]));
-    expect(byName.get("Planning call")).toMatchObject({ publicPath: `/${await slugOf(agent.id)}/planning-call`, teamName: null });
-    expect(byName.get("Planning Alpha")).toMatchObject({ publicPath: `/t/${alpha.slug}/planning-alpha`, teamName: "Alpha" });
+    // Opening a page from quick search goes to the list: only admins open the editor.
+    expect(byName.get("Planning call")).toMatchObject({ id: own, publicPath: `/${await slugOf(agent.id)}/planning-call`, teamName: null, href: "/event-types" });
+    expect(byName.get("Planning Charlie")).toMatchObject({ teamName: "Charlie", href: "/event-types" });
   });
 
   it("never gives an agent people, even when names and emails match", async () => {
@@ -161,35 +168,55 @@ describe("GET /api/search", () => {
     }
   });
 
-  it("never gives an agent pages of teams they are not on, or of other people", async () => {
+  it("never gives an agent pages that are not on their list: other teams, teams they only belong to or host for, or other people's", async () => {
     const { agent } = await world();
     await signIn(agent.id);
-    // Delta: no membership. Bravo's other page: paused there and not a host. Olive's: someone else's.
-    for (const q of ["planning delta", "planning-delta", "bravo other", "planning olive"]) {
+    // Delta: no membership. Alpha: an active member, not a team admin. Bravo: paused, a host of
+    // one page. Echo: pending onboarding, a host. Olive's: someone else's.
+    for (const q of ["planning delta", "planning-delta", "planning alpha", "bravo hosted", "bravo other", "echo hosted", "planning olive"]) {
       expect((await search(q)).body.pages, q).toEqual([]);
     }
+  });
+
+  it("never returns a page that is not on the user's Booking pages list", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { default: EventTypesPage } = await import("@/app/(app)/event-types/page");
+    const { admin, manager, agent, olive } = await world();
+    let listed = 0;
+    for (const [who, label] of [[admin, "admin"], [manager, "manager"], [agent, "agent"], [olive, "Olive"]] as const) {
+      jar.values.clear();
+      await signIn(who.id);
+      // The real list page, rendered for the same user: every result must be one of its pages.
+      const list = renderToStaticMarkup(await EventTypesPage({ searchParams: Promise.resolve({}) } as never));
+      for (const p of (await search("planning")).body.pages) {
+        expect(list, `${label}: ${p.name}`).toContain(`${p.publicPath}<`);
+        listed++;
+      }
+    }
+    expect(listed, "the fixture gives the admin, the agent and Olive results").toBeGreaterThanOrEqual(8);
   });
 
   it("matches the slug as well as the name", async () => {
     const { agent } = await world();
     await signIn(agent.id);
-    expect(names(await search("planning-alpha"))).toEqual(["Planning Alpha"]);
+    expect(names(await search("planning-charlie"))).toEqual(["Planning Charlie"]);
   });
 
-  it("gives a manager the pages of teams they are an active member of, and no people", async () => {
+  it("gives a manager no pages of a team they are only a member of, and no people", async () => {
     const { manager } = await world();
     await signIn(manager.id);
-    const res = await search("planning");
-    expect(names(res)).toEqual(["Planning Delta"]);
+    expect(names(await search("planning"))).toEqual([]);
     expect((await search("quinn")).body.people).toEqual([]);
   });
 
-  it("gives an admin their own pages and every team page", async () => {
+  it("gives an admin their own pages and every team page, opened in the editor", async () => {
     const { admin } = await world();
     await signIn(admin.id);
-    expect(names(await search("planning"))).toEqual(
-      ["Planning Alpha", "Planning Bravo hosted", "Planning Bravo other", "Planning Charlie", "Planning Delta"].sort(),
+    const res = await search("planning");
+    expect(names(res)).toEqual(
+      ["Planning Alpha", "Planning Bravo hosted", "Planning Bravo other", "Planning Charlie", "Planning Delta", "Planning Echo hosted"].sort(),
     );
+    for (const p of res.body.pages) expect(p.href).toBe(`/event-types/${p.id}`);
   });
 
   it("gives admins up to 5 people by name or email, with role and active state only", async () => {
@@ -211,7 +238,7 @@ describe("GET /api/search", () => {
     const { admin } = await world();
     await signIn(admin.id);
     const res = await search("planning");
-    for (const p of res.body.pages) expect(Object.keys(p).sort()).toEqual(["id", "name", "publicPath", "teamName"]);
+    for (const p of res.body.pages) expect(Object.keys(p).sort()).toEqual(["href", "id", "name", "publicPath", "teamName"]);
     const text = JSON.stringify(res.body);
     expect(text).not.toContain("0015e00000AbCdEAAV");
     expect(text).not.toContain("005000000000001AAA");

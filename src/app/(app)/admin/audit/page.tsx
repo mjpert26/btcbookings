@@ -11,7 +11,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Input, Select } from "@/components/ui/Field";
 import { Button, ButtonLink } from "@/components/ui/Button";
 import { AuditChanges } from "@/components/app/AuditChanges";
-import { formatDateTime } from "@/lib/format";
+import { DateTimeText } from "@/components/ui/DateTimeText";
 import { viaLabel } from "@/lib/audit-diff";
 
 export const metadata: Metadata = { title: "Audit log" };
@@ -84,7 +84,9 @@ export default async function AuditPage({ searchParams }: { searchParams: Promis
             <TBody>
               {entries.map((r) => (
                 <TR key={r.id}>
-                  <TD className="whitespace-nowrap align-top">{formatDateTime(r.at, zone)}</TD>
+                  <TD className="align-top">
+                    <DateTimeText at={r.at} zone={zone} />
+                  </TD>
                   <TD className="align-top">
                     {r.actorUserId ? (
                       <Link href={qs({ actor: r.actorUserId })} className="text-primary hover:underline">
@@ -102,7 +104,7 @@ export default async function AuditPage({ searchParams }: { searchParams: Promis
                   <TD className="align-top">
                     <div>{r.entityType}</div>
                     {r.entityId ? (
-                      <Link href={qs({ entityType: r.entityType, entityId: r.entityId })} className="block max-w-40 truncate font-mono text-xs text-muted hover:text-primary" title={r.entityId}>
+                      <Link href={qs({ entityType: r.entityType, entityId: r.entityId })} className="block max-w-28 truncate font-mono text-xs text-muted hover:text-primary" title={r.entityId}>
                         {r.entityId}
                       </Link>
                     ) : null}
@@ -113,7 +115,8 @@ export default async function AuditPage({ searchParams }: { searchParams: Promis
                     ) : null}
                   </TD>
                   <TD className="whitespace-nowrap align-top">{viaLabel(r.via)}</TD>
-                  <TD className="min-w-64 align-top">
+                  {/* The id (truncated, full in its title) and the changes column are sized so the table fits beside the sidebar at 1280 px. */}
+                  <TD className="min-w-56 align-top">
                     <AuditChanges changes={r.changes} zone={zone} empty="No details recorded." />
                   </TD>
                 </TR>

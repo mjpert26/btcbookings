@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import path from "node:path";
 import postgres from "postgres";
 import { expect, test } from "./fixtures";
-import { ADMIN, DB_URL, SHOTS, USER, go, signIn } from "./internal-helpers";
+import { ADMIN, DB_URL, SHOTS, USER, go, outlined, signIn } from "./internal-helpers";
 
 /**
  * Admin > Users: role filter chips with counts and search, one visible action per row, and the
@@ -62,6 +62,18 @@ test("role chips filter the list, show counts and combine with the search", asyn
   await go(page, "/admin/users?role=owner");
   await expect(chips(page).getByRole("link", { name: /^All/ })).toHaveAttribute("aria-current", "true");
   await expect(table(page).locator("tbody tr")).toHaveCount(6);
+});
+
+test("the selected chip stays marked in forced colours", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await go(page, "/admin/users?role=agent");
+  const links = chips(page).getByRole("link");
+  await expect(links).toHaveCount(5);
+  for (const link of await links.all()) {
+    const current = (await link.getAttribute("aria-current")) === "true";
+    expect(await outlined(link), `${await link.textContent()} (current: ${current})`).toBe(current);
+  }
+  await page.screenshot({ path: path.join(SHOTS, "users-chips-forced-colors.png") });
 });
 
 test("at 1280 px the role chips stay on one row beside the search", async ({ page }) => {
@@ -211,6 +223,57 @@ test("Reactivate is the visible action of an inactive user; Deactivate… in the
   await expect(page.getByText(/Ivan Inactive is deactivated\./)).toBeVisible();
   await expect(row(page, "Ivan Inactive").getByRole("button", { name: "Reactivate Ivan Inactive" })).toBeVisible();
   await expect(row(page, "Ivan Inactive").getByRole("button", { name: /^Sign in as/ })).toHaveCount(0);
+
+  // Reactivating on the same page does not bring the confirmation back by itself.
+  await row(page, "Ivan Inactive").getByRole("button", { name: "Reactivate Ivan Inactive" }).click();
+  await expect(row(page, "Ivan Inactive").getByRole("button", { name: "Sign in as Ivan Inactive" })).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+
+  // Deactivate again, which leaves Ivan inactive as in the seed and shows the dialog still works.
+  await trigger.click();
+  await menuOf(page, "Ivan Inactive").getByRole("menuitem", { name: "Deactivate…" }).click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Deactivate", exact: true }).click();
+  await expect(row(page, "Ivan Inactive").getByRole("button", { name: "Reactivate Ivan Inactive" })).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+});
+
+test("when a role change takes the row out of the filtered list, focus moves to a nearby row or the list", async ({ page }) => {
+  const changeRole = async (name: string, item: string, message: string) => {
+    await moreActions(page, name).focus();
+    await page.keyboard.press("Enter");
+    const menu = menuOf(page, name);
+    await expect(menu.getByRole("menuitem").first()).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(menu.getByRole("menuitem", { name: item })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByText(message)).toBeVisible();
+    await expect(row(page, name)).toHaveCount(0);
+  };
+
+  // Agents: Ana, Bob, Carla, Ivan. Carla leaves; the next row's menu button gets focus.
+  await go(page, "/admin/users?role=agent");
+  await changeRole("Carla Diaz", "Make manager", "Carla Diaz is now a manager.");
+  await expect(moreActions(page, "Ivan Inactive")).toBeFocused();
+
+  // Managers: Carla and Mara. Carla leaves again; the other row's menu button gets focus.
+  await go(page, "/admin/users?role=manager");
+  await changeRole("Carla Diaz", "Make agent", "Carla Diaz is now an agent.");
+  await expect(moreActions(page, "Mara Manager")).toBeFocused();
+
+  // The only row: focus moves to the list, which now says that nobody matches.
+  await go(page, "/admin/users?role=agent&q=carla");
+  await changeRole("Carla Diaz", "Make manager", "Carla Diaz is now a manager.");
+  await expect(page.getByText("No users match this filter and search.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "User list" })).toBeFocused();
+
+  // Back to an agent, as in the seed.
+  await go(page, "/admin/users?role=manager&q=carla");
+  await changeRole("Carla Diaz", "Make agent", "Carla Diaz is now an agent.");
+  await expect(page.getByRole("region", { name: "User list" })).toBeFocused();
 });
 
 test("the last admin's menu has no role changes and no Deactivate", async ({ page }) => {

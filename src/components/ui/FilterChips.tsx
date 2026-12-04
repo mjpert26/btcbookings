@@ -12,7 +12,8 @@ export type FilterChip = {
 /**
  * A row of links that each set one query parameter (for example ?role=), keeping the other
  * parameters in `params` (for example the search text). The selected chip has
- * aria-current="true". Each link's accessible name is its label and count ("Agents 4").
+ * aria-current="true" and, in forced colours, an outline. Each link's accessible name is its
+ * label and count ("Agents 4").
  */
 export function FilterChips({
   label,
@@ -43,7 +44,10 @@ export function FilterChips({
             aria-label={chip.count === undefined ? undefined : `${chip.label} ${chip.count}`}
             className={cn(
               "inline-flex min-h-10 items-center gap-1.5 rounded-lg px-3.5 text-sm font-semibold transition-colors",
-              current ? "bg-navy text-white" : "text-muted hover:bg-hover-tint hover:text-navy",
+              // Forced colours remove the navy background; an outline keeps the chip marked.
+              current
+                ? "bg-navy text-white forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]"
+                : "text-muted hover:bg-hover-tint hover:text-navy",
             )}
           >
             {chip.label}

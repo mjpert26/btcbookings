@@ -76,3 +76,21 @@ describe("Admin > Users role changes", () => {
     });
   });
 });
+
+describe("Admin > Users search text", () => {
+  it("ignores a search with control characters instead of failing (Postgres refuses U+0000)", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { default: UsersPage } = await import("@/app/(app)/admin/(admin-only)/users/page");
+    const admin = await makeUser(sql, { role: "admin", name: "Ada Admin" });
+    await makeUser(sql, { name: "Carla Diaz" });
+    await signIn(admin.id);
+    const render = async (q: string) => renderToStaticMarkup(await UsersPage({ searchParams: Promise.resolve({ q }) }));
+
+    const html = await render("car\u0000la");
+    // The search is dropped: every user is listed and the search box is empty.
+    expect(html).toContain("Users (2)");
+    expect(html).toMatch(/name="q"[^>]*value=""/);
+    // A normal search still narrows the list.
+    expect(await render("carla")).toContain("Users (1)");
+  });
+});

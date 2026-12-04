@@ -19,6 +19,8 @@ type Results = { term: string; data: SearchResponse; failed: boolean };
 export type CommandDialogProps = {
   open: boolean;
   onClose: () => void;
+  /** Called when a result is opened, after the dialog closes and before navigating. */
+  onNavigate?: () => void;
   /** The navigation links the user can see (navLinks() from src/lib/nav.ts). */
   items: CommandNavItem[];
   /** APP_BASE_URL: Copy link copies `${appBaseUrl}${publicPath}`. */
@@ -31,7 +33,7 @@ export function CommandDialog(props: CommandDialogProps) {
   return <QuickSearch {...props} />;
 }
 
-function QuickSearch({ onClose, items, appBaseUrl }: CommandDialogProps) {
+function QuickSearch({ onClose, onNavigate, items, appBaseUrl }: CommandDialogProps) {
   const id = useId();
   const router = useRouter();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -110,7 +112,7 @@ function QuickSearch({ onClose, items, appBaseUrl }: CommandDialogProps) {
         key: `page-${pg.id}`,
         label: pg.name,
         detail: `${pg.teamName ? `Team: ${pg.teamName}` : "Personal"} · ${pg.publicPath}`,
-        href: `/event-types/${pg.id}`,
+        href: pg.href,
         url: `${appBaseUrl}${pg.publicPath}`,
       })),
     },
@@ -131,6 +133,7 @@ function QuickSearch({ onClose, items, appBaseUrl }: CommandDialogProps) {
 
   function openOption(option: Option) {
     close();
+    onNavigate?.();
     router.push(option.href);
   }
 
@@ -234,7 +237,12 @@ function QuickSearch({ onClose, items, appBaseUrl }: CommandDialogProps) {
                       onMouseMove={() => {
                         if (!selected) setActive(index);
                       }}
-                      className={cn("flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-3 py-2", selected ? "bg-primary-tint" : "hover:bg-hover-tint")}
+                      // Focus stays in the input, so the selected option is the focus indicator: an
+                      // outline as well as the tint, because forced colours remove backgrounds.
+                      className={cn(
+                        "flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-3 py-2",
+                        selected ? "bg-primary-tint outline-2 -outline-offset-2 outline-primary" : "hover:bg-hover-tint",
+                      )}
                     >
                       <span className="flex min-w-0 flex-1 flex-col">
                         <span className={cn("truncate text-sm font-semibold", selected ? "text-primary" : "text-navy")}>{option.label}</span>

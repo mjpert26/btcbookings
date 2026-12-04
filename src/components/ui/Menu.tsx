@@ -27,6 +27,24 @@ function menuItems(list: HTMLElement | null): HTMLElement[] {
   return list ? Array.from(list.querySelectorAll<HTMLElement>('[role="menuitem"]')) : [];
 }
 
+const MENU_BUTTON = '[aria-haspopup="menu"]';
+
+/**
+ * Where focus goes when a menu leaves the page while it has focus: the menu button of the next
+ * table row (else the previous one), else the nearest element marked `data-focus-fallback`
+ * (which needs tabIndex={-1}). Called while the menu is still in the page.
+ */
+function focusAfterRemoval(button: HTMLElement): HTMLElement | null {
+  const row = button.closest("tr");
+  for (const step of ["nextElementSibling", "previousElementSibling"] as const) {
+    for (let other = row?.[step]; other; other = other[step]) {
+      const target = other.querySelector<HTMLElement>(MENU_BUTTON);
+      if (target) return target;
+    }
+  }
+  return button.closest<HTMLElement>("[data-focus-fallback]");
+}
+
 /**
  * A button that opens a menu of actions (WAI-ARIA menu button).
  *
@@ -40,6 +58,10 @@ function menuItems(list: HTMLElement | null): HTMLElement[] {
  * transform, filter or backdrop-filter: that element would become the panel's containing block.
  * The panel stays mounted while closed (hidden), so server action forms inside keep their
  * pending state and their toasts.
+ *
+ * When the menu leaves the page while it has focus (for example its table row no longer matches a
+ * filter after a role change), focus moves to the next or previous row's menu button, else to the
+ * nearest element marked `data-focus-fallback`, instead of falling back to the page itself.
  */
 export function Menu({
   label,
@@ -91,6 +113,18 @@ export function Menu({
     panel.style.top = `${top}px`;
     panel.style.left = `${left}px`;
   }, [align]);
+
+  // Runs while the menu is being removed and is still in the page (layout effect cleanups run
+  // before React removes the elements), so a nearby row can still be found.
+  useLayoutEffect(() => {
+    const button = buttonRef.current;
+    const panel = panelRef.current;
+    return () => {
+      const active = document.activeElement;
+      if (!button || !active || !(button.contains(active) || panel?.contains(active))) return;
+      focusAfterRemoval(button)?.focus();
+    };
+  }, []);
 
   // Before paint: position the panel, then focus the first or last item.
   useLayoutEffect(() => {

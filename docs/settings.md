@@ -64,7 +64,7 @@ Set the two booking keys here rather than in Vercel. Like the Twilio keys, they 
 
 ### SMS settings
 
-Text message reminders can be turned on in the event type editor only while the active provider has every setting it needs, and reminder texts are held back otherwise:
+New booking pages start with merchant text reminders on (see `docs/reminders.md`). Otherwise, text reminders can be turned on in the event type editor only while the active provider has every setting it needs, and reminder texts are held back until it does:
 
 - Twilio (used when `TWILIO_ACCOUNT_SID` is set): `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`.
 - SendBlue (otherwise): `SENDBLUE_API_KEY`, `SENDBLUE_API_SECRET`, `SENDBLUE_FROM_NUMBER`, `SENDBLUE_WEBHOOK_SECRET`.

@@ -27,15 +27,15 @@ function toMin(hhmm: string): number {
   return h * 60 + m;
 }
 
-/** An Outlook all-day event as Graph returns it with Prefer: outlook.timezone="UTC". */
-function graphAllDay(startDate: string, endDate: string, showAs = "oof"): BusyBlock {
+/** An Outlook all-day event as Graph returns it with Prefer: outlook.timezone="UTC", cached for a host in `zone`. */
+function graphAllDay(zone: string, startDate: string, endDate: string, showAs = "oof"): BusyBlock {
   const parsed = parseEvent({
     id: `pto-${startDate}`,
     isAllDay: true,
     showAs,
     start: { dateTime: `${startDate}T00:00:00.0000000`, timeZone: "UTC" },
     end: { dateTime: `${endDate}T00:00:00.0000000`, timeZone: "UTC" },
-  });
+  }, zone);
   if (!parsed) throw new Error("all-day event did not parse");
   return { start: parsed.startAt.getTime(), end: parsed.endAt.getTime(), showAs: parsed.showAs, isAllDay: parsed.isAllDay };
 }
@@ -65,7 +65,7 @@ describe("all-day Outlook events block the host's local calendar day", () => {
     const before = run([]);
     expect(onDate(before, "2026-12-08", LA)).toEqual(times("09:00", "16:30", 30));
 
-    const slots = run([graphAllDay("2026-12-08", "2026-12-09")]);
+    const slots = run([graphAllDay(LA, "2026-12-08", "2026-12-09")]);
     // 16:00-17:00 PST is 00:00-01:00 UTC on the next date; it used to stay bookable.
     expect(onDate(slots, "2026-12-08", LA)).toEqual([]);
     // The previous afternoon used to be blocked from 16:00.
@@ -75,7 +75,7 @@ describe("all-day Outlook events block the host's local calendar day", () => {
 
   it("New York host with evening hours: 19:00-22:00 on the day off is blocked, the evening before is free", () => {
     const run = individual(NY, workday(NY, "09:00", "22:00"));
-    const slots = run([graphAllDay("2026-12-08", "2026-12-09")]);
+    const slots = run([graphAllDay(NY, "2026-12-08", "2026-12-09")]);
     expect(onDate(slots, "2026-12-08", NY)).toEqual([]);
     expect(onDate(slots, "2026-12-07", NY)).toEqual(times("09:00", "21:30", 30));
     expect(onDate(slots, "2026-12-09", NY)).toEqual(times("09:00", "21:30", 30));
@@ -83,14 +83,14 @@ describe("all-day Outlook events block the host's local calendar day", () => {
 
   it("New York host on the default template is unaffected on neighboring days", () => {
     const run = individual(NY, weekdays(NY));
-    const slots = run([graphAllDay("2026-12-08", "2026-12-09")]);
+    const slots = run([graphAllDay(NY, "2026-12-08", "2026-12-09")]);
     expect(onDate(slots, "2026-12-08", NY)).toEqual([]);
     expect(onDate(slots, "2026-12-07", NY)).toEqual(times("09:30", "18:00", 30));
     expect(onDate(slots, "2026-12-09", NY)).toEqual(times("09:30", "18:00", 30));
   });
 
   it("multi-day events block every local day and end at local midnight", () => {
-    const slots = individual(LA)([graphAllDay("2026-12-08", "2026-12-11")]);
+    const slots = individual(LA)([graphAllDay(LA, "2026-12-08", "2026-12-11")]);
     for (const d of ["2026-12-08", "2026-12-09", "2026-12-10"]) expect(onDate(slots, d, LA)).toEqual([]);
     expect(onDate(slots, "2026-12-07", LA)).toHaveLength(16);
     expect(onDate(slots, "2026-12-11", LA)).toHaveLength(16);
@@ -101,7 +101,7 @@ describe("all-day Outlook events block the host's local calendar day", () => {
     const slots = generateSlots({
       mode: "individual",
       settings: settings({ schedule: workday(NY, "00:00", "24:00") }),
-      hosts: [host("u1", { timezone: LA, busy: [graphAllDay("2026-12-08", "2026-12-09")] })],
+      hosts: [host("u1", { timezone: LA, busy: [graphAllDay(LA, "2026-12-08", "2026-12-09")] })],
       now: NOW,
     });
     // The Los Angeles day off runs from 03:00 ET on Dec 8 to 03:00 ET on Dec 9.
@@ -110,7 +110,7 @@ describe("all-day Outlook events block the host's local calendar day", () => {
   });
 
   it("all-day events whose status is not unavailable still never block", () => {
-    const slots = individual(LA)([graphAllDay("2026-12-08", "2026-12-09", "free")]);
+    const slots = individual(LA)([graphAllDay(LA, "2026-12-08", "2026-12-09", "free")]);
     expect(onDate(slots, "2026-12-08", LA)).toHaveLength(16);
   });
 

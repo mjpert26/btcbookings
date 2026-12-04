@@ -315,6 +315,58 @@ describe("calendarView window sync", () => {
   });
 });
 
+describe("all-day events (FB-04)", () => {
+  const LA = "America/Los_Angeles";
+  /** Out of office on Wednesday 2026-10-14, as Graph returns it with Prefer: outlook.timezone="UTC". */
+  const pto = () => ev("pto", "2026-10-14T00:00:00", "2026-10-15T00:00:00", { isAllDay: true, showAs: "oof" });
+
+  async function allDayRows(userId: string) {
+    return (await sql<{ start_at: Date; end_at: Date; is_all_day: boolean }[]>`
+      select start_at, end_at, is_all_day from app.busy_blocks where user_id = ${userId} and graph_event_id = 'pto'
+    `).map((r) => [r.start_at.toISOString(), r.end_at.toISOString(), r.is_all_day]);
+  }
+
+  it("the delta sync caches them from local midnight to local midnight in the user's zone", async () => {
+    const la = await makeUser(sql, { timezone: LA });
+    mock.on("GET", INITIAL, json(200, { value: [pto()], "@odata.deltaLink": LINK_1 }));
+    await syncDelta(la.id, NOW);
+    // Midnight in Los Angeles (UTC-7 in October), not 17:00 the day before.
+    expect(await allDayRows(la.id)).toEqual([["2026-10-14T07:00:00.000Z", "2026-10-15T07:00:00.000Z", true]]);
+  });
+
+  it("the calendarView window sync uses the same rule", async () => {
+    const ny = await makeUser(sql);
+    mock.on("GET", /\/me\/calendarView\?/, json(200, { value: [pto()] }));
+    await syncCalendarWindow(ny.id, new Date("2026-10-12T00:00:00Z"), new Date("2026-10-19T00:00:00Z"));
+    expect(await allDayRows(ny.id)).toEqual([["2026-10-14T04:00:00.000Z", "2026-10-15T04:00:00.000Z", true]]);
+  });
+
+  it("the live check widens its window by a day and anchors whole-day items at UTC midnight to the local day", async () => {
+    const la = await makeUser(sql, { email: "la@bigthinkcapital.com", timezone: LA });
+    mock.on("POST", /\/me\/calendar\/getSchedule$/, json(200, {
+      value: [{
+        scheduleId: "la@bigthinkcapital.com",
+        scheduleItems: [
+          { status: "oof", start: { dateTime: "2026-10-14T00:00:00.0000000", timeZone: "UTC" }, end: { dateTime: "2026-10-15T00:00:00.0000000", timeZone: "UTC" } },
+        ],
+      }],
+    }));
+    // 16:00-17:00 in Los Angeles on the day off: covered by the local day.
+    const late = await liveFreeBusyDetailed([la.id], new Date("2026-10-14T23:00:00Z"), new Date("2026-10-15T00:00:00Z"));
+    expect(late.source).toEqual({ [la.id]: "live" });
+    expect(late.blocks[la.id]).toEqual([
+      { start: Date.parse("2026-10-14T07:00:00Z"), end: Date.parse("2026-10-15T07:00:00Z"), showAs: "oof", isAllDay: true },
+    ]);
+    const body = mock.callsTo("POST", /getSchedule/)[0].body as Record<string, unknown>;
+    expect(body.startTime).toEqual({ dateTime: "2026-10-13T23:00:00", timeZone: "UTC" });
+    expect(body.endTime).toEqual({ dateTime: "2026-10-16T00:00:00", timeZone: "UTC" });
+
+    // 16:00-17:00 in Los Angeles the day before: nothing is busy.
+    const dayBefore = await liveFreeBusyDetailed([la.id], new Date("2026-10-13T23:00:00Z"), new Date("2026-10-14T00:00:00Z"));
+    expect(dayBefore.blocks[la.id]).toEqual([]);
+  });
+});
+
 describe("liveFreeBusy", () => {
   it("uses getSchedule per host and falls back to the cache on error or timeout", async () => {
     const live = await makeUser(sql, { email: "live@bigthinkcapital.com" });
@@ -348,7 +400,9 @@ describe("liveFreeBusy", () => {
     expect(res.blocks[live.id]).toEqual([{ start: Date.parse("2026-10-20T13:00:00Z"), end: Date.parse("2026-10-20T14:00:00Z"), showAs: "busy", isAllDay: false }]);
     expect(res.blocks[failing.id]).toEqual([{ start: Date.parse("2026-10-20T14:00:00Z"), end: Date.parse("2026-10-20T15:00:00Z"), showAs: "busy", isAllDay: false }]);
 
+    // The request covers a day more on each side, for all-day items (see the FB-04 tests).
     const body = mock.callsTo("POST", /getSchedule/)[0].body as Record<string, unknown>;
-    expect(body.startTime).toEqual({ dateTime: "2026-10-20T12:00:00", timeZone: "UTC" });
+    expect(body.startTime).toEqual({ dateTime: "2026-10-19T12:00:00", timeZone: "UTC" });
+    expect(body.endTime).toEqual({ dateTime: "2026-10-21T18:00:00", timeZone: "UTC" });
   });
 });

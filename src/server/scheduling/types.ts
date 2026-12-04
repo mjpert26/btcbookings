@@ -30,7 +30,7 @@ export type Range = { start: number; end: number };
 
 export type BusyBlock = Range & {
   showAs: string; // free | tentative | busy | oof | workingElsewhere | unknown
-  /** All-day event: start and end are its dates at UTC midnight, resolved in the host's zone. */
+  /** All-day event: start and end are local midnight on its dates in the host's zone (see resolveAllDay). */
   isAllDay: boolean;
 };
 

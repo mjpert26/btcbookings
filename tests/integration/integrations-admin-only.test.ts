@@ -235,6 +235,61 @@ describe("MCP server: a token works only while its user is an active admin", () 
   });
 });
 
+describe("Last use of a token", () => {
+  async function lastUsed(tokenId: string): Promise<Date | null> {
+    const [row] = await sql<{ last_used_at: Date | null }[]>`select last_used_at from app.api_tokens where id = ${tokenId}`;
+    return row.last_used_at;
+  }
+  async function oauthTokenId(userId: string): Promise<string> {
+    const [row] = await sql<{ id: string }[]>`select id from app.api_tokens where user_id = ${userId} and kind = 'oauth_access'`;
+    return row.id;
+  }
+
+  it("is not recorded for a refused request, so a non-admin's key does not look recently used", async () => {
+    for (const role of NON_ADMINS) {
+      const u = await makeUser(sql, { role });
+      const key = await createApiKey(u.id, "n8n", { expiresInDays: 30 });
+      const oauth = await mcpAccessToken(u.id);
+      expect((await meGET(req("/api/v1/me", { token: key.key }), ctx)).status, role).toBe(403);
+      expect((await rpc(key.key, "ping")).status, role).toBe(403);
+      expect((await rpc(oauth, "ping")).status, role).toBe(403);
+      expect(await lastUsed(key.id), role).toBeNull();
+      expect(await lastUsed(await oauthTokenId(u.id)), role).toBeNull();
+    }
+  });
+
+  it("is not recorded when an admin's token is refused by the endpoint", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const oauth = await mcpAccessToken(admin.id);
+    // The REST API takes API keys only.
+    expect((await meGET(req("/api/v1/me", { token: oauth }), ctx)).status).toBe(401);
+    expect(await lastUsed(await oauthTokenId(admin.id))).toBeNull();
+  });
+
+  it("is recorded for an admitted request", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const key = await createApiKey(admin.id, "n8n", { expiresInDays: 30 });
+    expect((await meGET(req("/api/v1/me", { token: key.key }), ctx)).status).toBe(200);
+    expect(await lastUsed(key.id)).toBeInstanceOf(Date);
+
+    const oauth = await mcpAccessToken(admin.id);
+    expect((await rpc(oauth, "ping")).status).toBe(200);
+    expect(await lastUsed(await oauthTokenId(admin.id))).toBeInstanceOf(Date);
+  });
+
+  it("is recorded again once a demoted user is an admin again", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    await makeUser(sql, { role: "admin" });
+    const key = await createApiKey(admin.id, "n8n", { expiresInDays: 30 });
+    await sql`update app.users set role = 'user' where id = ${admin.id}`;
+    expect((await meGET(req("/api/v1/me", { token: key.key }), ctx)).status).toBe(403);
+    expect(await lastUsed(key.id)).toBeNull();
+    await sql`update app.users set role = 'admin' where id = ${admin.id}`;
+    expect((await meGET(req("/api/v1/me", { token: key.key }), ctx)).status).toBe(200);
+    expect(await lastUsed(key.id)).toBeInstanceOf(Date);
+  });
+});
+
 describe("Settings > Integrations services refuse non-admins", () => {
   it("createMyApiKey: no key and no audit entry", async () => {
     for (const role of NON_ADMINS) {

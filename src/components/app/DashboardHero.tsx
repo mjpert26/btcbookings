@@ -13,11 +13,14 @@ export function DashboardHero({
   timezone,
   upcomingCount,
   publicUrl,
+  canCreatePages,
 }: {
   firstName: string;
   timezone: string;
   upcomingCount: number;
   publicUrl: string;
+  /** Only admins create booking pages, so only they get the New event type button. */
+  canCreatePages: boolean;
 }) {
   const now = DateTime.now().setZone(timezone);
   const greeting = now.hour < 12 ? "Good morning" : now.hour < 17 ? "Good afternoon" : "Good evening";
@@ -41,12 +44,14 @@ export function DashboardHero({
       </h1>
       <p className="btc-fade-up mt-2 max-w-xl text-white/85 [animation-delay:400ms]">{summary}</p>
       <div className="btc-fade-up mt-6 flex flex-wrap gap-3 [animation-delay:550ms]">
-        <Link
-          href="/event-types/new"
-          className="inline-flex h-10 items-center rounded-lg bg-white px-4 text-sm font-semibold text-navy shadow-sm transition hover:bg-white/90"
-        >
-          New event type
-        </Link>
+        {canCreatePages ? (
+          <Link
+            href="/event-types/new"
+            className="inline-flex h-10 items-center rounded-lg bg-white px-4 text-sm font-semibold text-navy shadow-sm transition hover:bg-white/90"
+          >
+            New event type
+          </Link>
+        ) : null}
         <Link
           href="/bookings"
           className="inline-flex h-10 items-center rounded-lg border border-white/30 bg-white/10 px-4 text-sm font-semibold text-white backdrop-blur-sm transition hover:bg-white/20"

@@ -1,5 +1,5 @@
 import "server-only";
-import { DateTime } from "luxon";
+import { DateTime, IANAZone } from "luxon";
 import { service, serviceTx, type Db, type Tx } from "@/server/db/client";
 import {
   BOOKING_PROP_ID,
@@ -11,7 +11,7 @@ import {
   type GraphPage,
 } from "@/server/graph/client";
 import { windowsToIana } from "@/server/graph/timezones";
-import { allDayDate } from "@/server/scheduling";
+import { allDayBoundary } from "@/server/scheduling";
 import type { BusyBlock } from "@/server/scheduling/types";
 
 /** Upper bound on pages followed in one listing, as a guard against a looping nextLink. */
@@ -21,8 +21,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /**
  * A Graph event normalized for the busy_blocks cache. For all-day events, startAt and endAt
- * are the event's dates at UTC midnight (end exclusive); the slot engine resolves them to
- * the host's local days, so a change of the host's time zone needs no resync.
+ * are local midnight on the event's first date and after its last date (end exclusive) in
+ * the host's zone, users.timezone (see parseEvent).
  */
 export type ParsedEvent = {
   graphEventId: string;
@@ -54,20 +54,31 @@ export function taggedBookingId(e: GraphEvent): string | null {
   return candidate && UUID_RE.test(candidate) ? candidate.toLowerCase() : null;
 }
 
-/** The UTC midnight of the calendar date an all-day event boundary stands for. */
-function allDayUtcMidnight(d: Date): Date {
-  return DateTime.fromISO(allDayDate(d.getTime()), { zone: "UTC" }).toJSDate();
+/** The zone all-day events are anchored in: the host's zone, or UTC when it is not a valid zone. */
+function allDayZone(zone: string): string {
+  return IANAZone.isValidZone(zone) ? zone : "UTC";
 }
 
-/** Returns null for removed, cancelled or malformed events (callers treat them as absent). */
-export function parseEvent(e: GraphEvent): ParsedEvent | null {
+/**
+ * Normalizes a Graph event for a host whose zone is `zone` (users.timezone). Returns null for
+ * removed, cancelled or malformed events (callers treat them as absent).
+ *
+ * An all-day event blocks the host's local calendar days, so it is stored from local midnight
+ * on its first date to local midnight after its last date in the host's zone, whatever form
+ * Graph returns (UTC midnight, as for Rippling PTO, or midnight in the event's own zone).
+ * The zone is users.timezone rather than the Outlook mailbox zone: the mailbox zone is read
+ * only to seed users.timezone at first sign-in and is not stored, and users.timezone is the
+ * zone the slot engine uses for the host's days, daily caps and all-day blocks.
+ */
+export function parseEvent(e: GraphEvent, zone: string): ParsedEvent | null {
   if (e["@removed"] || e.isCancelled) return null;
   const isAllDay = Boolean(e.isAllDay);
   let startAt = parseGraphDateTime(e.start);
   let endAt = parseGraphDateTime(e.end);
   if (isAllDay && startAt && endAt) {
-    startAt = allDayUtcMidnight(startAt);
-    endAt = allDayUtcMidnight(endAt);
+    const z = allDayZone(zone);
+    startAt = new Date(allDayBoundary(startAt.getTime(), z));
+    endAt = new Date(allDayBoundary(endAt.getTime(), z));
   }
   if (!startAt || !endAt || endAt <= startAt) return null;
   return {
@@ -79,6 +90,12 @@ export function parseEvent(e: GraphEvent): ParsedEvent | null {
     isAllDay,
     taggedBookingId: taggedBookingId(e),
   };
+}
+
+/** The user's zone (users.timezone), which all-day events are anchored in. */
+async function userZone(db: Db, userId: string): Promise<string> {
+  const [row] = await db<{ timezone: string }[]>`select timezone from app.users where id = ${userId}`;
+  return row?.timezone ?? "UTC";
 }
 
 /**
@@ -166,7 +183,8 @@ export async function syncCalendarWindow(userId: string, from: Date, to: Date): 
     $expand: EXPAND_BOOKING_PROP,
   });
   const { items } = await collectPages<GraphEvent>(userId, `/me/calendarView?${qs}`, UTC_PREFER);
-  const parsed = items.map(parseEvent).filter((e): e is ParsedEvent => e !== null);
+  const zone = await userZone(service(), userId);
+  const parsed = items.map((e) => parseEvent(e, zone)).filter((e): e is ParsedEvent => e !== null);
 
   return serviceTx(async (tx) => {
     const own = await resolveOwnBookings(tx, userId, parsed);
@@ -186,10 +204,47 @@ export async function syncCalendarWindow(userId: string, from: Date, to: Date): 
 // Live free/busy for the booking pre-check
 // ---------------------------------------------------------------------------
 
-type ScheduleItem = { status?: string; start?: DateTimeTimeZone; end?: DateTimeTimeZone };
+export type ScheduleItem = { status?: string; start?: DateTimeTimeZone; end?: DateTimeTimeZone };
 type ScheduleInfo = { scheduleId?: string; scheduleItems?: ScheduleItem[]; error?: { message?: string } };
 
 export const LIVE_FREE_BUSY_TIMEOUT_MS = 2000;
+const DAY_MS = 24 * 60 * 60_000;
+
+function isUtcMidnight(ms: number): boolean {
+  return ms % DAY_MS === 0;
+}
+
+/**
+ * Busy blocks from getSchedule items, for a host in `zone`, that overlap [from, to). Items
+ * with status "free" are dropped.
+ *
+ * Schedule items carry no isAllDay flag. An item whose start and end are both at UTC
+ * midnight is the form Graph gives an all-day event stored in UTC (Rippling PTO, for
+ * example), so it is anchored to the host's local days like a cached all-day event (see
+ * parseEvent) and marked isAllDay. Other items are used as they are; an all-day event made
+ * in the host's own zone already starts and ends at local midnight. Callers request a day
+ * more on each side of [from, to) so that such items are returned.
+ */
+export function parseScheduleItems(items: ScheduleItem[], zone: string, from: number, to: number): BusyBlock[] {
+  const blocks: BusyBlock[] = [];
+  for (const item of items) {
+    const s = parseGraphDateTime(item.start);
+    const e = parseGraphDateTime(item.end);
+    const status = item.status ?? "busy";
+    if (!s || !e || e <= s || status === "free") continue;
+    let start = s.getTime();
+    let end = e.getTime();
+    const isAllDay = isUtcMidnight(start) && isUtcMidnight(end);
+    if (isAllDay) {
+      const z = allDayZone(zone);
+      start = allDayBoundary(start, z);
+      end = allDayBoundary(end, z);
+    }
+    if (end <= start || start >= to || end <= from) continue;
+    blocks.push({ start, end, showAs: status, isAllDay });
+  }
+  return blocks;
+}
 
 export async function cachedBusy(userIds: string[], from: Date, to: Date): Promise<Record<string, BusyBlock[]>> {
   const out: Record<string, BusyBlock[]> = Object.fromEntries(userIds.map((id) => [id, [] as BusyBlock[]]));
@@ -205,28 +260,28 @@ export async function cachedBusy(userIds: string[], from: Date, to: Date): Promi
   return out;
 }
 
-async function scheduleFor(userId: string, email: string, from: Date, to: Date, timeoutMs: number): Promise<BusyBlock[]> {
+async function scheduleFor(
+  userId: string,
+  host: { email: string; timezone: string },
+  from: Date,
+  to: Date,
+  timeoutMs: number,
+): Promise<BusyBlock[]> {
+  // A day more on each side, so that an all-day event whose UTC form lies outside [from, to)
+  // while its local day overlaps it is returned (see parseScheduleItems).
   const res = await graphClient(userId).post<{ value?: ScheduleInfo[] }>(
     "/me/calendar/getSchedule",
     {
-      schedules: [email],
-      startTime: { dateTime: graphUtc(from), timeZone: "UTC" },
-      endTime: { dateTime: graphUtc(to), timeZone: "UTC" },
+      schedules: [host.email],
+      startTime: { dateTime: graphUtc(from.getTime() - DAY_MS), timeZone: "UTC" },
+      endTime: { dateTime: graphUtc(to.getTime() + DAY_MS), timeZone: "UTC" },
       availabilityViewInterval: 15,
     },
     { headers: { prefer: 'outlook.timezone="UTC"' }, timeoutMs, maxRetries: 0 },
   );
   const info = res.data?.value?.[0];
   if (!info || info.error) throw new Error("getSchedule returned no schedule");
-  const blocks: BusyBlock[] = [];
-  for (const item of info.scheduleItems ?? []) {
-    const s = parseGraphDateTime(item.start);
-    const e = parseGraphDateTime(item.end);
-    const status = item.status ?? "busy";
-    if (!s || !e || e <= s || status === "free") continue;
-    blocks.push({ start: s.getTime(), end: e.getTime(), showAs: status, isAllDay: false });
-  }
-  return blocks;
+  return parseScheduleItems(info.scheduleItems ?? [], host.timezone, from.getTime(), to.getTime());
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
@@ -250,7 +305,8 @@ export type LiveBusyResult = { blocks: Record<string, BusyBlock[]>; source: Reco
 /**
  * Live free/busy for the booking pre-check. Calls getSchedule with each host's own token in
  * parallel (each bounded by a 2-second timeout, including any token refresh) and falls back
- * to the busy_blocks cache for any host whose call fails or times out.
+ * to the busy_blocks cache for any host whose call fails or times out. All-day items are
+ * anchored to the host's local days in users.timezone, as in the cache.
  */
 export async function liveFreeBusyDetailed(
   userIds: string[],
@@ -261,17 +317,17 @@ export async function liveFreeBusyDetailed(
   const blocks: Record<string, BusyBlock[]> = {};
   const source: Record<string, "live" | "cache"> = {};
   if (userIds.length === 0) return { blocks, source };
-  const users = await service()<{ id: string; email: string }[]>`
-    select u.id, u.email from app.users u
+  const users = await service()<{ id: string; email: string; timezone: string }[]>`
+    select u.id, u.email, u.timezone from app.users u
     join app.calendar_connections c on c.user_id = u.id and c.status = 'healthy'
     where u.id = any(${userIds}::uuid[])
   `;
-  const emails = new Map(users.map((u) => [u.id, u.email]));
+  const hosts = new Map(users.map((u) => [u.id, u]));
   const results = await Promise.allSettled(
     userIds.map((id) => {
-      const email = emails.get(id);
-      if (!email) return Promise.reject(new Error("no healthy connection"));
-      return withTimeout(scheduleFor(id, email, from, to, timeoutMs), timeoutMs);
+      const host = hosts.get(id);
+      if (!host) return Promise.reject(new Error("no healthy connection"));
+      return withTimeout(scheduleFor(id, host, from, to, timeoutMs), timeoutMs);
     }),
   );
   const fallback: string[] = [];

@@ -15,9 +15,10 @@
  *   time-off block (host.timeOff, always blocking) and no existing booked range (which
  *   already includes that booking's buffers).
  * - All-day events follow the same showAs rule and block the host's local calendar days
- *   (host.timezone). The busy cache stores them as their dates at UTC midnight; they are
- *   re-anchored to local midnight here (see resolveAllDay). All-day events whose showAs is
- *   not in the unavailable set (e.g. "free") never block.
+ *   (host.timezone). The busy cache and the live check store them from local midnight to
+ *   local midnight in users.timezone; they are anchored again here (see resolveAllDay), which
+ *   only matters for a block stored before a change of the host's zone. All-day events whose
+ *   showAs is not in the unavailable set (e.g. "free") never block.
  * - Host schedule: when host.schedule is non-null, the host is available only where BOTH
  *   the event type schedule and the host's own schedule are open (intersection). The slot
  *   itself must fit inside the host's schedule; buffers may extend outside working hours.
@@ -162,23 +163,49 @@ export function mergeRanges(ranges: Range[]): Range[] {
 }
 
 /**
- * The calendar date ("YYYY-MM-DD") an all-day event boundary stands for. The busy cache
- * stores all-day events as their dates at UTC midnight. Rounding to the nearest UTC
- * midnight also accepts a boundary converted from the event's own zone (offsets up to
- * 12 hours), such as 08:00Z for midnight in Los Angeles.
+ * The calendar date ("YYYY-MM-DD") of the UTC midnight nearest to an all-day event
+ * boundary. Graph returns all-day events either at UTC midnight or as midnight in the
+ * event's own zone converted to UTC (offsets up to 12 hours), such as 08:00Z for midnight
+ * in Los Angeles.
  */
 export function allDayDate(ms: number): string {
   return DateTime.fromMillis(ms + DAY / 2, { zone: "UTC" }).toISODate()!;
 }
 
 /**
- * Re-anchors an all-day block to the host's local calendar days: from local midnight on
- * its first date to local midnight after its last date. An invalid zone keeps the block.
+ * The calendar date an all-day event boundary stands for, for a host in `zone`. A boundary
+ * at local midnight in the zone is that local date (the busy cache stores all-day events
+ * this way, which also holds for zones more than 12 hours east of UTC). Any other boundary
+ * is the date of the nearest UTC midnight (see allDayDate).
+ */
+export function allDayDateIn(ms: number, zone: string): string {
+  if (IANAZone.isValidZone(zone)) {
+    const local = DateTime.fromMillis(ms, { zone });
+    if (local.hour === 0 && local.minute === 0 && local.second === 0 && local.millisecond === 0) return local.toISODate()!;
+  }
+  return allDayDate(ms);
+}
+
+/**
+ * Local midnight in `zone` on the date an all-day event boundary stands for. When midnight
+ * does not exist that day the boundary is the transition instant, and when it occurs twice
+ * it is the earlier instant (see localToInstant). The zone must be valid.
+ */
+export function allDayBoundary(ms: number, zone: string): number {
+  return localToInstant(allDayDateIn(ms, zone), "00:00", zone);
+}
+
+/**
+ * Anchors an all-day block to the host's local calendar days: from local midnight on its
+ * first date to local midnight after its last date. The Graph sync already stores all-day
+ * events this way in users.timezone, so this changes nothing for them; it keeps a block
+ * cached before a change of the host's zone on the right local days until the next sync.
+ * An invalid zone keeps the block.
  */
 export function resolveAllDay(block: Range, zone: string): Range {
   if (!IANAZone.isValidZone(zone)) return { start: block.start, end: block.end };
-  const start = localToInstant(allDayDate(block.start), "00:00", zone);
-  const end = localToInstant(allDayDate(block.end), "00:00", zone);
+  const start = allDayBoundary(block.start, zone);
+  const end = allDayBoundary(block.end, zone);
   return end > start ? { start, end } : { start: block.start, end: block.end };
 }
 

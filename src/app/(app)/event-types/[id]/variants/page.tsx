@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import type { ReactNode } from "react";
-import { requireUser } from "@/server/auth/session";
 import { withSessionUser } from "@/server/db/client";
 import { isUuid } from "@/server/ui/form";
 import { resolveVariant, type EventTypeBundle, type Provenance, type ResolvedEventType } from "@/server/scheduling/resolve";
@@ -17,6 +16,7 @@ import { formatMinutes, LOCATION_LABELS } from "@/lib/format";
 import { pickLocalized } from "@/i18n/locales";
 import { canWrite, loadBundle, type HostRow } from "../../_data";
 import { createSpanishVariantAction, toggleOverrideAction } from "../../_actions";
+import { requirePageAdmin } from "../../_access";
 import { GroupToggle } from "./GroupToggle";
 
 export const metadata: Metadata = { title: "Language variants" };
@@ -111,7 +111,7 @@ function OwnRow({ label, parent, child }: { label: string; parent: ReactNode; ch
 }
 
 export default async function VariantsPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ created?: string }> }) {
-  const user = await requireUser();
+  const user = await requirePageAdmin();
   const { id } = await params;
   const sp = await searchParams;
   if (!isUuid(id)) notFound();

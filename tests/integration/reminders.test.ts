@@ -98,19 +98,19 @@ async function book(
 }
 
 describe("reminder scheduling", () => {
-  it("keeps today's behaviour by default: merchant email reminders only", async () => {
+  it("by default sends merchant email reminders, and texts only to merchants who consented", async () => {
     const host = await makeHost(sql);
     const ev = await makeEvent(sql, { userId: host.id });
     await createBooking({ owner: { kind: "user", slug: host.slug }, eventSlug: ev.slug, language: "en", start: futureSlot(3), durationMin: 30, ...invitee() });
     const [b] = await sql<{ id: string }[]>`select id from app.bookings`;
     const [et] = await sql`select merchant_reminder_channels, agent_reminder_channels, agent_reminder_offsets_min from app.event_types where id = ${ev.id}`;
-    expect(et).toEqual({ merchant_reminder_channels: ["email"], agent_reminder_channels: [], agent_reminder_offsets_min: [15] });
+    expect(et).toEqual({ merchant_reminder_channels: ["email", "sms"], agent_reminder_channels: [], agent_reminder_offsets_min: [15] });
     const reminders = (await jobsFor(b.id)).filter(isReminder);
     expect(reminders.map((j) => `${j.kind}:${j.idempotency_key}`).sort()).toEqual([
       `email_send:${b.id}:reminder:1440`,
       `email_send:${b.id}:reminder:60`,
     ]);
-    expect(DEFAULT_REMINDER_SETTINGS).toEqual({ merchantOffsetsMin: [1440, 60], merchantChannels: ["email"], agentChannels: [], agentOffsetsMin: [15] });
+    expect(DEFAULT_REMINDER_SETTINGS).toEqual({ merchantOffsetsMin: [1440, 60], merchantChannels: ["email", "sms"], agentChannels: [], agentOffsetsMin: [15] });
   });
 
   it("enqueues every enabled channel with per booking, channel, recipient and offset keys", async () => {
@@ -419,7 +419,11 @@ describe("merchant SMS consent", () => {
     const res = await book(team, ev, { start, smsConsent: false });
     const [b] = await sql`select sms_consent_at from app.bookings where id = ${res.bookingId}`;
     expect(b.sms_consent_at).toBeNull();
-    const j = await job(res.bookingId, "sms_send", `${res.bookingId}:sms:invitee:60`);
+    // No merchant text job is created without consent; agent reminders are unaffected.
+    expect(await job(res.bookingId, "sms_send", `${res.bookingId}:sms:invitee:60`)).toBeUndefined();
+    expect((await jobsFor(res.bookingId)).filter(isReminder)).toHaveLength(8);
+    // A merchant text job that exists anyway is skipped.
+    const j = { id: randomUUID(), payload: { template: "booking_reminder", bookingId: res.bookingId, recipient: "invitee", offsetMin: 60 } };
     expect(await handleSmsSend(j, ctx, { now: Date.parse(start) - 60 * 60_000 })).toEqual({ result: { skipped: "no_consent" } });
     expect(texts).toHaveLength(0);
   });

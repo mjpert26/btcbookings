@@ -23,6 +23,7 @@ Settings changes record only the fields that changed. `writeAuditDiff()` compare
 |---|---|---|---|
 | Event type editor | `event_type.update` | `event_type` | Name, slug, description, branding, durations, location, schedule, buffers, notice, limits, round-robin settings, active and listed flags, inheritance overrides, booking questions (keyed by question key) and team hosts (keyed by member email) |
 | Event type reminders | `event_type.update_reminders` | `event_type` | Merchant and agent reminder offsets and channels |
+| Event type reminders in bulk | `event_type.update_reminders_bulk` | `event_type` (entity id null) | One entry written by migration `20261203180000_merchant_sms_default.sql` (no actor, `system`) when it turned merchant texts on: the old and new column default of `merchant_reminder_channels`, `added: "sms"` and `pagesUpdated`. No page or person details. See `docs/reminders.md` |
 | Weekly hours | `availability.weekly_update` | `availability_schedule` | Time zone and weekly rules |
 | Date overrides | `availability.override_set`, `availability.override_remove` | `availability_schedule` | The date and its intervals |
 | Time off | `time_off.create`, `time_off.delete` | `time_off` (entity id is the block id) | `user_id`, `starts_at`, `ends_at` (UTC ISO), `all_day`. The note is never stored. Written by `src/server/time-off/index.ts`, for the person's own blocks and for admins acting on anyone's |

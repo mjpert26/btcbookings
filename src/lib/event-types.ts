@@ -2,6 +2,9 @@ import { z } from "zod";
 
 /** Shared constants and validation for the event type editor (client and server). */
 
+/** Shown when someone who is not an admin tries to create or change a booking page. */
+export const PAGES_ADMIN_ONLY = "Only admins can create or change booking pages.";
+
 export const SLUG_RE = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$/;
 export const QUESTION_KEY_RE = /^[a-z][a-z0-9_]{0,62}$/;
 export const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;

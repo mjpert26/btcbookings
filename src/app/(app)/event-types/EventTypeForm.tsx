@@ -175,7 +175,9 @@ export function EventTypeForm({
   smsAvailable: boolean;
 }) {
   const [owner, setOwner] = useState(defaultOwner);
-  const team = mode === "create" ? owner !== "me" : isTeam;
+  // Owner values: "me", "user:<id>" (another user, chosen by an admin) or a team id.
+  const forOtherUser = mode === "create" && owner.startsWith("user:");
+  const team = mode === "create" ? owner !== "me" && !forOtherUser : isTeam;
   const [schedulingMode, setSchedulingMode] = useState(values.schedulingMode);
   const [locationType, setLocationType] = useState(values.locationType);
   const inh = (g: VariantGroupKey) => inherited.includes(g);
@@ -195,7 +197,7 @@ export function EventTypeForm({
             value={owner}
             onChange={(e) => setOwner(e.target.value)}
             options={ownerOptions}
-            hint="Team event types are shared by the team's members."
+            hint="Team event types are shared by the team's members. A page for another user appears on their Event types list."
             wrapperClassName="max-w-md"
           />
         ) : mode === "create" ? (
@@ -271,7 +273,16 @@ export function EventTypeForm({
       </Section>
 
       <Section title="Availability and limits" badge={isChild ? inhBadge("buffers") : null}>
-        <Select label="Schedule" name="scheduleId" defaultValue={values.scheduleId} placeholder={team ? "Each host's default schedule" : "My default schedule"} options={schedules} wrapperClassName="max-w-md" />
+        <Select
+          label="Schedule"
+          name="scheduleId"
+          defaultValue={values.scheduleId}
+          placeholder={team ? "Each host's default schedule" : mode === "create" && !forOtherUser ? "My default schedule" : "The owner's default schedule"}
+          // The schedules offered on the create form are the signed-in admin's, so a page for
+          // another user starts on that user's default schedule; it can be changed after creating.
+          options={forOtherUser ? [] : schedules}
+          wrapperClassName="max-w-md"
+        />
         {isChild && inh("buffers") ? <InheritedNote variantsHref={variantsHref} /> : null}
         <fieldset disabled={isChild && inh("buffers")} className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <legend className="sr-only">Buffers and notice</legend>

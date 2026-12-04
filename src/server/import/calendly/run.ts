@@ -6,6 +6,7 @@ import { isReservedSlug } from "@/server/auth/slug";
 import { allowedEmailDomains } from "@/server/env";
 import { randomToken, sha256Hex } from "@/server/crypto/random";
 import { pickLocalized } from "@/i18n/locales";
+import { DEFAULT_MERCHANT_CHANNELS } from "@/lib/reminders";
 import {
   answerKey,
   blockedRange,
@@ -547,11 +548,11 @@ async function importEventType(ctx: Ctx, et: CalendlyEventType): Promise<void> {
     insert into app.event_types (
       owner_user_id, team_id, slug, language, name, description, durations, default_duration,
       location_type, location_detail, booking_window_days, scheduling_mode, is_active, is_listed,
-      import_source, import_ref, import_meta
+      import_source, import_ref, import_meta, merchant_reminder_channels
     ) values (
       ${ownerUserId}, ${teamId}, ${slug}, ${language}, ${et.name.slice(0, LIMITS.name)}, ${tx.json(description)},
       ${durations}, ${defaultDuration}, ${location.type}, ${location.detail}, 60, ${mode},
-      false, ${!et.secret && !isGroup}, ${IMPORT_SOURCE}, ${et.uri}, ${tx.json(meta)}
+      false, ${!et.secret && !isGroup}, ${IMPORT_SOURCE}, ${et.uri}, ${tx.json(meta)}, ${DEFAULT_MERCHANT_CHANNELS}
     )
     returning id
   `;

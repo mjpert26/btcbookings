@@ -106,10 +106,6 @@ async function adminSession(): Promise<SessionUser> {
   return { id: u.id, email: u.email, name: "Ada Admin", slug: u.id, role: "admin", timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: null, impersonator: null };
 }
 
-function signIn(u: { id: string; email: string }) {
-  current.user = { id: u.id, email: u.email, name: "Signed In", slug: "signed-in", role: "user", timezone: "America/New_York", languages: ["en"], photoUrl: null, calendarStatus: "healthy", impersonator: null };
-}
-
 function form(fields: Record<string, string | string[]>): FormData {
   const fd = new FormData();
   for (const [k, v] of Object.entries(fields)) for (const item of Array.isArray(v) ? v : [v]) fd.append(k, item);
@@ -171,27 +167,30 @@ describe("SMS provider readiness from the settings resolver", () => {
   });
 });
 
+// Only admins create and change booking pages, so an admin uses the editor here.
 describe("event type editor while the SMS provider is not ready", () => {
-  it("rejects a new event type with text message reminders", async () => {
-    const host = await makeHost(sql);
-    signIn(host);
-    const res = await createEventTypeAction(IDLE, eventForm({ owner: "me", merchantReminderChannels: ["email", "sms"] }));
-    expect(res).toMatchObject({ status: "error", message: SMS_UNAVAILABLE_MESSAGE, fieldErrors: { merchantReminderChannels: SMS_UNAVAILABLE_MESSAGE } });
+  it("rejects a new event type with agent text reminders, and keeps the default merchant texts", async () => {
+    current.user = await adminSession();
+    const agent = await createEventTypeAction(IDLE, eventForm({ owner: "me", agentReminderChannels: ["email", "sms"] }));
+    expect(agent).toMatchObject({ status: "error", message: SMS_UNAVAILABLE_MESSAGE, fieldErrors: { agentReminderChannels: SMS_UNAVAILABLE_MESSAGE } });
     expect(await sql`select 1 from app.event_types`).toHaveLength(0);
 
-    const agent = await createEventTypeAction(IDLE, eventForm({ owner: "me", agentReminderChannels: ["email", "sms"] }));
-    expect(agent).toMatchObject({ status: "error", fieldErrors: { agentReminderChannels: SMS_UNAVAILABLE_MESSAGE } });
-    expect(await sql`select 1 from app.event_types`).toHaveLength(0);
+    // Merchant texts are on by default for a new page, so they are saved; they are held back until the provider is ready.
+    await expect(createEventTypeAction(IDLE, eventForm({ owner: "me", merchantReminderChannels: ["email", "sms"] }))).rejects.toThrow(/^redirect:\/event-types\//);
+    const [created] = await sql<{ id: string }[]>`select id from app.event_types where slug = 'intro'`;
+    expect(await channels(created.id)).toEqual({ merchant_reminder_channels: ["email", "sms"], agent_reminder_channels: [] });
 
     // Without text messages the event type is created as before.
-    await expect(createEventTypeAction(IDLE, eventForm({ owner: "me", agentReminderChannels: ["email"] }))).rejects.toThrow(/^redirect:\/event-types\//);
-    expect(await sql`select 1 from app.event_types`).toHaveLength(1);
+    await expect(createEventTypeAction(IDLE, eventForm({ owner: "me", slug: "intro-email", agentReminderChannels: ["email"] }))).rejects.toThrow(/^redirect:\/event-types\//);
+    expect(await sql`select 1 from app.event_types`).toHaveLength(2);
   });
 
   it("rejects turning text messages on for an existing event type and changes nothing", async () => {
     const host = await makeHost(sql);
     const ev = await makeEvent(sql, { userId: host.id }, { slug: "intro", name: "Intro call" });
-    signIn(host);
+    // A page whose merchant texts were turned off.
+    await sql`update app.event_types set merchant_reminder_channels = '{email}' where id = ${ev.id}`;
+    current.user = await adminSession();
 
     const merchant = await updateEventTypeAction(ev.id, IDLE, eventForm({ name: "Renamed", merchantReminderChannels: ["email", "sms"] }));
     expect(merchant).toMatchObject({ status: "error", fieldErrors: { merchantReminderChannels: SMS_UNAVAILABLE_MESSAGE } });
@@ -208,7 +207,7 @@ describe("event type editor while the SMS provider is not ready", () => {
     const host = await makeHost(sql);
     const ev = await makeEvent(sql, { userId: host.id }, { slug: "intro", name: "Intro call" });
     await sql`update app.event_types set merchant_reminder_channels = '{email,sms}', agent_reminder_channels = '{sms}' where id = ${ev.id}`;
-    signIn(host);
+    current.user = await adminSession();
 
     const keep = await updateEventTypeAction(ev.id, IDLE, eventForm({ name: "Renamed", merchantReminderChannels: ["email", "sms"], agentReminderChannels: ["sms"] }));
     expect(keep).toMatchObject({ status: "success" });
@@ -227,7 +226,7 @@ describe("event type editor while the SMS provider is not ready", () => {
     sendblueEnvReady();
     const host = await makeHost(sql);
     const ev = await makeEvent(sql, { userId: host.id }, { slug: "intro", name: "Intro call" });
-    signIn(host);
+    current.user = await adminSession();
     const res = await updateEventTypeAction(ev.id, IDLE, eventForm({ merchantReminderChannels: ["email", "sms"], agentReminderChannels: ["sms"] }));
     expect(res).toMatchObject({ status: "success" });
     expect(await channels(ev.id)).toEqual({ merchant_reminder_channels: ["email", "sms"], agent_reminder_channels: ["sms"] });
@@ -238,7 +237,8 @@ describe("event type editor while the SMS provider is not ready", () => {
     expect(await smsChannelsAvailable()).toBe(false);
     const host = await makeHost(sql);
     const ev = await makeEvent(sql, { userId: host.id }, { slug: "intro", name: "Intro call" });
-    signIn(host);
+    await sql`update app.event_types set merchant_reminder_channels = '{email}' where id = ${ev.id}`;
+    current.user = await adminSession();
 
     const res = await updateEventTypeAction(ev.id, IDLE, eventForm({ merchantReminderChannels: ["email", "sms"] }));
     expect(res).toMatchObject({ status: "error", fieldErrors: { merchantReminderChannels: SMS_UNAVAILABLE_MESSAGE } });
@@ -257,6 +257,10 @@ describe("SMS consent on the public booking page", () => {
     };
 
     sendblueEnvReady();
+    // Merchant texts are on by default.
+    expect(await consentOffered()).toBe(true);
+
+    await sql`update app.event_types set merchant_reminder_channels = '{email}' where id = ${ev.id}`;
     expect(await consentOffered()).toBe(false);
 
     await sql`update app.event_types set merchant_reminder_channels = '{email,sms}' where id = ${ev.id}`;

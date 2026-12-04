@@ -2,7 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/server/auth/session";
+import { withSessionUser } from "@/server/db/client";
 import { isUuid } from "@/server/ui/form";
+import { canViewTeam } from "@/server/teams/access";
 import { getTeamBrandingForEdit, TeamBrandingError } from "@/server/teams/branding";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
@@ -20,6 +22,8 @@ export default async function TeamBrandingPage({ params }: PageProps<"/teams/[id
   const user = await requireUser();
   const { id } = await params;
   if (!isUuid(id)) notFound();
+  // Same rule as the team page: a team the agent cannot open is not found.
+  if (!(await withSessionUser(user, (tx) => canViewTeam(tx, user, id)))) notFound();
 
   let data: Awaited<ReturnType<typeof getTeamBrandingForEdit>>;
   try {

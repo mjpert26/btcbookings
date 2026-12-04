@@ -7,6 +7,8 @@ import { buildCreatePayload, buildUpdatePayload, escapeHtml, type EventPayload, 
 import { deltaBucket } from "@/server/graph/subscriptions";
 
 const BOOKING = "3f1c2b8e-5d4a-4c1b-9e7f-0a1b2c3d4e5f";
+const NY = "America/New_York";
+const LA = "America/Los_Angeles";
 
 describe("parseRetryAfter", () => {
   it("reads delta seconds and HTTP dates", () => {
@@ -36,13 +38,13 @@ describe("event parsing", () => {
 
   it("treats removed and cancelled events as absent", () => {
     const base = { id: "e", start: { dateTime: "2026-10-20T15:00:00", timeZone: "UTC" }, end: { dateTime: "2026-10-20T16:00:00", timeZone: "UTC" } };
-    expect(parseEvent(base)).toMatchObject({ graphEventId: "e", showAs: "busy", isAllDay: false });
-    expect(parseEvent({ ...base, isCancelled: true })).toBeNull();
-    expect(parseEvent({ id: "e", "@removed": { reason: "deleted" } })).toBeNull();
-    expect(parseEvent({ ...base, end: base.start })).toBeNull();
+    expect(parseEvent(base, NY)).toMatchObject({ graphEventId: "e", showAs: "busy", isAllDay: false });
+    expect(parseEvent({ ...base, isCancelled: true }, NY)).toBeNull();
+    expect(parseEvent({ id: "e", "@removed": { reason: "deleted" } }, NY)).toBeNull();
+    expect(parseEvent({ ...base, end: base.start }, NY)).toBeNull();
   });
 
-  it("stores all-day events as their dates at UTC midnight", () => {
+  it("stores all-day events from local midnight to local midnight in the host's zone", () => {
     const allDay = (start: string, end: string, timeZone = "UTC") => ({
       id: "pto",
       isAllDay: true,
@@ -51,27 +53,37 @@ describe("event parsing", () => {
       end: { dateTime: `${end}.0000000`, timeZone },
     });
     const iso = (e: ReturnType<typeof parseEvent>) => [e?.startAt.toISOString(), e?.endAt.toISOString()];
-    // As Graph returns them with Prefer: outlook.timezone="UTC".
-    expect(iso(parseEvent(allDay("2026-12-08T00:00:00", "2026-12-09T00:00:00")))).toEqual([
-      "2026-12-08T00:00:00.000Z",
-      "2026-12-09T00:00:00.000Z",
+    // As Graph returns them with Prefer: outlook.timezone="UTC", for a host in Los Angeles.
+    expect(iso(parseEvent(allDay("2026-12-08T00:00:00", "2026-12-09T00:00:00"), LA))).toEqual([
+      "2026-12-08T08:00:00.000Z",
+      "2026-12-09T08:00:00.000Z",
     ]);
-    expect(parseEvent(allDay("2026-12-08T00:00:00", "2026-12-09T00:00:00"))).toMatchObject({ isAllDay: true, showAs: "oof" });
+    expect(parseEvent(allDay("2026-12-08T00:00:00", "2026-12-09T00:00:00"), LA)).toMatchObject({ isAllDay: true, showAs: "oof" });
     // Midnight in the event's own zone, or that midnight converted to UTC, keeps its dates.
-    expect(iso(parseEvent(allDay("2026-12-08T00:00:00", "2026-12-11T00:00:00", "Pacific Standard Time")))).toEqual([
-      "2026-12-08T00:00:00.000Z",
-      "2026-12-11T00:00:00.000Z",
+    expect(iso(parseEvent(allDay("2026-12-08T00:00:00", "2026-12-11T00:00:00", "Pacific Standard Time"), LA))).toEqual([
+      "2026-12-08T08:00:00.000Z",
+      "2026-12-11T08:00:00.000Z",
     ]);
-    expect(iso(parseEvent(allDay("2026-12-08T08:00:00", "2026-12-09T08:00:00")))).toEqual([
-      "2026-12-08T00:00:00.000Z",
-      "2026-12-09T00:00:00.000Z",
+    expect(iso(parseEvent(allDay("2026-12-08T08:00:00", "2026-12-09T08:00:00"), LA))).toEqual([
+      "2026-12-08T08:00:00.000Z",
+      "2026-12-09T08:00:00.000Z",
     ]);
-    expect(iso(parseEvent(allDay("2026-12-07T23:00:00", "2026-12-08T23:00:00")))).toEqual([
+    expect(iso(parseEvent(allDay("2026-12-07T23:00:00", "2026-12-08T23:00:00"), LA))).toEqual([
+      "2026-12-08T08:00:00.000Z",
+      "2026-12-09T08:00:00.000Z",
+    ]);
+    // The same event for a host in New York.
+    expect(iso(parseEvent(allDay("2026-12-08T00:00:00", "2026-12-09T00:00:00"), NY))).toEqual([
+      "2026-12-08T05:00:00.000Z",
+      "2026-12-09T05:00:00.000Z",
+    ]);
+    // A zone that is not valid falls back to UTC midnight.
+    expect(iso(parseEvent(allDay("2026-12-08T08:00:00", "2026-12-09T08:00:00"), "Not/AZone"))).toEqual([
       "2026-12-08T00:00:00.000Z",
       "2026-12-09T00:00:00.000Z",
     ]);
     // Timed events are unchanged.
-    expect(parseEvent({ ...allDay("2026-12-08T08:00:00", "2026-12-08T09:00:00"), isAllDay: false })?.startAt.toISOString()).toBe(
+    expect(parseEvent({ ...allDay("2026-12-08T08:00:00", "2026-12-08T09:00:00"), isAllDay: false }, LA)?.startAt.toISOString()).toBe(
       "2026-12-08T08:00:00.000Z",
     );
   });

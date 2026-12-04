@@ -8,8 +8,9 @@ import { isReservedSlug } from "@/server/auth/slug";
 import { eventPath, loadEventTypeById } from "@/server/booking/load";
 import { pickDuration, slotsFor } from "@/server/booking/slots";
 import { BookingValidationError } from "@/server/booking/types";
-import { HEX_COLOR_RE, hostSchema, questionsSchema, REMINDER_CHOICES, SLUG_RE, type Question, type VariantGroupKey } from "@/lib/event-types";
+import { HEX_COLOR_RE, hostSchema, PAGES_ADMIN_ONLY, questionsSchema, REMINDER_CHOICES, SLUG_RE, type Question, type VariantGroupKey } from "@/lib/event-types";
 import { can } from "@/lib/permissions";
+import { DEFAULT_MERCHANT_CHANNELS } from "@/lib/reminders";
 import { ApiError, asCaller, forbidden, invalid, mapDbError, notFound, type Caller } from "@/server/api/context";
 
 const uuid = z.string().uuid();
@@ -205,6 +206,14 @@ async function loadDetail(tx: Tx, id: string): Promise<EventTypeDetail> {
 // Create and update
 // ---------------------------------------------------------------------------
 
+/**
+ * Only admins create, edit, turn on or off and delete booking pages, and change their questions
+ * and hosts, for personal and team pages alike. Everyone else may only read them.
+ */
+function requirePageAdmin(caller: Caller): void {
+  if (!can(caller.user.role, "pages.manage_all")) throw forbidden(PAGES_ADMIN_ONLY);
+}
+
 const reminderSchema = z.number().refine((n) => REMINDER_CHOICES.some((r) => r.value === n), "Unknown reminder offset.");
 
 const fields = {
@@ -242,9 +251,9 @@ export const createEventTypeSchema = z
     name: fields.name,
     slug: fields.slug,
     language: z.enum(["en", "es"]).default("en"),
-    /** Create for a team (team admins and admins). */
+    /** Create for a team. */
     teamId: uuid.optional(),
-    /** Create for another user (admins only). Defaults to the caller. */
+    /** Create for another active user. Defaults to the caller. */
     ownerUserId: uuid.optional(),
     description: fields.description.default({}),
     durations: fields.durations.default([30]),
@@ -359,21 +368,24 @@ function cleanDescription(d: { en?: string; es?: string }): Record<string, strin
   return { ...(d.en ? { en: d.en } : {}), ...(d.es ? { es: d.es } : {}) };
 }
 
+/** Creates a booking page for the caller, another active user (ownerUserId) or a team (teamId). Admins only. */
 export async function createEventType(caller: Caller, raw: unknown): Promise<EventTypeDetail> {
+  requirePageAdmin(caller);
   const parsed = createEventTypeSchema.safeParse(raw);
   if (!parsed.success) throw invalid(parsed.error);
   const v = parsed.data;
-  if (v.ownerUserId && v.ownerUserId !== caller.user.id && !can(caller.user.role, "pages.manage_all")) {
-    throw forbidden("Only admins can create booking pages for other users.");
-  }
   const id = randomUUID();
   try {
     return await asCaller(caller, async (tx) => {
       if (v.teamId) {
-        const [ok] = await tx<{ ok: boolean }[]>`select app.is_team_admin(${v.teamId}) as ok`;
-        if (!ok?.ok) throw forbidden("You can only create booking pages for teams you manage.");
+        const [team] = await tx<{ id: string }[]>`select id from app.teams where id = ${v.teamId}`;
+        if (!team) throw invalid("Team not found.");
       }
       const ownerUserId = v.teamId ? null : (v.ownerUserId ?? caller.user.id);
+      if (ownerUserId && ownerUserId !== caller.user.id) {
+        const [active] = await tx<{ id: string }[]>`select id from app.users where id = ${ownerUserId} and is_active`;
+        if (!active) throw invalid("The owner must be an active user.");
+      }
       const defaultDuration = v.defaultDuration ?? v.durations[0];
       // No RETURNING: the SELECT policy cannot see a row inserted by the same statement.
       await tx`
@@ -381,13 +393,13 @@ export async function createEventType(caller: Caller, raw: unknown): Promise<Eve
           id, owner_user_id, team_id, slug, language, name, description, durations, default_duration,
           location_type, location_detail, schedule_id, buffer_before_min, buffer_after_min, min_notice_min,
           max_per_day, booking_window_days, slot_interval_min, scheduling_mode, rr_strategy,
-          rr_sticky_returning_invitee, reminder_offsets_min, is_active, is_listed, brand_accent
+          rr_sticky_returning_invitee, reminder_offsets_min, is_active, is_listed, brand_accent, merchant_reminder_channels
         ) values (
           ${id}, ${ownerUserId}, ${v.teamId ?? null}, ${v.slug}, ${v.language}, ${v.name}, ${tx.json(cleanDescription(v.description))},
           ${v.durations}, ${defaultDuration}, ${v.locationType}, ${v.locationDetail || null}, ${v.scheduleId},
           ${v.bufferBeforeMin}, ${v.bufferAfterMin}, ${v.minNoticeMin}, ${v.maxPerDay}, ${v.bookingWindowDays}, ${v.slotIntervalMin},
           ${v.teamId ? (v.schedulingMode ?? "round_robin") : "individual"}, ${v.rrStrategy},
-          ${v.teamId ? v.rrSticky : false}, ${v.reminderOffsetsMin}, ${v.isActive}, ${v.isListed}, ${v.brandAccent}
+          ${v.teamId ? v.rrSticky : false}, ${v.reminderOffsetsMin}, ${v.isActive}, ${v.isListed}, ${v.brandAccent}, ${DEFAULT_MERCHANT_CHANNELS}
         )
       `;
       await saveQuestions(tx, id, v.questions);
@@ -408,6 +420,7 @@ export async function createEventType(caller: Caller, raw: unknown): Promise<Eve
 }
 
 export async function updateEventType(caller: Caller, id: string, raw: unknown): Promise<EventTypeDetail> {
+  requirePageAdmin(caller);
   if (!uuid.safeParse(id).success) throw notFound("Booking page");
   const parsed = updateEventTypeSchema.safeParse(raw);
   if (!parsed.success) throw invalid(parsed.error);
@@ -502,6 +515,7 @@ function snapshot(d: EventTypeDetail): Record<string, unknown> {
 }
 
 export async function deleteEventType(caller: Caller, id: string): Promise<void> {
+  requirePageAdmin(caller);
   if (!uuid.safeParse(id).success) throw notFound("Booking page");
   await asCaller(caller, async (tx) => {
     const [w] = await tx<{ ok: boolean }[]>`select app.can_write_event_type(${id}) as ok`;
@@ -531,7 +545,7 @@ const questionInput = z.object({
 
 /**
  * Replaces, adds, updates or removes questions on a booking page. The resulting list is
- * validated with the same rules as the editor, then saved and audited.
+ * validated with the same rules as the editor, then saved and audited. Admins only.
  */
 export async function changeQuestions(
   caller: Caller,
@@ -542,6 +556,7 @@ export async function changeQuestions(
     | { kind: "update"; key: string; changes: unknown }
     | { kind: "remove"; key: string },
 ): Promise<Question[]> {
+  requirePageAdmin(caller);
   if (!uuid.safeParse(eventTypeId).success) throw notFound("Booking page");
   try {
     return await asCaller(caller, async (tx) => {

@@ -300,7 +300,15 @@ export type BearerToken = {
   resource: string | null;
 };
 
-export async function resolveBearer(token: string, db: Db = service()): Promise<BearerToken | null> {
+/** A bearer token found by findBearer(), with whether its last use is due to be recorded. */
+export type FoundBearer = BearerToken & { lastUseStale: boolean };
+
+/**
+ * Looks up a live API key or OAuth access token without recording its use. Callers that admit
+ * the request call recordBearerUse() afterwards (authenticateBearer() does so only once the
+ * owner's role and the endpoint have accepted the token).
+ */
+export async function findBearer(token: string, db: Db = service()): Promise<FoundBearer | null> {
   if (!/^btc_(pat|at)_[A-Za-z0-9_-]{43}$/.test(token)) return null;
   const [row] = await db<{ id: string; user_id: string; kind: "api_key" | "oauth_access"; client_id: string | null; resource: string | null; stale: boolean }[]>`
     select t.id, t.user_id, t.kind, t.client_id, t.resource,
@@ -312,6 +320,18 @@ export async function resolveBearer(token: string, db: Db = service()): Promise<
       and (t.client_id is null or c.disabled_at is null)
   `;
   if (!row) return null;
-  if (row.stale) await db`update app.api_tokens set last_used_at = now() where id = ${row.id}`;
-  return { tokenId: row.id, userId: row.user_id, kind: row.kind, clientId: row.client_id, resource: row.resource };
+  return { tokenId: row.id, userId: row.user_id, kind: row.kind, clientId: row.client_id, resource: row.resource, lastUseStale: row.stale };
+}
+
+/** Records the token's last use, at most once every 5 minutes. */
+export async function recordBearerUse(t: FoundBearer, db: Db = service()): Promise<void> {
+  if (t.lastUseStale) await db`update app.api_tokens set last_used_at = now() where id = ${t.tokenId}`;
+}
+
+/** findBearer() and recordBearerUse() together: the token is recorded as used whenever it resolves. */
+export async function resolveBearer(token: string, db: Db = service()): Promise<BearerToken | null> {
+  const t = await findBearer(token, db);
+  if (!t) return null;
+  await recordBearerUse(t, db);
+  return { tokenId: t.tokenId, userId: t.userId, kind: t.kind, clientId: t.clientId, resource: t.resource };
 }

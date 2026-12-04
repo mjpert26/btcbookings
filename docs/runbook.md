@@ -15,7 +15,7 @@ select attempt_no, response_code, error, created_at from app.job_attempts where 
 select source, route, error_name, message, occurrences, last_seen_at from app.error_log where resolved_at is null order by last_seen_at desc limit 50;
 ```
 
-Contents: [Launch cutover](#launch-cutover), [Applying migrations](#applying-migrations-that-lock-busy-tables), [Monitoring](#monitoring), [Offboarding](#offboarding), [Rollback](#rollback), [Restore](#restore), then incident procedures.
+Contents: [Launch cutover](#launch-cutover), [Applying migrations](#applying-migrations-that-lock-busy-tables), [Monitoring](#monitoring), [Offboarding](#offboarding), [Sign in as](#sign-in-as-support), [Blocking time (agents)](#blocking-time-agents), [Booking pages for reps](#booking-pages-for-reps), [Promoting a user to admin](#promoting-a-user-to-admin), [Rollback](#rollback), [Restore](#restore), then incident procedures, including [All-day Outlook events on the wrong day](#all-day-outlook-events-on-the-wrong-day).
 
 ---
 
@@ -38,7 +38,7 @@ Do not use **Take everything live** on Admin > Import during the launch. It now 
 | 7 | Give every page that will go live its Salesforce settings: **Admin > Lead routing > Apply settings in bulk**, then question mappings per page (`docs/n8n-workflows.md`, "Bulk settings"). A page without settings never sends its bookings to Salesforce. | No page planned for go-live is counted "without Salesforce settings" |
 | 8 | Apply the launch migrations (next section), then deploy a commit with a green CI run. | Production runs the new commit; **Project > Settings > Cron Jobs** in Vercel lists the eight crons in `vercel.json`, including `/api/cron/graph-delta-jobs` and `/api/cron/alerts` |
 | 9 | In Admin > Settings, set `SLACK_ADMIN_NOTIFY_CHANNEL` (admin alerts) and `SLACK_BOOKINGS_CHANNEL` and `SLACK_HOST_DMS` (booking notifications), and invite the bot to those channels (`docs/slack-setup.md`). Resolve stale entries in Admin > Errors. | A test alert or booking post arrives |
-| 10 | Give hostless team pages hosts or leave them off; configure home page routing if the root URL will be shared (`docs/home-page.md`); enter company holidays as time off (Admin > Time off); keep SMS reminders off until the provider is ready. | Each item closed |
+| 10 | Give hostless team pages hosts or leave them off; configure home page routing if the root URL will be shared (`docs/home-page.md`); enter company holidays as time off (Admin > Time off); merchant SMS reminders are on by default on every page once the provider is ready (`docs/reminders.md`). | Each item closed |
 
 ### Day before (T-1)
 
@@ -46,7 +46,7 @@ Do not use **Take everything live** on Admin > Import during the launch. It now 
 |---|---|---|
 | 11 | Run the production smoke tests on the final deployment (booking, Spanish page, reschedule, cancel, reminder, Turnstile), from a phone off the office network. | All pass, Admin > Errors has no new entries, test data is cleaned up |
 | 12 | Fresh Calendly import with invitees (`docs/calendly-import.md`): pull, snapshot, dry run, review the warnings, apply. | The imported upcoming count is close to Calendly's active count |
-| 13 | Send the rep announcement: sign in at `https://book.bigthinkcapital.com/login` (this also connects Outlook); the Agent quick start; the support channel and hours; do not cancel Calendly meetings; do not change your links until your page is live; leave SMS off; add holiday time off. | Message sent |
+| 13 | Send the rep announcement: sign in at `https://book.bigthinkcapital.com/login` (this also connects Outlook); the Agent quick start; the support channel and hours; do not cancel Calendly meetings; do not change your links until your page is live; merchants who tick the consent box get text reminders; block time away in Outlook (see [Blocking time](#blocking-time-agents)); only admins create or change booking pages, so ask in the support channel for a new page or a change. | Message sent |
 | 14 | Note the latest backup time and the rollback target. | Recorded |
 
 ### Launch day (T0)
@@ -113,6 +113,23 @@ Migrations run before the code deploys, while bookings are live. Plain `create i
 
    If it fails with a lock timeout, nothing was applied: wait a minute and run it again.
 5. Apply the remaining migrations with `pnpm db:migrate`, which skips the recorded files.
+
+**Release of 2026-12-03 (launch permissions, all-day Outlook events, merchant SMS default).** This release has two migrations, applied in this order, and unlike the launch migrations the second one goes in after the code:
+
+1. `20261203170000_busy_blocks_all_day_local_midnight.sql` (FB-04): apply it before or with the code deploy. It updates only the all-day rows of `app.busy_blocks`, which takes row locks only and does not block slot reads, and running it again changes nothing. See [All-day Outlook events on the wrong day](#all-day-outlook-events-on-the-wrong-day).
+2. `20261203180000_merchant_sms_default.sql`: apply it after the code deploys. Changing the column default takes a brief `ACCESS EXCLUSIVE` lock on `app.event_types`, which blocks every read of booking pages (public pages and slot computation) while it waits and runs, so apply it at low traffic or wrapped so that it gives up instead of queueing behind a long lock:
+
+   ```sql
+   begin;
+   set local lock_timeout = '3s';
+   -- contents of 20261203180000_merchant_sms_default.sql
+   insert into public.app_migrations (name) values ('20261203180000_merchant_sms_default.sql');
+   commit;
+   ```
+
+   If it fails with a lock timeout, nothing was applied: wait a minute and run it again. If it ran before the code deployed, pages created in between by the old editor were saved without text reminders (`{email}`): run its `update` once more after the deploy (it is idempotent) and check that `select count(*) from app.event_types where not ('sms' = any(merchant_reminder_channels));` returns 0. See `docs/reminders.md`.
+
+`pnpm db:migrate` applies every unrecorded file in order, so run before the deploy it would apply both. Apply the first one in the SQL editor before the deploy, followed by `insert into public.app_migrations (name) values ('20261203170000_busy_blocks_all_day_local_midnight.sql');`, or run `pnpm db:migrate` at low traffic after the code deploys, which applies both (the second without a lock timeout).
 
 The launch migrations (`20261202100000` to `20261202170000`) are additive, and every one must be applied before the code that uses it deploys. Without `20261202130000_user_offboarding.sql`, deactivating a user fails, and a token refresh that finds the Entra account gone rolls back, so the Outlook connection is not marked broken. Without `20261202150000_slack_booking_notices.sql`, the Slack booking settings cannot be saved in Admin > Settings.
 
@@ -225,6 +242,7 @@ To see what an agent or manager sees and make changes for them, use **Admin > Us
 - Only active agents and managers can be signed in as; never admins, deactivated users or yourself.
 - The person is not notified. Their own views, including booking history, show the change as theirs.
 - Not available while signed in as someone: connecting, reconnecting or disconnecting their Outlook, and every admin-only page and action, including Settings > Integrations (API keys, connected apps and approving an app are for admins only, and you can only sign in as agents and managers). Ask the person to do the Outlook ones themselves. Signed in as a manager, you still see the manager's read-only Audit log and Time off, as the manager does.
+- Booking pages are admin-only, so signed in as a rep you see the rep's read-only Event types list. To change their page, return to admin first (see [Booking pages for reps](#booking-pages-for-reps)).
 - Everything else has its normal effects, attributed to the person: invitee emails, Outlook updates through their connection, Salesforce jobs and Slack messages.
 
 **Who acted as whom.** Admin > Audit log shows "Admin Name as Agent Name" in the Who column for every change made while signed in as someone; filter Action on `user.impersonate` for the starts and ends. In SQL:
@@ -244,6 +262,66 @@ Open sessions: `select * from app.impersonations where ended_at is null and expi
 - **Lost or stolen device.** Do not only end the Sign in as row: whoever holds the device would then be the admin. Revoke the admin's sessions instead, which also removes their Sign in as rows: `delete from app.sessions where user_id = '<admin id>';`. Another admin can instead deactivate the admin at **Admin > Users** (audited), which revokes sessions, API keys and OAuth tokens; reactivate them afterwards. Also follow the company's lost-device process for the Microsoft account.
 
 Requires migrations `20261203120000_impersonation.sql` and `20261203150000_impersonation_one_open_per_session.sql`.
+
+## Blocking time (agents)
+
+Agents block time away in Outlook. BTC Scheduler reads every agent's Outlook calendar, so an Outlook event blocks every booking page the agent hosts, personal and team pages alike, when its status is one of the agent's **Outlook statuses that block time** (Availability > Booking preferences; by default Busy, Tentative and Out of office; Free never blocks).
+
+- An Outlook change usually reaches the booking pages within a minute or two (change notification, then a delta sync). The 15-minute delta cron catches anything a notification missed, and every booking is checked against Outlook live just before it is confirmed.
+- All-day Outlook events, such as out-of-office days and Rippling PTO, block the agent's whole local day in their profile time zone (`users.timezone`). See [All-day Outlook events on the wrong day](#all-day-outlook-events-on-the-wrong-day).
+- **Time off** on the Availability page blocks the booking pages in the same way, but it is not written to Outlook, so colleagues do not see it there. An agent who adds time off in the app and also wants it in Outlook adds it in Outlook separately; the Outlook event alone is enough. Admins enter company holidays for everyone at **Admin > Time off**.
+- Existing bookings inside newly blocked time are not cancelled or moved. The agent reschedules them; after time off is saved in the app, the Availability page lists the bookings inside it.
+
+**An agent says their Outlook block is ignored.**
+
+1. Check the event's status in Outlook against their Outlook statuses that block time. A Free event never blocks; Working elsewhere blocks only if they ticked it.
+2. Check their Outlook connection on the Admin overview. If it is broken or stale, see [Graph subscriptions lapsed](#graph-subscriptions-lapsed) and [User token revoked](#user-token-revoked).
+3. Check the cache:
+
+   ```sql
+   select b.start_at, b.end_at, b.show_as, b.is_all_day, u.timezone
+   from app.busy_blocks b join app.users u on u.id = b.user_id
+   where u.email = '<agent email>' and b.end_at > now() and b.start_at < now() + interval '14 days'
+   order by b.start_at;
+   ```
+
+   A missing row means the sync has not seen the event yet; a row on the wrong day for an all-day event, see the next section.
+
+## Booking pages for reps
+
+Only admins create, edit, turn on or off and delete booking pages, personal and team pages alike. Everyone else sees **Event types** read-only, with **Copy link** (and **Copy Spanish link** while the Spanish variant is on; a variant that is off shows **ES off**) on every card and no editor links or **New event type** button:
+
+- Agents, including team admins, see their own pages and the pages of every team where they are an active member or a team admin, the same teams they see on **Teams**. Pages of a team where they are pending or paused are not listed. The **Event type** filter on **Bookings** follows the same rule and adds the pages of bookings they host, so a rep paused on a team can still filter their own bookings on its pages. On a team page, a member who is not its team admin sees only the upcoming bookings they host counted ("N upcoming with you"), because they can read only those bookings.
+- Managers see every page, grouped by team and then by owner, like admins.
+
+The editor URLs send them back to the list with "Only admins can create or change booking pages." Signed in as a rep you have the rep's role, so do this as yourself. Imported Calendly pages and Admin > Import go-live are unchanged.
+
+To create a page for a rep:
+
+1. **Event types > New event type.**
+2. **Owner:** choose the rep, or a team for a team page.
+3. Fill in the name, URL slug, durations, location, schedule (the list offers the owner's schedules), questions and reminders, then **Create event type**.
+4. For a Spanish page, use **Add Spanish variant** on the new page and set what differs.
+5. If the page sends bookings to Salesforce, give it Salesforce settings (the page's **Salesforce settings**, or **Admin > Lead routing > Apply settings in bulk**).
+6. Turn on **Accepting bookings**, save, and send the rep the link from **Public links**. The rep can also copy it from Event types.
+
+To change a rep's page, open **Event types**: admins see every user's personal pages, grouped by owner, and team pages. Every change is audited (`event_type.create` records the owner, `event_type.update` the changed fields) with the admin as the actor.
+
+---
+
+## Promoting a user to admin
+
+API keys and connected apps (OAuth app grants) are checked against their owner's current role on every REST API and MCP request, not when they were created. A user who created keys or connected apps earlier (while they were an admin, or before Integrations became admin-only on 2026-12-03) keeps those tokens until they are revoked or expire: they are refused with `admin_only` while the user is not an admin, but promoting the user to admin re-enables every unrevoked, unexpired API key and app grant they created earlier, at once.
+
+Before promoting someone at **Admin > Users**:
+
+1. Open **Admin > Integrations > Active keys and connections** and find the person's rows in the **User** column.
+2. Revoke every key and app connection that is no longer needed or whose purpose is unclear. A revoked key cannot be restored; the person creates a new one after the promotion if they need it.
+3. Change the role at **Admin > Users** (audited as `user.promote_admin`).
+
+An API key's **Last used** in that table changes only when a request made with it is admitted, so a key that was refused while its owner was not an admin keeps its earlier value (or **Never**).
+
+On 2026-12-03, when Integrations became admin-only, production had no live (unrevoked, unexpired) API keys or app grants owned by non-admins, so the change disabled no token in use.
 
 ---
 
@@ -364,6 +442,30 @@ When a `graph_event_upsert` or `graph_event_delete` job goes dead, the alerts cr
 The email links to the booking (`/bookings/{id}`), which shows the failure next to the host with **Retry Outlook change** for admins. A host removed from the booking can no longer open it, so their email points to the Admin overview, which lists retryable dead jobs. One email goes out per booking, operation and host; none for bookings that have ended or hosts who are no longer active users. No email is queued while a later job of the same kind for the booking (and, for a removal, the same host) is still open or has succeeded, for example an upsert the reconcile cron re-queued; if that job dies, its own death is reported. If an admin retry of the job, or a later job, has succeeded before the email is sent, the email is skipped (`outlook_job_recovered`).
 
 A removal no longer applies once its host is an active host of the live (confirmed or flagged) booking again, for example after a round-robin booking was reassigned back to them: their Outlook event may be the live one. The delete job then finishes as skipped (`host_active_again`) instead of deleting it, the booking page and the Admin overview no longer list the dead removal, and **Retry** refuses it (`app.outlook_delete_superseded`).
+
+## All-day Outlook events on the wrong day
+
+**Background (FB-04, fixed 2026-12-03).** All-day Outlook events used to be cached from UTC midnight to UTC midnight. The slot engine re-anchored them to the host's local day, but the database window filters and the live check before a booking used the UTC form. For a Los Angeles rep, an out-of-office day known only to Outlook left 16:00-17:00 bookable and refused the previous afternoon (likewise 19:00-22:00 for New York reps with late hours). Rippling PTO creates events of this form. The delta sync, the window sync and the live check now store and read all-day events from local midnight to local midnight in the host's profile time zone (`users.timezone`), and migration `20261203170000_busy_blocks_all_day_local_midnight.sql` corrects the rows cached earlier.
+
+**Symptoms.** A rep with an all-day out-of-office day in Outlook still gets bookings late that day, or loses times on the afternoon before it.
+
+**Confirm.**
+
+1. Check that production runs the fix and that the migration is recorded: `select name from public.app_migrations where name = '20261203170000_busy_blocks_all_day_local_midnight.sql';`
+2. Check that the rep's all-day rows start at local midnight in their zone (an empty result is correct):
+
+   ```sql
+   select b.start_at, b.end_at, u.timezone
+   from app.busy_blocks b join app.users u on u.id = b.user_id
+   where b.is_all_day and u.email = '<rep email>'
+     and ((b.start_at at time zone u.timezone)::time <> '00:00' or (b.end_at at time zone u.timezone)::time <> '00:00');
+   ```
+
+   PostgreSQL reads the zone names `CET`, `MET`, `EET` and `WET` as fixed offsets without summer time, while the app reads them as zones with summer time. For a rep with one of these zones, put `'Europe/Brussels'` (CET, MET), `'Europe/Athens'` (EET) or `'Europe/Lisbon'` (WET) in place of `u.timezone`, as the migration does.
+
+3. Check the rep's profile time zone (`select timezone from app.users where email = '<rep email>';`). It is set from the Outlook mailbox zone at first sign-in (or from Calendly on import) and is not updated afterwards; there is no screen to change it. All-day events block the local days of that zone.
+
+**Fix.** If the migration is not recorded, apply it with `pnpm db:migrate`. A row that still starts elsewhere after it has run was usually stored before a change of the rep's time zone: the slot engine still anchors it to the rep's local days, and the next full delta round (at least daily, when the sync window moves) rewrites it. A wrong profile time zone is an engineering change; raise a ticket with the rep's actual zone.
 
 ---
 

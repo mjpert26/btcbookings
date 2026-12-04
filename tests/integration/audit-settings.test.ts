@@ -92,7 +92,8 @@ describe("settings changes record only the changed fields", () => {
     const host = await makeHost(sql);
     const ev = await makeEvent(sql, { userId: host.id }, { slug: "intro", name: "Intro call" });
     await sql`update app.event_types set booking_window_days = 60 where id = ${ev.id}`;
-    signIn(host);
+    // Only admins change booking pages.
+    signIn(await makeUser(sql, { role: "admin" }), "admin");
 
     expect(await updateEventTypeAction(ev.id, IDLE, eventForm())).toMatchObject({ status: "success" });
     expect(await audits("event_type.update")).toHaveLength(0);

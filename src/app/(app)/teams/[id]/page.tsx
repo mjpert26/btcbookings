@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { DateTime } from "luxon";
 import { requireUser } from "@/server/auth/session";
 import { service, withSessionUser } from "@/server/db/client";
+import { canViewTeam } from "@/server/teams/access";
 import { isUuid } from "@/server/ui/form";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
@@ -66,6 +67,9 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
   const toAt = to.plus({ days: 1 }).startOf("day").toJSDate();
 
   const data = await withSessionUser(user, async (tx) => {
+    // An agent who is neither an active member nor a team admin gets the not-found page, so the
+    // team's existence is not revealed. Managers and admins open every team.
+    if (!(await canViewTeam(tx, user, id))) return null;
     const [team] = await tx<Team[]>`
       select id, name, slug, description, membership_source, outlook_conflict_policy, removal_policy,
              mass_removal_threshold_pct, last_synced_at, sync_health, app.is_team_admin(id) as is_team_admin
@@ -134,15 +138,15 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
         description={team.description ?? undefined}
         actions={
           <>
+            {isAdmin ? (
+              <ButtonLink href={`/event-types/new?team=${team.id}`} variant="secondary" size="sm">
+                New team event type
+              </ButtonLink>
+            ) : null}
             {team.is_team_admin ? (
-              <>
-                <ButtonLink href={`/event-types/new?team=${team.id}`} variant="secondary" size="sm">
-                  New team event type
-                </ButtonLink>
-                <ButtonLink href={`/teams/${team.id}/branding`} variant="subtle" size="sm">
-                  Branding
-                </ButtonLink>
-              </>
+              <ButtonLink href={`/teams/${team.id}/branding`} variant="subtle" size="sm">
+                Branding
+              </ButtonLink>
             ) : null}
             {isAdmin ? (
               <>
@@ -174,7 +178,8 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
               {eventTypes.map((et) => (
                 <li key={et.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-sm">
                   <span className="flex items-center gap-2">
-                    {team.is_team_admin ? (
+                    {/* Only admins edit booking pages, team pages included. */}
+                    {isAdmin ? (
                       <Link href={`/event-types/${et.id}`} className="font-semibold text-primary hover:underline">
                         {et.name}
                       </Link>

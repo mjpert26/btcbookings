@@ -116,13 +116,17 @@ App behavior (`src/server/graph/delta.ts`):
   on any active page makes every user's daily full round about six times larger.
 - Full round: upserts every event and deletes cached rows in the window that were not
   returned. Incremental round: upserts changed events and deletes removed ones.
-- All-day events are cached as their dates at UTC midnight (`is_all_day = true`). The slot
-  engine moves them to the host's local day in `users.timezone` (set from the Outlook mailbox
-  zone at first sign-in, or from the Calendly zone on import), so a day off blocks the host's
-  whole local day. An all-day event that Graph returns as local midnight converted to UTC is
-  rounded to the nearest UTC midnight, which is correct for zones up to 12 hours from UTC
-  (every US zone). The live `getSchedule` check before a booking treats all-day
-  items as timed; the cached row still blocks the real local day.
+- All-day events (`is_all_day = true`) are cached from local midnight on their first date to
+  local midnight after their last date in the user's zone, `users.timezone` (FB-04, changed
+  2026-12-03; earlier rows held UTC midnight and were recomputed by migration
+  `20261203170000_busy_blocks_all_day_local_midnight.sql`). That is the zone the slot engine
+  uses for the host; the Outlook mailbox zone only seeds it at first sign-in (or the Calendly
+  zone on import) and is not stored. Graph returns an all-day event at UTC midnight (Rippling
+  PTO, for example) or as midnight in the event's own zone converted to UTC; a boundary that is
+  already local midnight in the user's zone keeps its local date, and any other boundary takes
+  the date of the nearest UTC midnight, which is correct for event zones up to 12 hours from
+  UTC (every US zone). The slot engine applies the same rule again, so a row stored before a
+  change of the user's zone covers the new local days until the next full round rewrites it.
 - The delta link is stored encrypted (`calendar_connections.delta_link_enc`, AES-GCM with the
   user id as AAD). Absolute next and delta links are only followed on graph.microsoft.com.
 - The 15-minute cron (`/api/cron/graph-delta`) enqueues a sync, due within the next 10
@@ -139,7 +143,8 @@ App behavior (`src/server/graph/delta.ts`):
   3.5 to 7 hours of retries, so a Graph outage of a few hours does not leave a booking without
   its event. A throttled job waits at least 60 seconds.
 - `syncCalendarWindow` in `busy.ts` uses plain calendarView (which does support `$select`
-  and `$expand`) to rebuild an arbitrary window, expanding the BtcBookingId property.
+  and `$expand`) to rebuild an arbitrary window, expanding the BtcBookingId property. It stores
+  all-day events at local midnight in `users.timezone`, like the delta sync.
 
 ## 5. getSchedule
 
@@ -157,10 +162,29 @@ Source: https://learn.microsoft.com/en-us/graph/api/calendar-getschedule?view=gr
 - More than 1,000 entries in the period returns error 5006.
 
 App behavior (`liveFreeBusy` in `busy.ts`): one call per host with that host's own token, in
-parallel, each bounded to 2 seconds (including any token refresh) with no retries. Items with
-status `free` are dropped. A host whose call fails or times out falls back to the
-`busy_blocks` cache. Live results are returned to the caller, not written to the cache
-(schedule items carry no event id).
+parallel, each bounded to 2 seconds (including any token refresh) with no retries. The request
+covers the checked range plus one day on each side, and only items overlapping the checked
+range are kept. Items with status `free` are dropped. Schedule items carry no `isAllDay`
+flag: an item whose start and end are both at UTC midnight is taken to be an all-day event
+stored in UTC and is anchored to the host's local days in `users.timezone`, as in the cache.
+Other items are used as they are (an all-day event created in the host's own zone already
+starts at local midnight; one created in a different zone is treated as timed here, while
+its cached row still blocks the host's local day). A host whose call fails or times out falls
+back to the `busy_blocks` cache. Live results are returned to the caller, not written to the
+cache (schedule items carry no event id).
+
+Known limitation: because the rule looks only at the times, a timed item that runs exactly from
+one UTC midnight to another is also taken to be all-day and moved to the host's local days. For
+a host in `America/New_York`, a busy item from 7:00 PM EST on 3 December to 7:00 PM EST on 4
+December (00:00Z to 00:00Z) is checked as 4 December, local midnight to local midnight. The
+live check runs only when a booking is made or rescheduled, and its blocks are added to the
+cached ones (`loadAvailability()` in `src/server/booking/load.ts`). Once the delta sync has
+cached the item with its real `isAllDay = false` and real times, the only effect is that a
+booking between 7:00 PM and midnight on 4 December is refused at the final check even when the
+slot list, which reads only the cache, offers it. Before the item reaches the cache (usually
+within 15 minutes), 7:00 PM to midnight on 3 December is not blocked by the live check either.
+Items like this are rare: a timed event must start at the local time that is UTC midnight (7:00
+PM EST, 8:00 PM EDT) and last whole days. Nothing in the cache is changed by the live check.
 
 Time off entered in the app (`app.time_off`, see the README section "Availability and time
 off") is not an Outlook event and is not read from or written to Graph. The slot engine merges

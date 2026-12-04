@@ -201,7 +201,7 @@ describe("Booking pages list for agents", () => {
     expect(intro).not.toContain("Text reminders on");
     const funding = cardOf(w.pages.fundingPage.id);
     expect(funding).toContain(">Team: Funding Advisors<");
-    expect(funding).toContain("Round-robin · Text reminders on");
+    expect(funding.replace(/<[^>]+>/g, "")).toContain("Round-robin · Text reminders on");
     expect(funding).toContain(`href="${base}/t/funding-advisors/consultation" target="_blank"`);
   });
 

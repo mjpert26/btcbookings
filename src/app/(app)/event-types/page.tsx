@@ -147,7 +147,9 @@ export default async function EventTypesPage({ searchParams }: { searchParams: P
             <h2 id="mine-h" className="mb-3 text-lg font-semibold">
               Your booking pages
             </h2>
-            {mine.length === 0 ? (
+            {mine.length === 0 && teams.size + owners.size > 0 ? (
+              <p className="text-sm text-muted">{manage ? "You have no booking pages of your own." : "You have no booking pages of your own. An admin creates booking pages."}</p>
+            ) : mine.length === 0 ? (
               manage ? (
                 <EmptyState
                   title="No booking pages yet"

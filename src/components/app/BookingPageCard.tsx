@@ -40,11 +40,21 @@ export type BookingPageCardData = {
 const CARD_CLASS =
   "flex w-full min-w-0 scroll-mt-24 flex-col gap-3 p-5 outline-primary focus-visible:outline-3 focus-visible:outline-offset-2 data-[targeted]:outline-3 data-[targeted]:outline-offset-2";
 
-function details(page: BookingPageCardData): string {
+/** Durations, location, team mode and text reminders, each kept on one line. */
+function Details({ page }: { page: BookingPageCardData }) {
   const parts = [page.durations.map(formatMinutes).join(" / "), LOCATION_LABELS[page.locationType] ?? page.locationType];
   if (page.schedulingMode !== "individual") parts.push(page.schedulingMode === "round_robin" ? "Round-robin" : "Collective");
   if (page.textReminders) parts.push("Text reminders on");
-  return parts.join(" · ");
+  return (
+    <p className="text-sm text-ink">
+      {parts.map((part, i) => (
+        <span key={`${i}-${part}`}>
+          {i > 0 ? " · " : null}
+          <span className="whitespace-nowrap">{part}</span>
+        </span>
+      ))}
+    </p>
+  );
 }
 
 /**
@@ -100,7 +110,7 @@ export function BookingPageCard({ page, headingLevel = 3 }: { page: BookingPageC
         </Heading>
         <OwnerBadge teamName={page.teamName} />
       </div>
-      <p className="text-sm text-ink">{details(page)}</p>
+      <Details page={page} />
       {badges.length ? <div className="flex flex-wrap gap-1.5">{badges}</div> : null}
       <p className="truncate text-sm text-primary">{page.publicUrl.replace(/^https?:\/\//, "")}</p>
       <div className="mt-auto flex flex-wrap gap-2">
@@ -137,7 +147,7 @@ export function ManagedBookingPageCard({ page }: { page: BookingPageCardData }) 
         </h3>
         <OwnerBadge teamName={page.teamName} />
       </div>
-      <p className="text-sm text-ink">{details(page)}</p>
+      <Details page={page} />
       <div className="flex flex-wrap gap-1.5">
         {page.isActive ? <Badge tone="success">Accepting bookings</Badge> : null}
         {statusBadges(page, true)}

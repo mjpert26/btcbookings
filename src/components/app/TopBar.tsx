@@ -78,7 +78,7 @@ export function TopBar({
           type="button"
           onClick={onOpenSearch}
           aria-keyshortcuts={shortcut.aria}
-          className="flex h-11 min-w-11 items-center justify-center gap-2.5 rounded-lg border border-border bg-surface-alt px-3 text-sm text-muted transition-colors hover:border-primary/40 hover:text-navy sm:w-72 sm:justify-start lg:w-80 xl:w-96"
+          className="flex h-11 min-w-11 items-center justify-center gap-2.5 rounded-lg border border-border bg-surface-alt px-3 text-sm text-muted transition-colors hover:border-primary/40 hover:text-navy sm:w-72 sm:justify-start lg:w-60 xl:w-96"
         >
           <Icon name="search" className="size-4" strokeWidth={2} />
           <span className="hidden truncate sm:inline">Search pages, people and booking pages</span>

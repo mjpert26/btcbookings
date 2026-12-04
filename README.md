@@ -68,7 +68,7 @@ pnpm install
 scripts/local-db.sh start            # Postgres 16 on 127.0.0.1:54329, prints DATABASE_URL
 cp .env.example .env.local           # fill in values (see below)
 pnpm db:migrate                      # applies supabase/migrations in order
-pnpm seed                            # demo users, teams, event types, bookings
+pnpm seed                            # demo users, teams, booking pages, bookings
 pnpm dev                             # http://localhost:3000
 ```
 
@@ -213,8 +213,9 @@ The per-minute crons need the Vercel Pro plan. After a deploy that changes `verc
 
 - **Sidebar.** Every internal page has a left sidebar (below 1024 px, a drawer opened with the menu button in the top bar): Dashboard, Bookings, Booking pages, Availability and Teams ("My teams" for agents). Admins also get **Admin** (the overview) and the People, Booking flow, Connections and System groups; managers get Time off and Audit log under a plain "Admin" heading. The items come from `navFor(role)` in `src/lib/nav.ts`, which uses `src/lib/permissions.ts`. The sidebar only hides what a role cannot open; every page still checks access on the server.
 - **Top bar.** The breadcrumb (for example "Admin / People / Users"), the quick search button and **Copy my link** (copies `<APP_BASE_URL>/<slug>`).
-- **Quick search.** Ctrl+K (Cmd+K on macOS) or the search button. Results: Go to (the pages in your sidebar), People (admins only; opens Admin > Users for that person) and Booking pages (only pages on your Booking pages list; Enter opens the page, Shift+Enter copies its public link). It reads `GET /api/search?q=` (signed-in users only, under row-level security, never cached).
+- **Quick search.** Ctrl+K (Cmd+K on macOS) or the search button. Results: Go to (the pages in your sidebar), People (admins only; opens Admin > Users for that person) and Booking pages (the pages on your Booking pages list; Enter opens the editor for admins and the page's card on the list for everyone else, Shift+Enter copies its public link). It reads `GET /api/search?q=` (signed-in users only, under row-level security, never cached).
 - **Account menu** (bottom of the sidebar): your name and email, **View my booking page**, **API keys and apps** (admins only; Settings > Integrations, `/settings/integrations`) and **Sign out**. **Integrations** in the sidebar is Admin > Integrations.
+- **Booking pages** (`/event-types`). Admins manage pages: cards that open the editor, **New booking page** and **Variants**. Everyone else sees cards with the page name, **Personal** or the team, duration, location, **Text reminders on** when merchant texts are on, the public link, **Copy link**, **View page** and, while the Spanish variant is on, **Copy Spanish link**.
 - **Admin > Users.** Role filter chips (All, Agents, Managers, Admins, Needs attention) combine with the search. Each row has one visible action (Sign in as, or Reactivate for an inactive user) and a **More actions** menu with Add time off, the role changes and Deactivate….
 
 No migration or environment variable is involved. Details: [`docs/internal-ui.md`](docs/internal-ui.md) ("Navigation").
@@ -262,7 +263,7 @@ Everyone manages their own availability and time off. While an admin is signed i
 
 Team admins (manage one team's members and settings, but not its booking pages, Salesforce, Slack or queue links) are assigned on the team page.
 
-Only admins create, edit, turn on or off and delete booking pages, personal and team pages alike (**Event types > New event type** has an Owner picker for any active user or team). On **Event types**, agents (team admins included) see their own pages and the pages of the teams they see on **Teams**, and managers see every page; both get **Copy link** and no editor links, and the editor URLs send them back to the list with a notice. Reps ask an admin for a new page or a change (`docs/runbook.md`, "Booking pages for reps"). The REST API and MCP page tools follow the same rule.
+Only admins create, edit, turn on or off and delete booking pages, personal and team pages alike (**Booking pages > New booking page** has an Owner picker for any active user or team). On **Booking pages**, agents (team admins included) see their own pages and the pages of the teams they see on **Teams**, and managers see every page; both get **Copy link** and **View page** and no editor links, and the editor URLs send them back to the list with a notice. Reps ask an admin for a new page or a change (`docs/runbook.md`, "Booking pages for reps"). The REST API and MCP page tools follow the same rule.
 
 To remove someone's access, deactivate them at **Admin > Users** (or `PATCH /api/v1/users/{id}` with `{"isActive": false}`). See [Operations](#operations).
 

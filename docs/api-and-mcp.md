@@ -16,7 +16,7 @@ Only admins reach the REST API and MCP server (see above). Below that gate, the 
 | Role | Bookings | Booking pages | Users | Audit log |
 |---|---|---|---|---|
 | Agent (`user`) | Own bookings only | Own pages and pages of teams they belong to (read) | Directory | No |
-| Manager (`manager`) | All (read) | All (read): every user's and team's pages, also on the web app's Event types list | Directory | Read |
+| Manager (`manager`) | All (read) | All (read): every user's and team's pages, also on the web app's Booking pages list | Directory | Read |
 | Admin (`admin`) | All | All: create (for themselves, any active user with `ownerUserId`, or a team with `teamId`), edit, turn on or off, delete, questions | Add users, change roles, deactivate | Read |
 
 Only admins create or change booking pages; the page services refuse other roles with `403 forbidden` ("Only admins can create or change booking pages."). Team admins also manage their teams' members, but not their teams' pages. In the web app, agents see only the teams where they are an active member or a team admin, and on Event types their own pages and those teams' pages, read-only (`src/server/teams/access.ts`); managers see every page there, read-only; `list_teams` and `get_team` are reached only by admins, who see every team. The matrix lives in `src/lib/permissions.ts`.

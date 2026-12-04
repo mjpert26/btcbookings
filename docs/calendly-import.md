@@ -68,7 +68,7 @@ What is created:
 
 - **Users.** Created with no Microsoft link, and linked at their first sign-in by email or user principal name. Each gets their default Calendly schedule as working hours (time zone, weekly hours, future date overrides). Per-event-type schedules, minimum notice, daily limits and the booking window are not available from Calendly. Imported pages use the app defaults: 4 hours notice and 60 days ahead.
 - **Teams.** One per Calendly team profile, with every listed host plus reps seen on the type's meetings when Calendly's host list is incomplete. Team pages with no matching hosts are marked as needing hosts. On re-runs, hosts newly seen in Calendly are added to existing teams, except on teams whose members come from a Salesforce queue and for people who were removed from that team in the app (every removal is recorded as a membership event).
-- **Event types.** Inactive. `import_meta` keeps Calendly's `active`, `secret` and `kind` flags. Group events never go live.
+- **Booking pages (Calendly event types).** Inactive. `import_meta` keeps Calendly's `active`, `secret` and `kind` flags. Group events never go live.
 - **Bookings.** Upcoming meetings are copied. Each holds the host's time, including Calendly buffers. Overlapping meetings are copied as flagged.
 
 ## 4. Go live

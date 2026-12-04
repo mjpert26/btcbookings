@@ -214,3 +214,17 @@ The review of the built branch found defects; these fixes refine the design abov
   `stickyActions` after the launch-permissions merge (plan Task I5).
 - **Menus:** when a menu leaves the page while focused (a role change filters its row out), focus
   moves to a nearby row's menu button or to the list.
+
+## 8. After the launch-permissions merge (2026-12-04)
+
+- **One visibility rule:** the Booking pages list and quick search both use
+  `bookingPagesVisibleTo()` (`src/server/search.ts`): every page for managers and admins; for
+  agents, their own pages and the pages of teams where they are an active member or a team admin.
+- **Opening a booking page result** as anyone but an admin goes to the page's card on the list,
+  `/event-types#page-<id>`, which takes focus and an outline.
+- **Booking pages:** "Event types" is "Booking pages" in every internal label. People who cannot
+  change pages get the RepView cards (Copy link, View page, Copy Spanish link while the Spanish
+  variant is on, Text reminders on when merchant texts are on); admins keep the management view.
+  Two columns from 768 px, one on phones.
+- **Tables:** every table with row actions uses `stickyActions`, the team page's Team members and
+  Salesforce jobs included.

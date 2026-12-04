@@ -242,7 +242,7 @@ To see what an agent or manager sees and make changes for them, use **Admin > Us
 - Only active agents and managers can be signed in as; never admins, deactivated users or yourself.
 - The person is not notified. Their own views, including booking history, show the change as theirs.
 - Not available while signed in as someone: connecting, reconnecting or disconnecting their Outlook, and every admin-only page and action, including Settings > Integrations (API keys, connected apps and approving an app are for admins only, and you can only sign in as agents and managers). Ask the person to do the Outlook ones themselves. Signed in as a manager, you still see the manager's read-only Audit log and Time off, as the manager does.
-- Booking pages are admin-only, so signed in as a rep you see the rep's read-only Event types list. To change their page, return to admin first (see [Booking pages for reps](#booking-pages-for-reps)).
+- Booking pages are admin-only, so signed in as a rep you see the rep's read-only Booking pages list. To change their page, return to admin first (see [Booking pages for reps](#booking-pages-for-reps)).
 - Everything else has its normal effects, attributed to the person: invitee emails, Outlook updates through their connection, Salesforce jobs and Slack messages.
 
 **Who acted as whom.** Admin > Audit log shows "Admin Name as Agent Name" in the Who column for every change made while signed in as someone; filter Action on `user.impersonate` for the starts and ends. In SQL:
@@ -289,23 +289,23 @@ Agents block time away in Outlook. BTC Scheduler reads every agent's Outlook cal
 
 ## Booking pages for reps
 
-Only admins create, edit, turn on or off and delete booking pages, personal and team pages alike. Everyone else sees **Event types** read-only, with **Copy link** (and **Copy Spanish link** while the Spanish variant is on; a variant that is off shows **ES off**) on every card and no editor links or **New event type** button:
+Only admins create, edit, turn on or off and delete booking pages, personal and team pages alike. Everyone else sees **Booking pages** read-only: one card per page with its name, **Personal** or the team, duration, location, **Text reminders on** when merchant texts are on, the public link, **Copy link**, **View page** (opens the public page in a new tab) and **Copy Spanish link** while the Spanish variant is on (a variant that is off shows **ES off**, a page that is off shows **Off**). There are no editor links and no **New booking page** button:
 
-- Agents, including team admins, see their own pages and the pages of every team where they are an active member or a team admin, the same teams they see on **Teams**. Pages of a team where they are pending or paused are not listed. The **Event type** filter on **Bookings** follows the same rule and adds the pages of bookings they host, so a rep paused on a team can still filter their own bookings on its pages. On a team page, a member who is not its team admin sees only the upcoming bookings they host counted ("N upcoming with you"), because they can read only those bookings.
+- Agents, including team admins, see their own pages and the pages of every team where they are an active member or a team admin, the same teams they see on **Teams**. Pages of a team where they are pending or paused are not listed. The **Booking page** filter on **Bookings** follows the same rule and adds the pages of bookings they host, so a rep paused on a team can still filter their own bookings on its pages. On a team page, a member who is not its team admin sees only the upcoming bookings they host counted ("N upcoming with you"), because they can read only those bookings.
 - Managers see every page, grouped by team and then by owner, like admins.
 
 The editor URLs send them back to the list with "Only admins can create or change booking pages." Signed in as a rep you have the rep's role, so do this as yourself. Imported Calendly pages and Admin > Import go-live are unchanged.
 
 To create a page for a rep:
 
-1. **Event types > New event type.**
+1. **Booking pages > New booking page.**
 2. **Owner:** choose the rep, or a team for a team page.
-3. Fill in the name, URL slug, durations, location, schedule (the list offers the owner's schedules), questions and reminders, then **Create event type**.
+3. Fill in the name, URL slug, durations, location, schedule (the list offers the owner's schedules), questions and reminders, then **Create booking page**.
 4. For a Spanish page, use **Add Spanish variant** on the new page and set what differs.
 5. If the page sends bookings to Salesforce, give it Salesforce settings (the page's **Salesforce settings**, or **Admin > Lead routing > Apply settings in bulk**).
-6. Turn on **Accepting bookings**, save, and send the rep the link from **Public links**. The rep can also copy it from Event types.
+6. Turn on **Accepting bookings**, save, and send the rep the link from **Public links**. The rep can also copy it from Booking pages.
 
-To change a rep's page, open **Event types**: admins see every user's personal pages, grouped by owner, and team pages. Every change is audited (`event_type.create` records the owner, `event_type.update` the changed fields) with the admin as the actor.
+To change a rep's page, open **Booking pages**: admins see every user's personal pages, grouped by owner, and team pages. Every change is audited (`event_type.create` records the owner, `event_type.update` the changed fields) with the admin as the actor.
 
 ---
 
@@ -524,7 +524,7 @@ where j.status in ('failed', 'dead') order by j.created_at desc;
 - `401` from n8n: the signature failed. The app's `N8N_SIGNING_SECRET` (**Admin > Settings**, else Vercel) must equal `BTC_SCHEDULER_N8N_SIGNING_SECRET` (n8n), and the clocks must be within 5 minutes. A 401 is retried on the lead schedule even though n8n marks it not retryable, so leads are not lost while the secrets are fixed.
 - `404` from n8n: the workflow **BTC Scheduler - SF Lead Create** is inactive or the webhook path changed (`N8N_LEAD_WEBHOOK_PATH`).
 - `duplicate`: Salesforce duplicate rules or `DuplicateCheckHandler` matched an existing Lead. This is not retried. The booking stores the matched Lead ID when Salesforce returns one. Review the existing Lead. No retry is needed unless the rule was wrong.
-- `REQUIRED_FIELD_MISSING` / `FIELD_CUSTOM_VALIDATION_EXCEPTION` / `INVALID_FIELD`: the event type's field mapping does not satisfy Lead validation. Fix it under **Admin > Event types > Salesforce**, then select **Retry**.
+- `REQUIRED_FIELD_MISSING` / `FIELD_CUSTOM_VALIDATION_EXCEPTION` / `INVALID_FIELD`: the booking page's field mapping does not satisfy Lead validation. Fix it in the page's **Salesforce settings** (from **Admin > Lead routing**), then select **Retry**.
 - Token errors inside n8n: check the **SF Token Broker** workflow (`7wen5ULQg7DBlCvC`) and the Redis cache key `sf:access_token`.
 
 **Retry.** Use **Retry** on a job, or **Retry all N failed jobs** at the top of Admin > Salesforce jobs once the cause is fixed (both audited: `sf_lead_job.retry` per job, `sf_lead_job.retry_bulk` per run). **Jobs of this booking** under a job filters the page to one booking (`?booking=<id>`), and the button then retries only that booking's jobs. A bulk retry handles at most 500 jobs per run (run it again for the rest) and spaces them 10 seconds apart, oldest first, so confirmation emails and calendar writes of new bookings are not held up: 500 jobs take about 83 minutes to drain. Each retried job gets a full new set of attempts and starts the retry schedule again. Retries are idempotent: the booking ID is the idempotency key, and n8n answers a repeated request from its 30-day record. The job of a booking that was rescheduled cannot be retried when the new booking has its own lead job ("This booking was rescheduled"; a bulk retry skips it); retry the new booking's job, which also takes over a first booking that never got its Lead.

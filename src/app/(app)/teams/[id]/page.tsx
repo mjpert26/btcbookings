@@ -414,7 +414,7 @@ function DistributionTable({ rows }: { rows: { user_id: string; name: string; bo
   const max = Math.max(1, ...rows.map((r) => r.booked));
   const total = rows.reduce((n, r) => n + r.booked, 0);
   return (
-    <div className="overflow-x-auto">
+    <div className="relative overflow-x-auto">
       <table className="w-full min-w-[32rem] text-sm">
         <caption className="sr-only">Bookings per host. {total} bookings in total.</caption>
         <thead className="text-xs uppercase tracking-wide text-muted">

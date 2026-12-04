@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import path from "node:path";
 import postgres from "postgres";
 import { expect, test } from "./fixtures";
@@ -540,6 +540,126 @@ test.describe("narrow screens @mobile", () => {
     for (const url of urls) {
       await go(page, url);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), url).toBeLessThanOrEqual(0);
+    }
+  });
+
+  test("pages with their own wide tables are no wider than a 390 px phone @mobile", async ({ page }) => {
+    // These tables are not the shared Table: their scroll boxes must be positioned too, or the
+    // visually hidden labels in their cells widen the page.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await signIn(page, ADMIN!);
+    for (const url of [
+      "/event-types/e1000000-0000-4000-8000-000000000003",
+      "/event-types/e1000000-0000-4000-8000-000000000001/variants",
+      "/teams/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    ]) {
+      await go(page, url);
+      await expect(page.getByRole("main").locator("table").first(), url).toBeAttached();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), url).toBeLessThanOrEqual(0);
+    }
+    await go(page, "/event-types/e1000000-0000-4000-8000-000000000001/variants");
+    await page.screenshot({ path: path.join(SHOTS, "variants-390.png") });
+  });
+});
+
+test.describe("sticky actions column", () => {
+  test("Tab never leaves a control hidden under the sticky column (WCAG 2.4.11)", async ({ page }) => {
+    test.skip(!DB_URL, "E2E_INTERNAL_DATABASE_URL is required to add a dead lead job");
+    await signIn(page, ADMIN!);
+    const db = postgres(DB_URL!, { max: 1, onnotice: () => {} });
+    const [job] = await db<{ id: string }[]>`
+      insert into app.jobs (kind, payload, status, attempts, last_error, booking_id, idempotency_key)
+      values ('sf_lead_create', '{"bookingId": "b1000000-0000-4000-8000-000000000002"}', 'dead', 8, 'n8n returned 502 Bad Gateway',
+              'b1000000-0000-4000-8000-000000000002', ${`e2e-sticky-focus-${Date.now()}`})
+      returning id
+    `;
+    try {
+      for (const width of [360, 390, 1024, 1100]) {
+        await page.setViewportSize({ width, height: 900 });
+        await go(page, "/admin/salesforce/jobs");
+        const table = page.getByRole("table", { name: "Salesforce lead jobs" });
+        expect(await table.evaluate((t) => t.parentElement!.scrollWidth > t.parentElement!.clientWidth), `${width}: the table scrolls`).toBe(true);
+        await page.getByRole("button", { name: "Apply" }).focus();
+        let checked = 0;
+        for (let i = 0; i < 60; i++) {
+          await page.keyboard.press("Tab");
+          const focus = await page.evaluate(() => {
+            const el = document.activeElement as HTMLElement;
+            const box = el.closest(".btc-sticky-actions");
+            const row = el.closest("tr");
+            const sticky = row?.lastElementChild;
+            if (!box || !row || !sticky) return null;
+            const label = (el.getAttribute("aria-label") ?? el.textContent ?? "").trim();
+            if (sticky.contains(el)) return { label, sticky: true, right: 0, left: 0, stickyLeft: 0, boxLeft: 0 };
+            const r = el.getBoundingClientRect();
+            return { label, sticky: false, right: r.right, left: r.left, stickyLeft: sticky.getBoundingClientRect().left, boxLeft: box.getBoundingClientRect().left };
+          });
+          if (!focus) {
+            if (checked > 0) break;
+            continue;
+          }
+          if (focus.sticky) continue;
+          checked++;
+          // The control and its 5 px focus ring clear the sticky column, and its start is in the box.
+          expect(focus.right + 5, `${width} px, ${focus.label}: right edge and ring`).toBeLessThanOrEqual(focus.stickyLeft + 0.5);
+          expect(focus.left, `${width} px, ${focus.label}: left edge`).toBeGreaterThanOrEqual(focus.boxLeft - 0.5);
+        }
+        expect(checked, `${width} px: controls checked`).toBeGreaterThan(2);
+        if (width === 390) await page.screenshot({ path: path.join(SHOTS, "sticky-focus-390.png") });
+      }
+    } finally {
+      await db`delete from app.jobs where id = ${job.id}`;
+      await db.end();
+    }
+  });
+});
+
+/**
+ * Room for text in a form control (its width inside the padding) and the width the text needs in
+ * the control's font. `text` defaults to the selected option of a select, else the placeholder.
+ */
+function textRoom(control: Locator, text?: string) {
+  return control.evaluate((el: HTMLInputElement | HTMLSelectElement, given) => {
+    const s = getComputedStyle(el);
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.font = `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+    const shown = given ?? (el instanceof HTMLSelectElement ? el.selectedOptions[0]?.text ?? "" : el.placeholder);
+    return { text: shown, need: ctx.measureText(shown).width, room: el.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) };
+  }, text);
+}
+
+test.describe("filters at laptop widths", () => {
+  test("the Bookings filter keeps its buttons in its card and shows the selected values", async ({ page }) => {
+    await signIn(page, USER!);
+    for (const width of [1024, 1100, 1200, 1280, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      await go(page, "/bookings");
+      const form = page.getByRole("form", { name: "Filter bookings" });
+      const inside = await form.evaluate((f) => {
+        const s = getComputedStyle(f);
+        const r = f.getBoundingClientRect();
+        const right = r.right - parseFloat(s.borderRightWidth) - parseFloat(s.paddingRight);
+        return [...f.querySelectorAll<HTMLElement>("input:not([type=hidden]), select, a, button")].map((c) => ({
+          name: (c.getAttribute("name") ?? c.textContent ?? "").trim(),
+          over: c.getBoundingClientRect().right - right,
+        }));
+      });
+      for (const c of inside) expect(c.over, `${width} px: ${c.name} inside the card`).toBeLessThanOrEqual(0.5);
+      for (const name of ["eventType", "status"]) {
+        const t = await textRoom(form.locator(`select[name=${name}]`));
+        expect(t.need, `${width} px: "${t.text}" fits`).toBeLessThanOrEqual(t.room);
+      }
+      if (width === 1024) await page.screenshot({ path: path.join(SHOTS, "bookings-filter-1024.png") });
+    }
+  });
+
+  test("the audit log's Action starts with hint is not cut off", async ({ page }) => {
+    await signIn(page, ADMIN!);
+    for (const width of [1024, 1280, 1366, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      await go(page, "/admin/audit");
+      const t = await textRoom(page.getByLabel("Action starts with"));
+      expect(t.need, `${width} px: "${t.text}" fits`).toBeLessThanOrEqual(t.room);
     }
   });
 });

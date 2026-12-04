@@ -5,10 +5,13 @@ import { cn } from "@/lib/cn";
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "subtle";
 export type ButtonSize = "sm" | "md" | "lg";
 
+// In forced colours (Windows High Contrast) the background of a filled or ghost button is replaced
+// by the page colour, so every variant draws a border there (secondary has one anyway); in normal
+// colours nothing changes.
 const base =
   "inline-flex items-center justify-center gap-2 rounded-lg font-semibold transition-colors " +
   "disabled:cursor-not-allowed disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 " +
-  "focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary whitespace-nowrap";
+  "focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary whitespace-nowrap forced-colors:border";
 
 const variants: Record<ButtonVariant, string> = {
   primary: "bg-primary text-primary-foreground hover:bg-primary-hover shadow-sm",

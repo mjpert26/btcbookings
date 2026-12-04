@@ -121,7 +121,7 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
         ]}
       />
 
-      <form method="get" action="/bookings" className="mb-4 grid grid-cols-1 gap-3 rounded-brand border border-border bg-surface p-4 sm:grid-cols-2 lg:grid-cols-5 lg:items-end" aria-label="Filter bookings">
+      <form method="get" action="/bookings" className="mb-4 grid grid-cols-1 gap-3 rounded-brand border border-border bg-surface p-4 sm:grid-cols-2 xl:grid-cols-5 xl:items-end" aria-label="Filter bookings">
         <input type="hidden" name="tab" value={f.tab} />
         <Input label="From" type="date" name="from" defaultValue={f.from} />
         <Input label="To" type="date" name="to" defaultValue={f.to} />

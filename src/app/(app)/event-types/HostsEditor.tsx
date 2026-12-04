@@ -47,7 +47,7 @@ export function HostsEditor({ members, initial, mode }: { members: MemberOption[
           : `${selected.length} of ${members.length} members selected.`}{" "}
         Weight and tier overrides apply to this booking page only.
       </p>
-      <div className="overflow-x-auto rounded-lg border border-border">
+      <div className="relative overflow-x-auto rounded-lg border border-border">
         <table className="w-full min-w-[40rem] text-left text-sm">
           <caption className="sr-only">Host pool</caption>
           <thead className="bg-surface-alt text-xs uppercase tracking-wide text-muted">

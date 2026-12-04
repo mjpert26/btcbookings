@@ -47,7 +47,7 @@ export default async function AuditPage({ searchParams }: { searchParams: Promis
         <Select label="Actor" name="actor" defaultValue={f.actor ?? ""} placeholder="Anyone" options={options.actors.map((a) => ({ value: a.id, label: a.name }))} />
         <Select label="Entity type" name="entityType" defaultValue={f.entityType ?? ""} placeholder="Any entity" options={options.entityTypes.map((e) => ({ value: e, label: e }))} />
         <Input label="Entity ID" name="entityId" defaultValue={f.entityId} placeholder="Exact ID" autoComplete="off" />
-        <Input label="Action starts with" name="action" defaultValue={f.action} placeholder="e.g. booking. or event_type.update" list="audit-actions" autoComplete="off" />
+        <Input label="Action starts with" name="action" defaultValue={f.action} placeholder="e.g. booking." list="audit-actions" autoComplete="off" />
         <datalist id="audit-actions">
           {options.actions.map((a) => (
             <option key={a} value={a} />

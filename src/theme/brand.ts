@@ -27,8 +27,12 @@ export const brand = {
     surface: "#FFFFFF",
     surfaceAlt: "#F4F8FB",
     border: "#D7E3EE",
-    success: "#15803D",
-    warning: "#B45309",
+    success: "#15803D", // 5.0:1 on white, 4.7:1 on surfaceAlt.
+    warning: "#B45309", // 5.0:1 on white, 4.7:1 on surfaceAlt.
+    // Text on the success and warning tints (badges, notices, inline status), where the base
+    // colors fall below 4.5:1: 6.2:1 on the 10% tint over white, 5.8:1 over surfaceAlt.
+    successStrong: "#166534",
+    warningStrong: "#92400E",
     danger: "#B91C1C",
     primaryTint: "#E8F1F9", // Selected navigation item and option. BTC Blue text on it: 5.3:1.
     hoverTint: "#EEF3F8", // Hover and focus tint of navigation items, menu items and table rows. Muted text on it: 6.8:1.

@@ -689,6 +689,31 @@ test.describe("admin signed in as an agent", () => {
     await expect(page.getByRole("menuitem", { name: "API keys and apps" })).toBeVisible();
   });
 
+  test("beside the sidebar, Return to admin stays on one line inside its button", async ({ page }) => {
+    await signInAs(page, "Mara Manager");
+    const button = banner(page).getByRole("button", { name: "Return to admin" });
+    for (const width of [1024, 1100, 1180, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      const fit = await button.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const lines = new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size;
+        const text = range.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        return { lines, height: box.height, textInside: text.top >= box.top && text.bottom <= box.bottom, right: box.right };
+      });
+      expect(fit.lines, `${width} px: lines`).toBe(1);
+      expect(fit.height, `${width} px: height`).toBe(36);
+      expect(fit.textInside, `${width} px: label inside the button`).toBe(true);
+      expect(fit.right, `${width} px: inside the window`).toBeLessThanOrEqual(width);
+      if (width === 1024) await page.screenshot({ path: path.join(SHOTS, "impersonation-banner-1024.png") });
+    }
+    await button.click();
+    await page.waitForURL(/\/admin\/users$/);
+    await page.waitForLoadState("networkidle");
+    await expect(banner(page)).toHaveCount(0);
+  });
+
   test("the banner counts down and stays current across nav-link navigation", async ({ page }) => {
     await page.clock.install();
     await signInAs(page, "Ana Lopez");

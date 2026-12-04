@@ -14,6 +14,8 @@
   --btc-border: #d7e3ee;
   --btc-success: #15803d;
   --btc-warning: #b45309;
+  --btc-success-strong: #166534;
+  --btc-warning-strong: #92400e;
   --btc-danger: #b91c1c;
   --btc-primary-tint: #e8f1f9;
   --btc-hover-tint: #eef3f8;
@@ -36,6 +38,8 @@
   --color-border: var(--btc-border);
   --color-success: var(--btc-success);
   --color-warning: var(--btc-warning);
+  --color-success-strong: var(--btc-success-strong);
+  --color-warning-strong: var(--btc-warning-strong);
   --color-danger: var(--btc-danger);
   --color-primary-tint: var(--btc-primary-tint);
   --color-hover-tint: var(--btc-hover-tint);

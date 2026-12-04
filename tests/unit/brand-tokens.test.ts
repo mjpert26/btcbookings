@@ -26,6 +26,8 @@ describe("brand tokens", () => {
     for (const line of [
       "--color-primary-tint: var(--btc-primary-tint);",
       "--color-hover-tint: var(--btc-hover-tint);",
+      "--color-success-strong: var(--btc-success-strong);",
+      "--color-warning-strong: var(--btc-warning-strong);",
       "--shadow-card: var(--btc-shadow-card);",
       "--shadow-overlay: var(--btc-shadow-overlay);",
       "--radius-card: var(--btc-radius-card);",

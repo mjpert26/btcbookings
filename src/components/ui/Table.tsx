@@ -1,5 +1,6 @@
 import type { ComponentProps, ReactNode } from "react";
 import { cn } from "@/lib/cn";
+import { StickyActionsBox } from "@/components/ui/StickyActionsBox";
 
 /**
  * Responsive data table. Scrolls horizontally on narrow screens; the caption names it for screen
@@ -7,7 +8,8 @@ import { cn } from "@/lib/cn";
  * positioned) scrolls with the table instead of widening the page.
  *
  * `stickyActions` keeps the last column (the row actions) in view at the right edge while a table
- * wider than its box scrolls (btc-sticky-actions in globals.css).
+ * wider than its box scrolls (btc-sticky-actions in globals.css). Its box scrolls a focused control
+ * out from under that column (StickyActionsBox).
  */
 export function Table({
   caption,
@@ -22,14 +24,14 @@ export function Table({
   captionVisible?: boolean;
   stickyActions?: boolean;
 }) {
-  return (
-    <div className={cn("relative w-full overflow-x-auto", stickyActions && "btc-sticky-actions", className)}>
-      <table className="w-full min-w-[36rem] border-collapse text-left text-sm">
-        <caption className={cn(captionVisible ? "pb-2 text-left text-sm font-semibold text-navy" : "sr-only")}>{caption}</caption>
-        {children}
-      </table>
-    </div>
+  const boxClass = cn("relative w-full overflow-x-auto", stickyActions && "btc-sticky-actions", className);
+  const table = (
+    <table className="w-full min-w-[36rem] border-collapse text-left text-sm">
+      <caption className={cn(captionVisible ? "pb-2 text-left text-sm font-semibold text-navy" : "sr-only")}>{caption}</caption>
+      {children}
+    </table>
   );
+  return stickyActions ? <StickyActionsBox className={boxClass}>{table}</StickyActionsBox> : <div className={boxClass}>{table}</div>;
 }
 
 // Cells: 12 px between columns and 20 px at the card's edges, as in the approved mockup, so wide

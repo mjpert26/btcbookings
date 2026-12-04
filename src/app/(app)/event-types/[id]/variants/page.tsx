@@ -180,7 +180,7 @@ export default async function VariantsPage({ params, searchParams }: { params: P
                 }
               />
               <CardBody flush>
-                <div className="overflow-x-auto">
+                <div className="relative overflow-x-auto">
                   <table className="w-full min-w-[48rem] text-sm">
                     <caption className="sr-only">
                       Side-by-side comparison of {p.name} and its {c.language.toUpperCase()} variant

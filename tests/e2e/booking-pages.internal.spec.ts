@@ -2,7 +2,7 @@ import path from "node:path";
 import type { Page } from "@playwright/test";
 import postgres from "postgres";
 import { expect, test } from "./fixtures";
-import { ADMIN, APP_BASE, DB_URL, MARA_ID, SHOTS, USER, addSession, go, removeSession, signIn } from "./internal-helpers";
+import { ADMIN, APP_BASE, DB_URL, MARA_ID, SHOTS, USER, addSession, go, outlined, removeSession, signIn } from "./internal-helpers";
 
 /**
  * Booking pages (/event-types): the title, cards with Copy link and View page for people who can
@@ -113,6 +113,43 @@ test("a link to a page's card focuses and marks it", async ({ page }) => {
   await expect(card).toBeFocused();
   await expect(card).toHaveAttribute("data-targeted", "");
   await expect(card).toBeInViewport();
+});
+
+test("the mark on a linked card goes once focus leaves the card, so it never passes for focus", async ({ page }) => {
+  await signIn(page, USER!);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await go(page, "/event-types#page-e1000000-0000-4000-8000-000000000003");
+  const card = page.getByRole("article", { name: "Funding consultation" });
+  await expect(card).toBeFocused();
+  expect(await outlined(card)).toBe(true);
+  // Into the card's own controls: the mark stays.
+  await page.keyboard.press("Tab");
+  expect(await card.evaluate((el) => el !== document.activeElement && el.contains(document.activeElement))).toBe(true);
+  await expect(card).toHaveAttribute("data-targeted", "");
+  // Out of the card (to the Intro call card before it): the mark goes, and only the focused control has a ring.
+  await page.keyboard.press("Shift+Tab");
+  expect(await card.evaluate((el) => !el.contains(document.activeElement))).toBe(true);
+  await expect(card).not.toHaveAttribute("data-targeted", "");
+  expect(await outlined(card)).toBe(false);
+  await page.screenshot({ path: path.join(SHOTS, "booking-pages-mark-after-focus-leaves.png") });
+});
+
+test("in forced colours the cards' buttons keep a visible boundary", async ({ page }) => {
+  await signIn(page, USER!);
+  await page.emulateMedia({ forcedColors: "active" });
+  await go(page, "/event-types");
+  const buttons = page.getByRole("main").getByRole("button", { name: /^Copy (Spanish )?link for / });
+  expect(await buttons.count()).toBeGreaterThan(1);
+  for (const button of await buttons.all()) {
+    const border = await button.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { width: parseFloat(s.borderTopWidth), style: s.borderTopStyle };
+    });
+    const name = (await button.textContent())?.trim();
+    expect(border.width, `${name}: border width`).toBeGreaterThanOrEqual(1);
+    expect(border.style, `${name}: border style`).not.toBe("none");
+  }
+  await page.screenshot({ path: path.join(SHOTS, "booking-pages-forced-colors.png") });
 });
 
 test("cards are one column on a phone @mobile", async ({ page }) => {

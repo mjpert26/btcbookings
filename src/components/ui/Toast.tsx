@@ -73,7 +73,7 @@ export function InlineStatus({ state, className, errorsOnly = false }: { state: 
       aria-live={error ? "assertive" : "polite"}
       className={cn(
         "flex items-start gap-2 rounded-lg border px-3 py-2 text-sm",
-        error ? "border-danger/30 bg-danger/5 text-danger" : "border-success/30 bg-success/5 text-success",
+        error ? "border-danger/30 bg-danger/5 text-danger" : "border-success/30 bg-success/5 text-success-strong",
         className,
       )}
     >
@@ -99,8 +99,8 @@ export function Notice({
 }) {
   const tones = {
     info: "border-primary/30 bg-primary/5 text-navy",
-    success: "border-success/30 bg-success/5 text-success",
-    warning: "border-warning/40 bg-warning/5 text-warning",
+    success: "border-success/30 bg-success/5 text-success-strong",
+    warning: "border-warning/40 bg-warning/5 text-warning-strong",
     danger: "border-danger/30 bg-danger/5 text-danger",
   } as const;
   return (

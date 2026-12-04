@@ -78,10 +78,10 @@ export function ImpersonationBanner({
         <p className="sr-only" aria-live="polite" aria-atomic="true">
           {minutesLeftWarning(minutes)}
         </p>
-        <form action={returnAction}>
+        <form action={returnAction} className="shrink-0">
           <button
             type="submit"
-            className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg bg-white px-4 text-sm font-semibold text-warning hover:bg-surface-alt focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-white"
+            className="inline-flex h-9 shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-white px-4 text-sm font-semibold text-warning hover:bg-surface-alt focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-white"
           >
             Return to admin
           </button>

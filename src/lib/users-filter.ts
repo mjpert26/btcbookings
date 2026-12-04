@@ -25,6 +25,10 @@ export type UserFilterRow = { role: Role; isActive: boolean; calendar: CalendarS
 const ROLE_OF: Partial<Record<UserFilter, Role>> = { agent: "user", manager: "manager", admin: "admin" };
 
 /** The filter named by a ?role= value; "all" for a missing, repeated or unknown value. */
+export function parseUserFilter(value: unknown): UserFilter {
+  return typeof value === "string" && (USER_FILTERS as readonly string[]).includes(value) ? (value as UserFilter) : "all";
+}
+
 /**
  * The Users page's search text (?q=): trimmed and at most 100 characters. Empty when it is
  * missing, repeated or contains a control character (Postgres rejects U+0000 in a query), so such
@@ -34,10 +38,6 @@ export function parseUserSearch(value: unknown): string {
   if (typeof value !== "string") return "";
   const text = value.trim().slice(0, 100);
   return hasControlCharacters(text) ? "" : text;
-}
-
-export function parseUserFilter(value: unknown): UserFilter {
-  return typeof value === "string" && (USER_FILTERS as readonly string[]).includes(value) ? (value as UserFilter) : "all";
 }
 
 export function needsAttention(row: UserFilterRow): boolean {

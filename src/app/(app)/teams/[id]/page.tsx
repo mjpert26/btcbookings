@@ -5,6 +5,7 @@ import { DateTime } from "luxon";
 import { requireUser } from "@/server/auth/session";
 import { service, withSessionUser } from "@/server/db/client";
 import { canViewTeam } from "@/server/teams/access";
+import { eventPath } from "@/server/booking/load";
 import { isUuid } from "@/server/ui/form";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
@@ -140,7 +141,7 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
           <>
             {isAdmin ? (
               <ButtonLink href={`/event-types/new?team=${team.id}`} variant="secondary" size="sm">
-                New team event type
+                New team booking page
               </ButtonLink>
             ) : null}
             {team.is_team_admin ? (
@@ -164,7 +165,7 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
 
       {sp.created ? (
         <Notice tone="success" title="Team created" className="mb-6">
-          Add members below, then create the team&apos;s booking pages with New team event type.
+          Add members below, then create the team&apos;s booking pages with New team booking page.
         </Notice>
       ) : null}
 
@@ -172,7 +173,7 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
         <CardHeader id="pages-h" title="Team booking pages" />
         <CardBody flush>
           {eventTypes.length === 0 ? (
-            <p className="px-5 py-4 text-sm text-muted">No team event types yet.</p>
+            <p className="px-5 py-4 text-sm text-muted">No team booking pages yet.</p>
           ) : (
             <ul className="divide-y divide-border">
               {eventTypes.map((et) => (
@@ -189,7 +190,7 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
                     <Badge tone="primary">{et.language.toUpperCase()}</Badge>
                     {!et.is_active ? <Badge>Off</Badge> : null}
                   </span>
-                  <span className="font-mono text-xs text-muted">/t/{team.slug}/{et.slug}</span>
+                  <span className="font-mono text-xs text-muted">{eventPath("team", team.slug, et.slug, et.language)}</span>
                 </li>
               ))}
             </ul>
@@ -241,7 +242,7 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
             {data.members.length === 0 ? (
               <EmptyState className="m-5" title="No members yet" />
             ) : (
-              <Table caption="Team members">
+              <Table caption="Team members" stickyActions>
                 <THead>
                   <TR>
                     <TH>Member</TH>
@@ -320,7 +321,7 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
             </Card>
 
             <Card aria-labelledby="admins-h">
-              <CardHeader id="admins-h" title="Team admins" description="Team admins manage the roster, team event types and settings." />
+              <CardHeader id="admins-h" title="Team admins" description="Team admins manage the roster and team settings. Only admins change booking pages." />
               <CardBody className="space-y-4">
                 {data.admins.length === 0 ? (
                   <p className="text-sm text-muted">No team admins. Global admins can always manage this team.</p>
@@ -346,7 +347,7 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
           </div>
 
           <Card className="mb-6" aria-labelledby="dist-h">
-            <CardHeader id="dist-h" title="Distribution" description="Bookings per primary host on this team's event types." />
+            <CardHeader id="dist-h" title="Distribution" description="Bookings per primary host on this team's booking pages." />
             <CardBody className="space-y-4">
               <form method="get" className="flex flex-col gap-3 sm:flex-row sm:items-end" aria-label="Distribution date range">
                 <Input label="From" type="date" name="from" defaultValue={from.toISODate() ?? ""} />

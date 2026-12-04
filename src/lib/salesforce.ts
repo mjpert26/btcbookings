@@ -7,7 +7,7 @@ export const SF_BUILTIN_SOURCES = [
   { value: "invitee_phone", label: "Invitee phone" },
   { value: "booking_start", label: "Booking start (UTC, ISO 8601)" },
   { value: "booking_start_local", label: "Booking start (invitee's time zone)" },
-  { value: "event_type_name", label: "Event type name" },
+  { value: "event_type_name", label: "Booking page name" },
   { value: "language", label: "Booking language" },
   { value: "assigned_host_email", label: "Assigned host email" },
   { value: "assigned_host_name", label: "Assigned host name" },

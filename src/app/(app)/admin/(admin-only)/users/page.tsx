@@ -86,7 +86,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
             description="These people signed in with a Microsoft account whose name matches an account imported from Calendly, but whose email does not. Confirm only when the imported account belongs to the person who signed in. Rejecting gives them a new, empty account at their next sign-in."
           />
           <CardBody flush>
-            <Table caption={`Pending confirmations (${linkRequests.length})`}>
+            <Table caption={`Pending confirmations (${linkRequests.length})`} stickyActions>
               <THead>
                 <TR>
                   <TH>Signed in as</TH>

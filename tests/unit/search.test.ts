@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  bookingPageElementId,
   bookingPageHref,
   EMPTY_SEARCH,
   escapeLike,
@@ -10,6 +11,7 @@ import {
   moveActive,
   parseSearchQuery,
   quickSearchShortcut,
+  searchStatus,
   type CommandNavItem,
 } from "@/lib/search";
 
@@ -43,9 +45,39 @@ describe("bookingPageHref", () => {
     expect(bookingPageHref("admin", "e1")).toBe("/event-types/e1");
   });
 
-  it("opens the Booking pages list for everyone else, whose editor access is refused", () => {
-    expect(bookingPageHref("manager", "e1")).toBe("/event-types");
-    expect(bookingPageHref("user", "e1")).toBe("/event-types");
+  it("opens the Booking pages list on the page's card for everyone else, whose editor access is refused", () => {
+    expect(bookingPageHref("manager", "e1")).toBe("/event-types#page-e1");
+    expect(bookingPageHref("user", "e1")).toBe("/event-types#page-e1");
+  });
+
+  it("points at the id of the page's card on the list", () => {
+    expect(bookingPageElementId("e1")).toBe("page-e1");
+    expect(bookingPageHref("user", "e1")).toBe(`/event-types#${bookingPageElementId("e1")}`);
+  });
+});
+
+describe("searchStatus", () => {
+  const base = { term: "", options: 0, loading: false, failed: false, copied: null };
+
+  it("says nothing before the user types", () => {
+    expect(searchStatus({ ...base, options: 7 })).toBe("");
+  });
+
+  it("announces the count for one-character queries, which only search Go to", () => {
+    expect(searchStatus({ ...base, term: "a", options: 3 })).toBe("3 results");
+    expect(searchStatus({ ...base, term: "a", options: 1 })).toBe("1 result");
+    expect(searchStatus({ ...base, term: "q", options: 0 })).toBe("0 results");
+  });
+
+  it("announces the count, the search in progress or a failure for longer queries", () => {
+    expect(searchStatus({ ...base, term: "ana", options: 2 })).toBe("2 results");
+    expect(searchStatus({ ...base, term: "ana", options: 2, loading: true })).toBe("Searching…");
+    expect(searchStatus({ ...base, term: "ana", options: 1, failed: true })).toBe("Could not load people and booking pages");
+  });
+
+  it("announces a copied link before anything else", () => {
+    expect(searchStatus({ ...base, term: "ana", options: 2, copied: true })).toBe("Link copied to clipboard");
+    expect(searchStatus({ ...base, term: "ana", options: 2, loading: true, copied: false })).toBe("Could not copy the link");
   });
 });
 

@@ -65,7 +65,7 @@ export default async function AdminIntegrationsPage() {
             description="MCP clients can register only these OAuth callback (redirect) URLs. Use :* in place of a port for local clients that pick a random port."
           />
           <CardBody className="space-y-4">
-            <Table caption="Allowed callback URLs">
+            <Table caption="Allowed callback URLs" stickyActions>
               <THead>
                 <TR>
                   <TH>Callback URL</TH>
@@ -107,7 +107,7 @@ export default async function AdminIntegrationsPage() {
           <CardHeader title="OAuth clients" description="Clients register themselves when someone connects them, or an admin registers one here for apps without dynamic registration." />
           <CardBody className="space-y-4">
             {clients.length ? (
-              <Table caption="OAuth clients">
+              <Table caption="OAuth clients" stickyActions>
                 <THead>
                   <TR>
                     <TH>App</TH>
@@ -162,7 +162,7 @@ export default async function AdminIntegrationsPage() {
           <CardHeader title="Active keys and connections" description="Every API key and app connection that can currently act on someone's behalf." />
           <CardBody>
             {tokens.length ? (
-              <Table caption="Active keys and connections">
+              <Table caption="Active keys and connections" stickyActions>
                 <THead>
                   <TR>
                     <TH>User</TH>

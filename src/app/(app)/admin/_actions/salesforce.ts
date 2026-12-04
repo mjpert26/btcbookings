@@ -167,7 +167,7 @@ function toSettingsInput(v: z.infer<typeof settingsSchema>): SfSettingsInput {
 
 export async function saveSfSettingsAction(eventTypeId: string, _prev: ActionState, fd: FormData): Promise<ActionState> {
   const user = await requireAdmin();
-  if (!isUuid(eventTypeId)) return fail("Event type not found.");
+  if (!isUuid(eventTypeId)) return fail("Booking page not found.");
   const parsed = parseSettingsForm(fd);
   if (!parsed.success) return fail("Please fix the highlighted fields.", settingsFieldErrors(parsed.error));
   const v = parsed.data;
@@ -181,7 +181,7 @@ export async function saveSfSettingsAction(eventTypeId: string, _prev: ActionSta
     const badIndex = v.fieldMapping.findIndex((m) => !builtins.has(m.source) && !qKeys.has(m.source));
     if (badIndex >= 0) {
       const src = v.fieldMapping[badIndex].source;
-      return fail(`Mapping ${badIndex + 1} uses "${src}", which is not a booking field or a question on this event type.`, {
+      return fail(`Mapping ${badIndex + 1} uses "${src}", which is not a booking field or a question on this booking page.`, {
         [`fieldMapping.${badIndex}.source`]: "Unknown source. Choose another or remove this mapping.",
       });
     }
@@ -275,7 +275,7 @@ function parseBulkTarget(fd: FormData): { target: SfBulkTarget } | { fieldErrors
   }
   if (kind === "list") {
     const pages = str(fd, "pages").split(/[\s,]+/).filter(Boolean);
-    if (!pages.length) return { fieldErrors: { pages: "Enter at least one booking page link or event type ID." } };
+    if (!pages.length) return { fieldErrors: { pages: "Enter at least one booking page link or page ID." } };
     if (pages.length > SF_BULK_MAX_PAGES) return { fieldErrors: { pages: `Enter at most ${SF_BULK_MAX_PAGES} pages.` } };
     if (pages.some((p) => p.length > 500)) return { fieldErrors: { pages: "One of the entries is too long. Use one link or ID per line." } };
     return { target: { kind, pages } };

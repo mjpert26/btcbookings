@@ -112,7 +112,7 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
 
   return (
     <>
-      <PageHeader title="Bookings" description="Meetings you host, plus bookings on event types and teams you manage." />
+      <PageHeader title="Bookings" description="Meetings you host, plus bookings on booking pages and teams you manage." />
       <LinkTabs
         label="Booking time frame"
         tabs={[
@@ -126,10 +126,10 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
         <Input label="From" type="date" name="from" defaultValue={f.from} />
         <Input label="To" type="date" name="to" defaultValue={f.to} />
         <Select
-          label="Event type"
+          label="Booking page"
           name="eventType"
           defaultValue={f.eventType ?? ""}
-          placeholder="All event types"
+          placeholder="All booking pages"
           options={eventTypes.map((e) => ({ value: e.id, label: `${e.name}${e.language !== "en" ? ` (${e.language.toUpperCase()})` : ""}` }))}
         />
         <Select
@@ -158,7 +158,7 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
               <TR>
                 <TH>When ({DateTime.now().setZone(zone).toFormat("ZZZZ")})</TH>
                 <TH>Invitee</TH>
-                <TH>Event type</TH>
+                <TH>Booking page</TH>
                 <TH>Host</TH>
                 <TH>Status</TH>
               </TR>

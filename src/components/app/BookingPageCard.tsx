@@ -1,0 +1,157 @@
+import Link from "next/link";
+import type { ReactNode } from "react";
+import { Badge } from "@/components/ui/Badge";
+import { buttonClass } from "@/components/ui/Button";
+import { Card } from "@/components/ui/Card";
+import { Icon } from "@/components/ui/icons";
+import { CopyButton } from "@/components/app/CopyButton";
+import { formatMinutes, LOCATION_LABELS } from "@/lib/format";
+import { bookingPageElementId } from "@/lib/search";
+import { cn } from "@/lib/cn";
+
+export type BookingPageCardData = {
+  id: string;
+  name: string;
+  /** Team name, or null for a personal page. */
+  teamName: string | null;
+  durations: number[];
+  locationType: string;
+  schedulingMode: string;
+  isActive: boolean;
+  isListed: boolean;
+  /** Merchant text message reminders are on for the page. */
+  textReminders: boolean;
+  /** `${APP_BASE_URL}${publicPath}`. */
+  publicUrl: string;
+  /** The Spanish page's URL while its variant is on, else null (its address is not found while it is off). */
+  spanishUrl: string | null;
+  /** Language variants, with whether each is on. */
+  variants: { id: string; language: string; isActive: boolean }[];
+  /** Upcoming bookings the viewer can read. */
+  upcoming: number;
+  /** Whether `upcoming` counts every booking of the page, or only those the viewer hosts. */
+  upcomingAll: boolean;
+};
+
+/**
+ * Card shell shared by both views: an article named by its heading, with the id that
+ * `/event-types#page-<id>` targets (HashTargetFocus focuses it and marks it data-targeted).
+ */
+const CARD_CLASS =
+  "flex w-full min-w-0 scroll-mt-24 flex-col gap-3 p-5 outline-primary focus:outline-3 focus:outline-offset-2 data-[targeted]:outline-3 data-[targeted]:outline-offset-2";
+
+function details(page: BookingPageCardData): string {
+  const parts = [page.durations.map(formatMinutes).join(" / "), LOCATION_LABELS[page.locationType] ?? page.locationType];
+  if (page.schedulingMode !== "individual") parts.push(page.schedulingMode === "round_robin" ? "Round-robin" : "Collective");
+  if (page.textReminders) parts.push("Text reminders on");
+  return parts.join(" · ");
+}
+
+/**
+ * Off, the languages (admins see EN too), Unlisted and upcoming bookings. A variant that is off
+ * is marked "ES off": its page is not found until it is turned on.
+ */
+function statusBadges(page: BookingPageCardData, english: boolean): ReactNode[] {
+  return [
+    !page.isActive ? <Badge key="off">Off</Badge> : null,
+    english ? (
+      <Badge key="en" tone="primary">
+        EN
+      </Badge>
+    ) : null,
+    ...page.variants.map((v) =>
+      v.isActive ? (
+        <Badge key={v.id} tone="primary">
+          {v.language.toUpperCase()}
+        </Badge>
+      ) : (
+        <Badge key={v.id} title={`The ${v.language.toUpperCase()} variant is off and does not accept bookings.`}>
+          {`${v.language.toUpperCase()} off`}
+        </Badge>
+      ),
+    ),
+    !page.isListed ? <Badge key="unlisted">Unlisted</Badge> : null,
+    page.upcoming ? (
+      <Badge key="upcoming" tone="navy">
+        {page.upcomingAll ? `${page.upcoming} upcoming` : `${page.upcoming} upcoming with you`}
+      </Badge>
+    ) : null,
+  ].filter(Boolean);
+}
+
+function OwnerBadge({ teamName }: { teamName: string | null }) {
+  return <Badge tone={teamName ? "primary" : "neutral"}>{teamName ? `Team: ${teamName}` : "Personal"}</Badge>;
+}
+
+/**
+ * A booking page for someone who can view and share it but not change it: the name, "Personal"
+ * or the team, duration, location and text reminders, the public link, Copy link, View page (a
+ * new tab) and, while the Spanish variant is on, Copy Spanish link.
+ */
+export function BookingPageCard({ page, headingLevel = 3 }: { page: BookingPageCardData; headingLevel?: 2 | 3 }) {
+  const headingId = `${bookingPageElementId(page.id)}-name`;
+  const Heading = headingLevel === 2 ? "h2" : "h3";
+  const badges = statusBadges(page, false);
+  return (
+    <Card as="article" id={bookingPageElementId(page.id)} tabIndex={-1} aria-labelledby={headingId} className={CARD_CLASS}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Heading id={headingId} className="text-lg font-semibold text-navy">
+          {page.name}
+        </Heading>
+        <OwnerBadge teamName={page.teamName} />
+      </div>
+      <p className="text-sm text-ink">{details(page)}</p>
+      {badges.length ? <div className="flex flex-wrap gap-1.5">{badges}</div> : null}
+      <p className="truncate text-sm text-primary">{page.publicUrl.replace(/^https?:\/\//, "")}</p>
+      <div className="mt-auto flex flex-wrap gap-2">
+        <CopyButton text={page.publicUrl} label="Copy link" variant="primary" size="sm" srSuffix={` for ${page.name}`} />
+        <a href={page.publicUrl} target="_blank" rel="noopener noreferrer" className={buttonClass("ghost", "sm")}>
+          <Icon name="externalLink" className="size-4" />
+          View page<span className="sr-only"> {page.name} (opens in a new tab)</span>
+        </a>
+        {page.spanishUrl ? <CopyButton text={page.spanishUrl} label="Copy Spanish link" variant="secondary" size="sm" srSuffix={` for ${page.name}`} /> : null}
+      </div>
+    </Card>
+  );
+}
+
+/**
+ * A booking page for an admin, who manages every page: the name opens the editor, with the
+ * languages, status, the public link, Copy link and, when there are variants, Variants.
+ */
+export function ManagedBookingPageCard({ page }: { page: BookingPageCardData }) {
+  const headingId = `${bookingPageElementId(page.id)}-name`;
+  return (
+    <Card
+      as="article"
+      id={bookingPageElementId(page.id)}
+      tabIndex={-1}
+      aria-labelledby={headingId}
+      className={cn(CARD_CLASS, "relative transition-shadow hover:border-primary/40 hover:shadow-md")}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 id={headingId} className="text-lg font-semibold">
+          <Link href={`/event-types/${page.id}`} className="text-navy after:absolute after:inset-0 after:rounded-card hover:text-primary">
+            {page.name}
+          </Link>
+        </h3>
+        <OwnerBadge teamName={page.teamName} />
+      </div>
+      <p className="text-sm text-ink">{details(page)}</p>
+      <div className="flex flex-wrap gap-1.5">
+        {page.isActive ? <Badge tone="success">Accepting bookings</Badge> : null}
+        {statusBadges(page, true)}
+      </div>
+      <p className="truncate text-sm text-primary">{page.publicUrl.replace(/^https?:\/\//, "")}</p>
+      {/* Above the link that covers the card. */}
+      <div className="relative z-10 mt-auto flex flex-wrap items-center gap-2">
+        <CopyButton text={page.publicUrl} label="Copy link" variant="secondary" size="sm" srSuffix={` for ${page.name}`} />
+        {page.variants.length ? (
+          <Link href={`/event-types/${page.id}/variants`} className={buttonClass("ghost", "sm")}>
+            Variants<span className="sr-only"> of {page.name}</span>
+          </Link>
+        ) : null}
+      </div>
+    </Card>
+  );
+}

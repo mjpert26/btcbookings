@@ -45,7 +45,7 @@ export function HostsEditor({ members, initial, mode }: { members: MemberOption[
         {selected.length === 0
           ? "No hosts selected: every active team member is in the pool."
           : `${selected.length} of ${members.length} members selected.`}{" "}
-        Weight and tier overrides apply to this event type only.
+        Weight and tier overrides apply to this booking page only.
       </p>
       <div className="overflow-x-auto rounded-lg border border-border">
         <table className="w-full min-w-[40rem] text-left text-sm">

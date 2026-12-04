@@ -6,10 +6,11 @@ import type { Sql } from "@/server/db/client";
 import { sha256Hex } from "@/server/crypto/random";
 
 /*
- * The Event types list (/event-types). Admins manage every page. Managers see every page,
+ * The Booking pages list (/event-types). Admins manage every page. Managers see every page,
  * grouped by team and owner, read-only. Agents and team admins see their own pages and the
  * pages of the teams they can see on /teams (an active membership or a team admin row),
- * read-only. Read-only cards have Copy link and no link into the editor. The page reads under
+ * read-only. Read-only cards have Copy link, View page (the public page) and no link into the
+ * editor. The page reads under
  * the signed-in user's RLS (withSessionUser), so these tests also show that RLS admits the rows.
  */
 
@@ -110,18 +111,19 @@ async function world() {
 
 const shown = (html: string) => PAGE_NAMES.filter((name) => html.includes(`>${name}<`));
 
-/** No link into the editor or to New event type: every link to /event-types/... is an editor link. */
+/** No link into the editor or to New booking page: every link to /event-types/... is an editor link. */
 function expectReadOnly(html: string, who: string) {
   expect(html, who).not.toMatch(/href="\/event-types\//);
-  expect(html, who).not.toContain("New event type");
-  expect(html, who).not.toContain("New team event type");
-  expect(html, who).not.toContain("Create event type");
+  expect(html, who).not.toContain("New booking page");
+  expect(html, who).not.toContain("New team booking page");
+  expect(html, who).not.toContain("Create booking page");
   expect(html, who).not.toContain(">Variants<");
-  // One Copy link per card.
+  // One Copy link and one View page per card.
   expect(html.match(/>Copy link</g)?.length ?? 0, who).toBe(shown(html).length);
+  expect(html.match(/>View page</g)?.length ?? 0, who).toBe(shown(html).length);
 }
 
-describe("Event types list for agents", () => {
+describe("Booking pages list for agents", () => {
   it("shows a plain team member their team's pages read-only, with copy links", async () => {
     const w = await world();
     const html = await listAs(w.users.bob.id);
@@ -140,7 +142,7 @@ describe("Event types list for agents", () => {
     expect(shown(await listAs(w.users.carla.id)), "Carla, pending").toEqual(["Carla call"]);
     const paul = await listAs(w.users.paul.id);
     expect(shown(paul), "Paul, paused").toEqual([]);
-    expect(paul).toContain("No event types yet");
+    expect(paul).toContain("No booking pages yet");
 
     // Ana: her own page and Funding Advisors (member and team admin), not Spanish Desk (paused).
     const ana = await listAs(w.users.ana.id);
@@ -164,7 +166,8 @@ describe("Event types list for agents", () => {
     expect(shown(bob)).toEqual(["Funding consultation"]);
     expect(bob).not.toContain("Copy Spanish link");
     expect(bob).toContain(">ES off<");
-    expect(bob).toContain("Accepting bookings");
+    // The English page stays on.
+    expect(bob).not.toContain(">Off<");
     expectReadOnly(bob, "Bob");
 
     // Ana's own page keeps its Spanish link: its variant is on.
@@ -176,6 +179,30 @@ describe("Event types list for agents", () => {
 
     // Admins see the same mark next to the variant.
     expect(await listAs(w.users.admin.id)).toContain(">ES off<");
+  });
+
+  it("shows each page as a card with its public link, View page, and Text reminders on while merchant texts are on", async () => {
+    const w = await world();
+    const base = process.env.APP_BASE_URL!.replace(/\/$/, "");
+    await sql`update app.event_types set merchant_reminder_channels = '{email}' where id = ${w.pages.anaPage.id}`;
+    await sql`update app.event_types set merchant_reminder_channels = '{email,sms}' where id = ${w.pages.fundingPage.id}`;
+    const html = await listAs(w.users.ana.id);
+
+    /** The markup of one card, found by the id quick search links to (/event-types#page-<id>). */
+    const cardOf = (id: string) => {
+      const start = html.indexOf(`id="page-${id}"`);
+      expect(start, id).toBeGreaterThan(-1);
+      return html.slice(html.lastIndexOf("<article", start), html.indexOf("</article>", start));
+    };
+    const intro = cardOf(w.pages.anaPage.id);
+    expect(intro).toContain('tabindex="-1"');
+    expect(intro).toContain(">Personal<");
+    expect(intro).toContain(`href="${base}/ana-lopez/intro-call" target="_blank"`);
+    expect(intro).not.toContain("Text reminders on");
+    const funding = cardOf(w.pages.fundingPage.id);
+    expect(funding).toContain(">Team: Funding Advisors<");
+    expect(funding).toContain("Round-robin · Text reminders on");
+    expect(funding).toContain(`href="${base}/t/funding-advisors/consultation" target="_blank"`);
   });
 
   it("follows membership changes: an unpaused member sees the pages again", async () => {
@@ -197,15 +224,15 @@ describe("Event types list for agents", () => {
   });
 });
 
-describe("Event types list for managers", () => {
+describe("Booking pages list for managers", () => {
   it("shows every page read-only, grouped by team and owner", async () => {
     const w = await world();
     const html = await listAs(w.users.mara.id);
 
     expect(shown(html).sort()).toEqual([...PAGE_NAMES].sort());
     expectReadOnly(html, "Mara");
-    // Her own page under "Your event types", then teams, then other people's personal pages.
-    const order = ["Your event types", "Mara review", "Funding Advisors", "Funding consultation", "Spanish Desk", "Spanish desk call", "Ana Lopez", "Intro call", "Carla Diaz", "Carla call"];
+    // Her own page under "Your booking pages", then teams, then other people's personal pages.
+    const order = ["Your booking pages", "Mara review", "Funding Advisors", "Funding consultation", "Spanish Desk", "Spanish desk call", "Ana Lopez", "Intro call", "Carla Diaz", "Carla call"];
     const at = order.map((text) => html.indexOf(text));
     expect(at.every((i) => i >= 0), JSON.stringify(Object.fromEntries(order.map((t, i) => [t, at[i]])))).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
@@ -219,15 +246,15 @@ describe("Event types list for managers", () => {
   });
 });
 
-describe("Event types list for admins", () => {
-  it("is unchanged: every page, with editor links and New buttons", async () => {
+describe("Booking pages list for admins", () => {
+  it("is the management view: every page, with editor links and New buttons", async () => {
     const w = await world();
     const html = await listAs(w.users.admin.id);
 
     expect(shown(html).sort()).toEqual([...PAGE_NAMES].sort());
     for (const page of Object.values(w.pages)) expect(html).toContain(`href="/event-types/${page.id}"`);
     expect(html).toContain('href="/event-types/new"');
-    expect(html).toContain("New team event type");
+    expect(html).toContain("New team booking page");
     expect(html).toContain(`href="/event-types/${w.pages.fundingPage.id}/variants"`);
     expect(html).toContain("Your booking pages, team pages and other users&#x27; pages.");
     expect(html).not.toContain("upcoming with you");

@@ -285,7 +285,7 @@ export async function createEventTypeAction(_prev: ActionState, fd: FormData): P
     id = result.id;
   } catch (err) {
     if (err instanceof HostError) return fail(err.message, { hosts: err.message });
-    if (slugConflict(err)) return fail("That slug is already used.", { slug: `The owner already has a ${language === "es" ? "Spanish" : "English"} event type with this slug.` });
+    if (slugConflict(err)) return fail("That slug is already used.", { slug: `The owner already has a ${language === "es" ? "Spanish" : "English"} booking page with this slug.` });
     throw err;
   }
   revalidatePath("/event-types");
@@ -297,7 +297,7 @@ class HostError extends Error {}
 export async function updateEventTypeAction(id: string, _prev: ActionState, fd: FormData): Promise<ActionState> {
   const user = await requireUser();
   if (!managesPages(user)) return fail(PAGES_ADMIN_ONLY);
-  if (!isUuid(id)) return fail("Event type not found.");
+  if (!isUuid(id)) return fail("Booking page not found.");
   const parsed = readForm(fd);
   if (!parsed.success) return invalid(parsed.error);
   const v = parsed.data;
@@ -393,11 +393,11 @@ export async function updateEventTypeAction(id: string, _prev: ActionState, fd: 
       }
       return "ok" as const;
     });
-    if (res === "not_found") return fail("Event type not found or you cannot edit it.");
+    if (res === "not_found") return fail("Booking page not found or you cannot edit it.");
   } catch (err) {
     if (err instanceof HostError) return fail(err.message, { hosts: err.message });
     if (err instanceof SmsUnavailableError) return fail(err.message, err.fieldErrors);
-    if (slugConflict(err)) return fail("That slug is already used.", { slug: "Another event type of the same owner uses this slug in the same language." });
+    if (slugConflict(err)) return fail("That slug is already used.", { slug: "Another booking page of the same owner uses this slug in the same language." });
     if (pgCode(err) === "42501" && String((err as Error).message).includes("admin cutover")) {
       return fail("This page was imported from Calendly. An admin takes it live from Admin > Import.");
     }
@@ -405,13 +405,13 @@ export async function updateEventTypeAction(id: string, _prev: ActionState, fd: 
   }
   revalidatePath(`/event-types/${id}`);
   revalidatePath("/event-types");
-  return ok("Event type saved.");
+  return ok("Booking page saved.");
 }
 
 export async function deleteEventTypeAction(id: string): Promise<ActionState> {
   const user = await requireUser();
   if (!managesPages(user)) return fail(PAGES_ADMIN_ONLY);
-  if (!isUuid(id)) return fail("Event type not found.");
+  if (!isUuid(id)) return fail("Booking page not found.");
   try {
     const res = await withSessionUser(user, async (tx) => {
       if (!(await canWrite(tx, id))) return false;
@@ -419,13 +419,13 @@ export async function deleteEventTypeAction(id: string): Promise<ActionState> {
         select count(*)::int as n from app.bookings
         where event_type_id = ${id} or event_type_id in (select id from app.event_types where parent_event_type_id = ${id})
       `;
-      if (n > 0) throw new HostError("This event type has bookings, so it cannot be deleted. Turn it off instead.");
+      if (n > 0) throw new HostError("This booking page has bookings, so it cannot be deleted. Turn it off instead.");
       const [row] = await tx<{ name: string }[]>`delete from app.event_types where id = ${id} returning name`;
       if (!row) return false;
       await writeAudit(tx, { actorUserId: user.id, action: "event_type.delete", entityType: "event_type", entityId: id, before: { name: row.name } });
       return true;
     });
-    if (!res) return fail("Event type not found or you cannot delete it.");
+    if (!res) return fail("Booking page not found or you cannot delete it.");
   } catch (err) {
     if (err instanceof HostError) return fail(err.message);
     throw err;
@@ -438,7 +438,7 @@ export async function deleteEventTypeAction(id: string): Promise<ActionState> {
 export async function createSpanishVariantAction(parentId: string): Promise<ActionState> {
   const user = await requireUser();
   if (!managesPages(user)) return fail(PAGES_ADMIN_ONLY);
-  if (!isUuid(parentId)) return fail("Event type not found.");
+  if (!isUuid(parentId)) return fail("Booking page not found.");
   let childId: string | null = null;
   try {
     childId = await withSessionUser(user, async (tx) => {
@@ -470,7 +470,7 @@ export async function createSpanishVariantAction(parentId: string): Promise<Acti
     if (pgCode(err) === "23505") return fail("A Spanish variant already exists.");
     throw err;
   }
-  if (!childId) return fail("Only English event types you manage can get a Spanish variant.");
+  if (!childId) return fail("Only English booking pages can get a Spanish variant.");
   revalidatePath(`/event-types/${parentId}`);
   revalidatePath("/event-types");
   redirect(`/event-types/${parentId}/variants?created=1`);
@@ -549,8 +549,8 @@ export async function toggleOverrideAction(childId: string, _prev: ActionState, 
     });
     return parentId;
   });
-  if (res === "not_found") return fail("Event type not found or you cannot edit it.");
-  if (res === "not_variant") return fail("This event type is not a language variant.");
+  if (res === "not_found") return fail("Booking page not found or you cannot edit it.");
+  if (res === "not_variant") return fail("This booking page is not a language variant.");
   revalidatePath(`/event-types/${res}/variants`);
   revalidatePath(`/event-types/${childId}`);
   if (group === "sf_settings") revalidatePath(`/admin/event-types/${childId}/salesforce`);

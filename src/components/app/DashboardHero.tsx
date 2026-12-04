@@ -19,7 +19,7 @@ export function DashboardHero({
   timezone: string;
   upcomingCount: number;
   publicUrl: string;
-  /** Only admins create booking pages, so only they get the New event type button. */
+  /** Only admins create booking pages, so only they get the New booking page button. */
   canCreatePages: boolean;
 }) {
   const now = DateTime.now().setZone(timezone);
@@ -49,7 +49,7 @@ export function DashboardHero({
             href="/event-types/new"
             className="inline-flex h-10 items-center rounded-lg bg-white px-4 text-sm font-semibold text-navy shadow-sm transition hover:bg-white/90"
           >
-            New event type
+            New booking page
           </Link>
         ) : null}
         <Link

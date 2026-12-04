@@ -98,7 +98,7 @@ export default async function AdminPage() {
               ))}
             </ul>
             {data.deadJobs.length ? (
-              <Table caption="Dead Outlook event and email jobs">
+              <Table caption="Dead Outlook event and email jobs" stickyActions>
                 <THead>
                   <TR>
                     <TH>Job</TH>
@@ -146,7 +146,7 @@ export default async function AdminPage() {
 
       <Card className="mt-6" aria-labelledby="teams-h">
         <CardHeader id="teams-h" title="Teams" description="Queue sync and Slack configuration per team." actions={<ButtonLink href="/admin/teams/new" variant="secondary" size="sm">New team</ButtonLink>} />
-        <Table caption="Teams and sync status">
+        <Table caption="Teams and sync status" stickyActions>
           <THead>
             <TR>
               <TH>Team</TH>

@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { ROLE_LABEL } from "@/lib/permissions";
-import { EMPTY_SEARCH, matchNavItems, moveActive, SEARCH_DEBOUNCE_MS, type CommandNavItem, type SearchResponse } from "@/lib/search";
+import { EMPTY_SEARCH, matchNavItems, moveActive, SEARCH_DEBOUNCE_MS, searchStatus, type CommandNavItem, type SearchResponse } from "@/lib/search";
 import { cn } from "@/lib/cn";
 
 type Option =
@@ -134,6 +134,14 @@ function QuickSearch({ onClose, onNavigate, items, appBaseUrl }: CommandDialogPr
   function openOption(option: Option) {
     close();
     onNavigate?.();
+    const target = new URL(option.href, window.location.href);
+    if (target.hash && target.pathname === window.location.pathname && target.search === window.location.search) {
+      // A card on the current page (a booking page on the Booking pages list): a fragment
+      // navigation scrolls to it and fires hashchange, which focuses it (HashTargetFocus).
+      if (target.hash === window.location.hash) window.dispatchEvent(new HashChangeEvent("hashchange"));
+      else window.location.assign(target.href);
+      return;
+    }
     router.push(option.href);
   }
 
@@ -161,10 +169,7 @@ function QuickSearch({ onClose, onNavigate, items, appBaseUrl }: CommandDialogPr
     }
   }
 
-  const copiedMessage = copied ? (copied.ok ? "Link copied to clipboard" : "Could not copy the link") : "";
-  const status =
-    copiedMessage ||
-    (loading ? "Searching…" : failed ? "Could not load people and booking pages" : remote ? `${options.length} result${options.length === 1 ? "" : "s"}` : "");
+  const status = searchStatus({ term, options: options.length, loading, failed, copied: copied ? copied.ok : null });
 
   return (
     <dialog

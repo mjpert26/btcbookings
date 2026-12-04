@@ -60,7 +60,7 @@ export default async function IntegrationsPage() {
           <CardHeader title="Connected apps" description="Apps you approved through the MCP sign-in. Disconnecting signs the app out immediately." />
           <CardBody>
             {apps.length ? (
-              <Table caption="Connected apps">
+              <Table caption="Connected apps" stickyActions>
                 <THead>
                   <TR>
                     <TH>App</TH>
@@ -108,7 +108,7 @@ export default async function IntegrationsPage() {
             </div>
             <NewApiKey blocked={blocked} />
             {keys.length ? (
-              <Table caption="Your API keys">
+              <Table caption="Your API keys" stickyActions>
                 <THead>
                   <TR>
                     <TH>Name</TH>

@@ -27,6 +27,8 @@ vi.mock("next/headers", () => ({
 const { GET, dynamic } = await import("@/app/api/search/route");
 const { startImpersonation } = await import("@/server/auth/impersonation");
 const { getSessionUser } = await import("@/server/auth/session");
+const { renderToStaticMarkup } = await import("react-dom/server");
+const { default: EventTypesPage } = await import("@/app/(app)/event-types/page");
 
 /** Development cookie name (tests do not run with NODE_ENV=production). */
 const SESSION = "btc_session";
@@ -144,20 +146,22 @@ describe("GET /api/search", () => {
     expect(names(await search("  planning call  "))).toEqual(["Planning call"]);
   });
 
-  it("gives an agent the pages on their Booking pages list: their own, and those of teams they are a team admin of", async () => {
-    const { agent, own } = await world();
+  it("gives an agent the pages on their Booking pages list: their own, and those of teams they are an active member or team admin of", async () => {
+    const { agent, own, alpha } = await world();
     await signIn(agent.id);
     const res = await search("planning");
     expect(res.status).toBe(200);
     expect(res.cacheControl).toBe("no-store");
     expect(res.body.people).toEqual([]);
-    // Not: Alpha (an active member only), Bravo and Echo (paused or pending, even as a host),
-    // Delta (not on it), Olive's page, the Spanish variant.
-    expect(names(res)).toEqual(["Planning Charlie", "Planning call"]);
+    // Not: Bravo and Echo (paused or pending, even as a host), Delta (not on it), Olive's page,
+    // the Spanish variant.
+    expect(names(res)).toEqual(["Planning Alpha", "Planning Charlie", "Planning call"]);
     const byName = new Map(res.body.pages.map((p) => [p.name, p]));
-    // Opening a page from quick search goes to the list: only admins open the editor.
-    expect(byName.get("Planning call")).toMatchObject({ id: own, publicPath: `/${await slugOf(agent.id)}/planning-call`, teamName: null, href: "/event-types" });
-    expect(byName.get("Planning Charlie")).toMatchObject({ teamName: "Charlie", href: "/event-types" });
+    // Opening a page from quick search goes to its card on the list: only admins open the editor.
+    expect(byName.get("Planning call")).toMatchObject({ id: own, publicPath: `/${await slugOf(agent.id)}/planning-call`, teamName: null, href: `/event-types#page-${own}` });
+    expect(byName.get("Planning Alpha")).toMatchObject({ teamName: "Alpha", publicPath: `/t/${alpha.slug}/planning-alpha` });
+    const charlie = byName.get("Planning Charlie")!;
+    expect(charlie).toMatchObject({ teamName: "Charlie", href: `/event-types#page-${charlie.id}` });
   });
 
   it("never gives an agent people, even when names and emails match", async () => {
@@ -168,19 +172,17 @@ describe("GET /api/search", () => {
     }
   });
 
-  it("never gives an agent pages that are not on their list: other teams, teams they only belong to or host for, or other people's", async () => {
+  it("never gives an agent pages that are not on their list: other teams, teams they are paused or pending on or only host for, or other people's", async () => {
     const { agent } = await world();
     await signIn(agent.id);
-    // Delta: no membership. Alpha: an active member, not a team admin. Bravo: paused, a host of
-    // one page. Echo: pending onboarding, a host. Olive's: someone else's.
-    for (const q of ["planning delta", "planning-delta", "planning alpha", "bravo hosted", "bravo other", "echo hosted", "planning olive"]) {
+    // Delta: no membership. Bravo: paused, a host of one page. Echo: pending onboarding, a host.
+    // Olive's: someone else's.
+    for (const q of ["planning delta", "planning-delta", "bravo hosted", "bravo other", "echo hosted", "planning olive"]) {
       expect((await search(q)).body.pages, q).toEqual([]);
     }
   });
 
   it("never returns a page that is not on the user's Booking pages list", async () => {
-    const { renderToStaticMarkup } = await import("react-dom/server");
-    const { default: EventTypesPage } = await import("@/app/(app)/event-types/page");
     const { admin, manager, agent, olive } = await world();
     let listed = 0;
     for (const [who, label] of [[admin, "admin"], [manager, "manager"], [agent, "agent"], [olive, "Olive"]] as const) {
@@ -202,19 +204,23 @@ describe("GET /api/search", () => {
     expect(names(await search("planning-charlie"))).toEqual(["Planning Charlie"]);
   });
 
-  it("gives a manager no pages of a team they are only a member of, and no people", async () => {
+  it("gives a manager every page, opened on the list, and no people", async () => {
     const { manager } = await world();
     await signIn(manager.id);
-    expect(names(await search("planning"))).toEqual([]);
+    const res = await search("planning");
+    expect(names(res)).toEqual(
+      ["Planning Alpha", "Planning Bravo hosted", "Planning Bravo other", "Planning Charlie", "Planning Delta", "Planning Echo hosted", "Planning Olive", "Planning call"].sort(),
+    );
+    for (const p of res.body.pages) expect(p.href).toBe(`/event-types#page-${p.id}`);
     expect((await search("quinn")).body.people).toEqual([]);
   });
 
-  it("gives an admin their own pages and every team page, opened in the editor", async () => {
+  it("gives an admin every page, opened in the editor", async () => {
     const { admin } = await world();
     await signIn(admin.id);
     const res = await search("planning");
     expect(names(res)).toEqual(
-      ["Planning Alpha", "Planning Bravo hosted", "Planning Bravo other", "Planning Charlie", "Planning Delta", "Planning Echo hosted"].sort(),
+      ["Planning Alpha", "Planning Bravo hosted", "Planning Bravo other", "Planning Charlie", "Planning Delta", "Planning Echo hosted", "Planning Olive", "Planning call"].sort(),
     );
     for (const p of res.body.pages) expect(p.href).toBe(`/event-types/${p.id}`);
   });
@@ -274,5 +280,108 @@ describe("GET /api/search", () => {
     await signIn(admin.id);
     expect((await search("%%")).body.people).toEqual([]);
     expect((await search("__")).body.people).toEqual([]);
+  });
+});
+
+/**
+ * The Booking pages list and quick search share one rule (bookingPagesVisibleTo()), so for every
+ * kind of viewer each search result is on the list and each listed page is found by search.
+ */
+describe("Booking pages list and quick search", () => {
+  /**
+   * Alpha: Bob is an active member. Bravo: Paul is paused and hosts its page. Echo: Pam is pending
+   * onboarding and hosts its page. Charlie: Tia is its team admin and not a member. Delta: nobody
+   * here. Nora is an agent on no team. Everyone but the admin owns a personal page; Mona
+   * (manager) is also an active member of Delta. Alpha's page has a Spanish variant.
+   */
+  async function roles() {
+    const admin = await makeUser(sql, { role: "admin", name: "Ada Admin" });
+    const manager = await makeUser(sql, { role: "manager", name: "Mona Manager" });
+    const teamAdmin = await makeUser(sql, { name: "Tia Teamadmin" });
+    const bob = await makeUser(sql, { name: "Bob Member" });
+    const pending = await makeUser(sql, { name: "Pam Pending" });
+    const paused = await makeUser(sql, { name: "Paul Paused" });
+    const loner = await makeUser(sql, { name: "Nora Noteam" });
+    const [alpha, bravo, charlie, delta, echo] = [await team("Alpha"), await team("Bravo"), await team("Charlie"), await team("Delta"), await team("Echo")];
+    await member(alpha.id, bob, "active");
+    const pausedRow = await member(bravo.id, paused, "paused");
+    const pendingRow = await member(echo.id, pending, "pending_onboarding");
+    await sql`insert into app.team_admins (team_id, user_id) values (${charlie.id}, ${teamAdmin.id})`;
+    await member(delta.id, manager, "active");
+
+    const pages: Record<string, string> = {};
+    pages["Planning Alpha"] = await page({ name: "Planning Alpha", slug: "planning-alpha", team: alpha.id });
+    await page({ name: "Planificación Alpha", slug: "planning-alpha", team: alpha.id, parent: pages["Planning Alpha"], language: "es" });
+    pages["Planning Bravo"] = await page({ name: "Planning Bravo", slug: "planning-bravo", team: bravo.id });
+    await sql`insert into app.event_type_hosts (event_type_id, team_member_id) values (${pages["Planning Bravo"]}, ${pausedRow})`;
+    pages["Planning Echo"] = await page({ name: "Planning Echo", slug: "planning-echo", team: echo.id });
+    await sql`insert into app.event_type_hosts (event_type_id, team_member_id) values (${pages["Planning Echo"]}, ${pendingRow})`;
+    pages["Planning Charlie"] = await page({ name: "Planning Charlie", slug: "planning-charlie", team: charlie.id });
+    pages["Planning Delta"] = await page({ name: "Planning Delta", slug: "planning-delta", team: delta.id });
+    for (const [name, who] of [["Planning Mona", manager], ["Planning Tia", teamAdmin], ["Planning Bob", bob], ["Planning Pam", pending], ["Planning Paul", paused], ["Planning Nora", loner]] as const) {
+      pages[name] = await page({ name, slug: name.toLowerCase().replace(" ", "-"), owner: who.id });
+    }
+    const all = Object.keys(pages).sort();
+    const viewers = {
+      admin: { user: admin, sees: all },
+      manager: { user: manager, sees: all },
+      "team admin": { user: teamAdmin, sees: ["Planning Charlie", "Planning Tia"] },
+      "active member": { user: bob, sees: ["Planning Alpha", "Planning Bob"] },
+      "pending member": { user: pending, sees: ["Planning Pam"] },
+      "paused member": { user: paused, sees: ["Planning Paul"] },
+      "agent on no team": { user: loner, sees: ["Planning Nora"] },
+    };
+    return { admin, pages, all, viewers };
+  }
+
+  /** The page names on the list rendered for the signed-in user. */
+  async function listed(all: string[]): Promise<{ html: string; names: string[] }> {
+    const html = renderToStaticMarkup(await EventTypesPage({ searchParams: Promise.resolve({}) } as never));
+    return { html, names: all.filter((name) => html.includes(`>${name}<`)) };
+  }
+
+  /** Every search result for the signed-in user over a few queries, by name. */
+  async function found(queries: string[]): Promise<SearchResponse["pages"]> {
+    const out = new Map<string, SearchResponse["pages"][number]>();
+    for (const q of queries) for (const p of (await search(q)).body.pages) out.set(p.id, p);
+    return [...out.values()];
+  }
+
+  it("returns only listed pages and finds every listed page, for every kind of viewer", async () => {
+    const { pages, all, viewers } = await roles();
+    for (const [label, v] of Object.entries(viewers)) {
+      jar.values.clear();
+      await signIn(v.user.id);
+      const list = await listed(all);
+      expect(list.names, `${label}: the list`).toEqual(v.sees);
+
+      // Search results (8 at most per query) are a subset of the list.
+      const results = await found(["planning", "plan", "alpha", "bravo", "echo", "delta", ...all]);
+      for (const p of results) expect(v.sees, `${label}: ${p.name} is not on the list`).toContain(p.name);
+      // Every listed page is found by its name, and its result opens its card on the list.
+      for (const name of v.sees) {
+        const hit = (await search(name)).body.pages.find((p) => p.name === name);
+        expect(hit, `${label}: ${name} not found`).toBeDefined();
+        expect(hit!.id).toBe(pages[name]);
+        expect(list.html, `${label}: no card for ${name}`).toContain(`id="page-${hit!.id}"`);
+      }
+    }
+  });
+
+  it("gives an admin signed in as someone that person's list and results", async () => {
+    const { admin, all, viewers } = await roles();
+    for (const [label, v] of Object.entries(viewers)) {
+      if (label === "admin") continue;
+      jar.values.clear();
+      await signIn(v.user.id);
+      const own = { list: (await listed(all)).names, results: (await search("planning")).body };
+
+      jar.values.clear();
+      await signIn(admin.id);
+      const started = await startImpersonation((await getSessionUser())!, v.user.id);
+      if (!started.ok) throw new Error(`${label}: ${started.reason}`);
+      expect((await listed(all)).names, `${label} as signed in as`).toEqual(own.list);
+      expect((await search("planning")).body, `${label} as signed in as`).toEqual(own.results);
+    }
   });
 });

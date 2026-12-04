@@ -112,10 +112,10 @@ export default async function SfJobsPage({ searchParams }: { searchParams: Promi
       </form>
 
       {jobs.length === 0 ? (
-        <EmptyState title="No lead jobs" description="Jobs appear when bookings are made on event types that send bookings to Salesforce." />
+        <EmptyState title="No lead jobs" description="Jobs appear when bookings are made on booking pages that send bookings to Salesforce." />
       ) : (
         <Card>
-          <Table caption="Salesforce lead jobs">
+          <Table caption="Salesforce lead jobs" stickyActions>
             <THead>
               <TR>
                 <TH>Created</TH>

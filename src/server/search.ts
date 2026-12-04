@@ -1,21 +1,25 @@
 import "server-only";
 import type { Tx } from "@/server/db/client";
 import { can, type Role } from "@/lib/permissions";
+import { teamVisibleTo } from "@/server/teams/access";
 import { bookingPageHref, escapeLike, PAGES_LIMIT, PEOPLE_LIMIT, type SearchPage, type SearchPerson, type SearchResponse } from "@/lib/search";
 
 export type SearchViewer = { id: string; role: Role };
 
 /**
- * SQL condition: the booking page `et` (alias of app.event_types) is on the viewer's Booking
- * pages list, so quick search never offers a page the list does not show. This is the list's own
- * rule in src/app/(app)/event-types/page.tsx: pages the viewer owns, and pages of teams the viewer
- * administers (app.is_team_admin(), true for every team when the viewer is an admin). Membership
- * or hosting alone does not put a team's pages on the list. When the list's rule changes (plan
- * Task I5, after the launch-permissions merge), change this with it, or make the list use this.
- * Run it in the viewer's RLS transaction: app.is_team_admin() reads that transaction's user.
+ * SQL condition: the booking page `et` (alias of app.event_types) is visible to the viewer. The
+ * Booking pages list (src/app/(app)/event-types/page.tsx) and quick search both use it, so search
+ * never offers a page the list does not show and finds every page it does.
+ *
+ * Managers and admins (pages.read_all) see every page. Agents, team admins included, see the
+ * pages they own and the pages of the teams they see on /teams: an active membership or a team
+ * admin row (teamVisibleTo()). Pending or paused members, and hosts without such a membership,
+ * do not get a team's pages. RLS on app.event_types admits more (any team member), so this
+ * condition, not RLS, decides. Pass the session user and run it in that user's transaction.
  */
 export function bookingPagesVisibleTo(tx: Tx, viewer: SearchViewer) {
-  return tx`(et.owner_user_id = ${viewer.id} or (et.team_id is not null and app.is_team_admin(et.team_id)))`;
+  if (can(viewer.role, "pages.read_all")) return tx`true`;
+  return tx`(et.owner_user_id = ${viewer.id} or (et.team_id is not null and ${teamVisibleTo(tx, viewer, tx`et.team_id`)}))`;
 }
 
 /**

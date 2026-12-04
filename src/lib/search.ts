@@ -52,19 +52,38 @@ export type SearchPerson = { id: string; name: string; email: string; role: Role
  */
 export type SearchPage = { id: string; name: string; publicPath: string; teamName: string | null; href: string };
 
+/** The id of a booking page's card on the Booking pages list, the target of `/event-types#page-<id>`. */
+export function bookingPageElementId(id: string): string {
+  return `page-${id}`;
+}
+
 /**
  * Where quick search opens a booking page. Only people who can change any booking page
  * (pages.manage_all: admins) open the editor at /event-types/<id>. Everyone else opens the
- * Booking pages list, which shows the page with its public link and Copy link: with the launch
- * permissions, the editor sends anyone else back to the list with an "admins only" notice.
+ * Booking pages list on the page's card (`/event-types#page-<id>`), which takes focus and shows
+ * the public link and Copy link: the editor sends anyone else back to the list with an "admins
+ * only" notice.
  */
 export function bookingPageHref(role: Role, id: string): string {
-  return can(role, "pages.manage_all") ? `/event-types/${id}` : "/event-types";
+  return can(role, "pages.manage_all") ? `/event-types/${id}` : `/event-types#${bookingPageElementId(id)}`;
 }
 
 export type SearchResponse = { people: SearchPerson[]; pages: SearchPage[] };
 
 export const EMPTY_SEARCH: SearchResponse = { people: [], pages: [] };
+
+/**
+ * What quick search announces in its live region: a copied link first, then "Searching…" or a
+ * failure while people and booking pages load, else the number of results. Every non-empty
+ * query is counted, including one character, which matches only the Go to links.
+ */
+export function searchStatus(s: { term: string; options: number; loading: boolean; failed: boolean; copied: boolean | null }): string {
+  if (s.copied !== null) return s.copied ? "Link copied to clipboard" : "Could not copy the link";
+  if (!s.term) return "";
+  if (s.loading) return "Searching…";
+  if (s.failed) return "Could not load people and booking pages";
+  return `${s.options} result${s.options === 1 ? "" : "s"}`;
+}
 
 /** A navigation link quick search can open. navLinks() in src/lib/nav.ts returns these. */
 export type CommandNavItem = { id: string; label: string; href: string; trail: string[] };

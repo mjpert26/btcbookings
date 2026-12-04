@@ -89,7 +89,7 @@ export default async function ErrorsPage({ searchParams }: { searchParams: Promi
         <EmptyState title="No errors" description={f.status === "unresolved" ? "Nothing needs attention." : "Nothing matches these filters."} />
       ) : (
         <Card>
-          <Table caption="Error log entries">
+          <Table caption="Error log entries" stickyActions>
             <THead>
               <TR>
                 <TH>Source</TH>

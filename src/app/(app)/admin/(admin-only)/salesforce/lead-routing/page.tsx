@@ -102,11 +102,11 @@ export default async function LeadRoutingPage() {
         {rows.length === 0 ? (
           <EmptyState
             title="No booking pages yet"
-            description="Create an event type first. Its Salesforce settings, including the ISO, then appear here."
-            action={<ButtonLink href="/event-types">Go to event types</ButtonLink>}
+            description="Create a booking page first. Its Salesforce settings, including the ISO, then appear here."
+            action={<ButtonLink href="/event-types">Go to booking pages</ButtonLink>}
           />
         ) : (
-          <Table caption="Lead settings by booking page">
+          <Table caption="Lead settings by booking page" stickyActions>
             <THead>
               <TR>
                 <TH>Booking page</TH>

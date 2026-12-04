@@ -139,7 +139,7 @@ export default async function VariantsPage({ params, searchParams }: { params: P
     <>
       <PageHeader
         breadcrumbs={[
-          { href: "/event-types", label: "Event types" },
+          { href: "/event-types", label: "Booking pages" },
           { href: `/event-types/${id}`, label: p.name },
         ]}
         title="Language variants"

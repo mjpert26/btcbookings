@@ -10,6 +10,7 @@ export function Card({
   children: ReactNode;
   className?: string;
   as?: "section" | "div" | "article";
+  id?: string;
   "aria-labelledby"?: string;
   "aria-label"?: string;
   tabIndex?: number;

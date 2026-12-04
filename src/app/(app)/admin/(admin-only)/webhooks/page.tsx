@@ -45,7 +45,7 @@ export default async function AdminWebhooksPage() {
           />
           <CardBody>
             {endpoints.length ? (
-              <Table caption="Webhook endpoints">
+              <Table caption="Webhook endpoints" stickyActions>
                 <THead>
                   <TR>
                     <TH>URL</TH>

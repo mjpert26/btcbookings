@@ -63,7 +63,7 @@ function Section({ title, description, badge, children }: { title: string; descr
 function InheritedNote({ variantsHref }: { variantsHref?: string }) {
   return (
     <p className="rounded-md bg-primary/5 px-3 py-2 text-sm text-navy">
-      Inherited from the English event type. To change it here,{" "}
+      Inherited from the English page. To change it here,{" "}
       {variantsHref ? (
         <Link href={variantsHref} className="font-semibold text-primary underline">
           override it on the variants page
@@ -187,7 +187,7 @@ export function EventTypeForm({
   const smsLocked = (value: string, saved: string[]) => value === SMS_CHANNEL && !smsAvailable && !saved.includes(SMS_CHANNEL);
 
   return (
-    <ActionForm action={action} className="space-y-6" aria-label={mode === "create" ? "Create event type" : "Edit event type"}>
+    <ActionForm action={action} className="space-y-6" aria-label={mode === "create" ? "Create booking page" : "Edit booking page"}>
       {isChild ? inherited.map((g) => <InheritedHidden key={g} group={g} values={values} />) : null}
       <Section title="Basics">
         {mode === "create" && ownerOptions && ownerOptions.length > 1 ? (
@@ -197,7 +197,7 @@ export function EventTypeForm({
             value={owner}
             onChange={(e) => setOwner(e.target.value)}
             options={ownerOptions}
-            hint="Team event types are shared by the team's members. A page for another user appears on their Event types list."
+            hint="Team booking pages are shared by the team's members. A page for another user appears on their Booking pages list."
             wrapperClassName="max-w-md"
           />
         ) : mode === "create" ? (
@@ -298,7 +298,7 @@ export function EventTypeForm({
       </Section>
 
       {team ? (
-        <Section title="Team routing" description="How bookings are assigned to team members. Routing always belongs to this event type, including variants.">
+        <Section title="Team routing" description="How bookings are assigned to team members. Routing always belongs to this booking page, including variants.">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <Select
               label="Scheduling mode"
@@ -320,7 +320,7 @@ export function EventTypeForm({
               <HostsEditor members={members} initial={values.hosts} mode={schedulingMode} />
             </Fieldset>
           ) : (
-            <p className="text-sm text-muted">Choose specific hosts after creating the event type. By default every active team member is eligible.</p>
+            <p className="text-sm text-muted">Choose specific hosts after creating the booking page. By default every active team member is eligible.</p>
           )}
         </Section>
       ) : null}
@@ -402,7 +402,7 @@ export function EventTypeForm({
       </Section>
 
       <div className="sticky bottom-0 z-10 -mx-4 flex items-center gap-3 border-t border-border bg-surface/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-brand sm:border">
-        <SubmitButton>{submitLabel ?? (mode === "create" ? "Create event type" : "Save changes")}</SubmitButton>
+        <SubmitButton>{submitLabel ?? (mode === "create" ? "Create booking page" : "Save changes")}</SubmitButton>
         <Link href="/event-types" className="text-sm font-medium text-muted hover:text-navy">
           Cancel
         </Link>

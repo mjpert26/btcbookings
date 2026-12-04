@@ -8,7 +8,7 @@ import { manageableTeams, ownerUserOptions, scheduleOptions } from "../_data";
 import { requirePageAdmin } from "../_access";
 import { NEW_EVENT_TYPE } from "../_values";
 
-export const metadata: Metadata = { title: "New event type" };
+export const metadata: Metadata = { title: "New booking page" };
 
 export default async function NewEventTypePage({ searchParams }: { searchParams: Promise<{ team?: string }> }) {
   const user = await requirePageAdmin();
@@ -29,7 +29,7 @@ export default async function NewEventTypePage({ searchParams }: { searchParams:
 
   return (
     <>
-      <PageHeader breadcrumbs={[{ href: "/event-types", label: "Event types" }]} title="New event type" description="Create a booking page people can schedule with." />
+      <PageHeader breadcrumbs={[{ href: "/event-types", label: "Booking pages" }]} title="New booking page" description="Create a booking page people can schedule with." />
       <EventTypeForm
         action={createEventTypeAction}
         values={NEW_EVENT_TYPE}

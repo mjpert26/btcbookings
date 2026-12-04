@@ -99,7 +99,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <StatCard index={0} label="Next 7 days" value={data.upcoming.length} hint="Upcoming meetings you host" href="/bookings" tone="highlight" />
         <StatCard index={1} label="Last 30 days" value={data.counts.last30} hint="Meetings held" href="/bookings?tab=past" />
-        <StatCard index={2} label="Active event types" value={data.counts.event_types} hint="Your individual booking pages" href="/event-types" />
+        <StatCard index={2} label="Active booking pages" value={data.counts.event_types} hint="Your personal booking pages" href="/event-types" />
         <StatCard
           index={3}
           label="Flagged"

@@ -286,12 +286,42 @@ test.describe("quick search", () => {
     await input.fill("intro");
     const intro = dialog(page).getByRole("group", { name: "Booking pages" }).getByRole("option", { name: /Intro call/ });
     await expect(intro).toHaveAttribute("aria-selected", "true");
-    // Only admins change booking pages, so an agent lands on the Booking pages list, which
-    // shows the page and its Copy link, not on the editor.
+    // Only admins change booking pages, so an agent lands on the page's card on the Booking
+    // pages list, which takes focus and shows the public link and Copy link, not on the editor.
     await page.keyboard.press("Enter");
-    await page.waitForURL(/\/event-types$/);
-    await expect(page.getByRole("main").getByRole("link", { name: "Intro call" })).toBeVisible();
-    await expect(page.getByRole("main").getByText("/ana-lopez/intro-call")).toBeVisible();
+    await page.waitForURL(/\/event-types#page-e1000000-0000-4000-8000-000000000001$/);
+    const card = page.getByRole("article", { name: "Intro call" });
+    await expect(card).toBeFocused();
+    await expect(card).toHaveAttribute("data-targeted", "");
+    await expect(card.getByText("/ana-lopez/intro-call")).toBeVisible();
+    await expect(card.getByRole("button", { name: "Copy link for Intro call" })).toBeVisible();
+
+    // From the list itself, another result focuses its card without leaving the page.
+    await page.keyboard.press("Control+k");
+    await expect(input).toBeFocused();
+    await page.keyboard.type("funding");
+    await expect(dialog(page).getByRole("group", { name: "Booking pages" }).getByRole("option", { name: /Funding consultation/ })).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/\/event-types#page-e1000000-0000-4000-8000-000000000003$/);
+    const funding = page.getByRole("article", { name: "Funding consultation" });
+    await expect(funding).toBeFocused();
+    await expect(funding).toHaveAttribute("data-targeted", "");
+    await expect(card).not.toHaveAttribute("data-targeted", "");
+  });
+
+  test("announces the number of results, also for one character", async ({ page }) => {
+    await signIn(page, USER!);
+    await go(page, "/dashboard");
+    await searchButton(page).click();
+    const status = dialog(page).locator("[aria-live=polite]");
+    await expect(status).toHaveText("");
+    await page.keyboard.type("b");
+    const count = await dialog(page).getByRole("option").count();
+    expect(count).toBeGreaterThan(0);
+    await expect(status).toHaveText(`${count} result${count === 1 ? "" : "s"}`);
+    await page.keyboard.type("ook");
+    await expect(dialog(page).getByRole("option")).toHaveText([/Bookings/, /Booking pages/]);
+    await expect(status).toHaveText("2 results");
   });
 
   test("an admin opens a booking page result in the editor", async ({ page }) => {
@@ -582,20 +612,27 @@ test.describe("laptop widths", () => {
   });
 });
 
-/** At the current width, every row action in the Users and Sync alerts tables is inside the table's visible box. */
+/**
+ * At the current width, every row action (a control in the last column) of the tables with row
+ * actions that scroll at 1024 px is inside the table's visible box.
+ */
 async function checkActionsInView(page: Page) {
-  for (const [url, caption, action] of [
-    ["/admin/users", /^Users/, /^More actions for /],
-    ["/admin/teams/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/sync", "Sync alerts", /^(Approve mass removal|Resolve)/],
+  for (const [url, caption] of [
+    ["/admin/users", /^Users/],
+    ["/admin/teams/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/sync", "Sync alerts"],
+    ["/teams/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "Team members"],
+    ["/admin/salesforce/jobs", "Salesforce lead jobs"],
+    ["/admin/salesforce/lead-routing", "Lead settings by booking page"],
   ] as const) {
     await go(page, url);
     const table = page.getByRole("table", { name: caption });
     const box = (await table.locator("xpath=..").boundingBox())!;
-    const buttons = table.getByRole("button", { name: action });
-    expect(await buttons.count(), url).toBeGreaterThan(0);
-    for (const button of await buttons.all()) {
-      const name = (await button.getAttribute("aria-label")) ?? (await button.textContent());
-      const b = (await button.boundingBox())!;
+    const controls = table.locator("tbody tr > td:last-child").locator("a[href], button, summary");
+    expect(await controls.count(), url).toBeGreaterThan(0);
+    for (const control of await controls.all()) {
+      if (!(await control.isVisible())) continue;
+      const name = (await control.getAttribute("aria-label")) ?? (await control.textContent());
+      const b = (await control.boundingBox())!;
       expect(b.x, `${url}: ${name}`).toBeGreaterThanOrEqual(box.x - 0.5);
       expect(b.x + b.width, `${url}: ${name}`).toBeLessThanOrEqual(box.x + box.width + 0.5);
     }

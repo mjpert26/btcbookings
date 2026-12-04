@@ -135,6 +135,12 @@ const PATHS = {
     </>
   ),
   externalLink: <path d="M15 3h6v6M10 14L21 3M21 14v7H3V3h7" />,
+  info: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 8h.01M11 12h1v5h1" />
+    </>
+  ),
   signOut: (
     <>
       <path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4" />

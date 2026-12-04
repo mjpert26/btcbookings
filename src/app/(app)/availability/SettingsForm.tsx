@@ -29,7 +29,7 @@ export function SettingsForm({
         max={50}
         inputMode="numeric"
         defaultValue={initial.dailyBookingCap ?? ""}
-        hint="Leave empty for no limit. Applies across all event types."
+        hint="Leave empty for no limit. Applies across all booking pages."
         wrapperClassName="max-w-xs"
       />
       <Select

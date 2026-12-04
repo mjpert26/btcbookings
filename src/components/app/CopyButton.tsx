@@ -10,6 +10,7 @@ export function CopyButton({
   variant = "secondary",
   size = "sm",
   iconOnlyBelowSm = false,
+  srSuffix,
   className,
 }: {
   text: string;
@@ -18,6 +19,8 @@ export function CopyButton({
   size?: ButtonSize;
   /** Below 640 px show only the icon; the label stays the accessible name. */
   iconOnlyBelowSm?: boolean;
+  /** Visually hidden text after the label, so several copy buttons on a page have distinct names. */
+  srSuffix?: string;
   className?: string;
 }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
@@ -48,6 +51,7 @@ export function CopyButton({
         ) : (
           shown
         )}
+        {srSuffix ? <span className="sr-only">{srSuffix}</span> : null}
       </button>
       <span className="sr-only" aria-live="polite">
         {state === "copied" ? "Link copied to clipboard" : state === "failed" ? "Could not copy the link" : ""}

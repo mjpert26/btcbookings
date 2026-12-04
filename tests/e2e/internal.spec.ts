@@ -102,17 +102,21 @@ test.describe("regular user", () => {
   test("booking pages are read-only: cards with copy links, no New button, no editor", async ({ page }) => {
     await go(page, "/event-types");
     const main = page.getByRole("main");
-    await expect(main.getByRole("link", { name: /New (team )?event type|Create event type/ })).toHaveCount(0);
+    await expect(main.getByRole("link", { name: /New (team )?booking page|Create booking page/ })).toHaveCount(0);
     const card = (name: string) => main.getByRole("listitem").filter({ has: page.getByRole("heading", { name }) });
-    // Her own page: name, durations, location and status, with copy buttons and no links.
+    const origin = new URL(page.url()).origin;
+    // Her own page: name, durations and location, with copy buttons and View page as its only link.
     await expect(card("Intro call")).toContainText("15 min / 30 min · Microsoft Teams");
-    await expect(card("Intro call")).toContainText(/Accepting bookings|Off/);
+    await expect(card("Intro call")).toContainText("Personal");
     await expect(card("Intro call").getByRole("button", { name: "Copy link" })).toBeVisible();
     await expect(card("Intro call").getByRole("button", { name: "Copy Spanish link" })).toBeVisible();
-    await expect(card("Intro call").getByRole("link")).toHaveCount(0);
+    await expect(card("Intro call").getByRole("link")).toHaveCount(1);
+    await expect(card("Intro call").getByRole("link", { name: /View page/ })).toHaveAttribute("href", `${origin}/ana-lopez/intro-call`);
     // A page of the team she administers is read-only too.
+    await expect(card("Funding consultation")).toContainText("Team: Funding Advisors");
     await expect(card("Funding consultation").getByRole("button", { name: "Copy link" })).toBeVisible();
-    await expect(card("Funding consultation").getByRole("link")).toHaveCount(0);
+    await expect(card("Funding consultation").getByRole("link")).toHaveCount(1);
+    await expect(card("Funding consultation").getByRole("link", { name: /View page/ })).toHaveAttribute("href", `${origin}/t/funding-advisors/consultation`);
     await page.screenshot({ path: path.join(SHOTS, "user-event-types-read-only.png"), fullPage: true });
 
     // The editor pages send her back to the list with a notice.
@@ -130,9 +134,9 @@ test.describe("regular user", () => {
 
     // No way in from the dashboard or the team page either.
     await go(page, "/dashboard");
-    await expect(page.getByRole("link", { name: "New event type" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "New booking page" })).toHaveCount(0);
     await go(page, "/teams/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
-    await expect(page.getByRole("link", { name: "New team event type" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "New team booking page" })).toHaveCount(0);
     await expect(main.getByRole("link", { name: "Funding consultation" })).toHaveCount(0);
   });
 
@@ -215,9 +219,9 @@ test.describe("admin", () => {
 
   test("edits an agent's page from the list; the page shows both public links", async ({ page }) => {
     await go(page, "/event-types");
-    await expect(page.getByRole("main").getByRole("link", { name: "New event type" })).toBeVisible();
+    await expect(page.getByRole("main").getByRole("link", { name: "New booking page" })).toBeVisible();
     const ana = page.getByRole("region", { name: /Ana Lopez/ });
-    await follow(page, ana.getByRole("link", { name: "Intro call" }), /\/event-types\/e1000000-0000-4000-8000-000000000001$/);
+    await follow(page, ana.getByRole("link", { name: "Intro call", exact: true }), /\/event-types\/e1000000-0000-4000-8000-000000000001$/);
     await visit(page, page.url(), "admin-event-type-edit");
 
     const links = page.getByRole("region", { name: "Public links" });
@@ -229,7 +233,7 @@ test.describe("admin", () => {
 
     await page.getByLabel("Buffer after (min)").fill("5");
     await page.getByRole("button", { name: "Save changes" }).click();
-    await expect(page.getByText("Event type saved.")).toBeVisible();
+    await expect(page.getByText("Booking page saved.")).toBeVisible();
     await page.reload();
     await expect(page.getByLabel("Buffer after (min)")).toHaveValue("5");
   });
@@ -237,7 +241,7 @@ test.describe("admin", () => {
   test("creates a page for an agent with a question, then a Spanish variant", async ({ page }) => {
     const slug = `e2e-${Date.now().toString(36)}`;
     await go(page, "/event-types/new");
-    await page.getByRole("button", { name: "Create event type" }).click();
+    await page.getByRole("button", { name: "Create booking page" }).click();
     await expect(page.getByText("Enter a name.")).toBeVisible();
 
     await page.getByLabel("Owner").selectOption({ label: "User: Ana Lopez (ana.lopez@bigthinkcapital.com)" });
@@ -246,10 +250,10 @@ test.describe("admin", () => {
     await page.getByRole("button", { name: "+ Add question" }).click();
     await page.getByLabel("Label (English)").first().fill("Company name");
     await page.getByLabel("Label (Spanish)").first().fill("Nombre de la empresa");
-    await page.getByRole("button", { name: "Create event type" }).click();
+    await page.getByRole("button", { name: "Create booking page" }).click();
     await page.waitForURL(/\/event-types\/[0-9a-f-]{36}\?created=1/);
     await page.waitForLoadState("networkidle");
-    await expect(page.getByText("Event type created")).toBeVisible();
+    await expect(page.getByText("Booking page created")).toBeVisible();
     await expect(page.getByLabel("Key (used in Salesforce mapping)")).toHaveValue("company_name");
     // The page is Ana's.
     await expect(page.getByRole("region", { name: "Public links" })).toContainText(`/ana-lopez/${slug}`);
@@ -952,13 +956,13 @@ test.describe("team member", () => {
     await go(page, "/event-types");
     const main = page.getByRole("main");
     await expect(main.getByText("Your booking pages and the pages of the teams you are on.")).toBeVisible();
-    await expect(main.getByRole("heading", { name: "Funding Advisors" })).toBeVisible();
     const card = main.getByRole("listitem").filter({ has: page.getByRole("heading", { name: "Funding consultation" }) });
+    await expect(card).toContainText("Team: Funding Advisors");
     await expect(card).toContainText("/t/funding-advisors/consultation");
     // He can read only the bookings he hosts, so the count is his.
     await expect(card).toContainText("1 upcoming with you");
-    await expect(card.getByRole("link")).toHaveCount(0);
-    await expect(main.getByRole("link", { name: /New (team )?event type|Create event type/ })).toHaveCount(0);
+    await expect(card.getByRole("link")).toHaveText([/View page/]);
+    await expect(main.getByRole("link", { name: /New (team )?booking page|Create booking page/ })).toHaveCount(0);
     // Ana's personal page is not listed for him.
     await expect(main.getByRole("heading", { name: "Intro call" })).toHaveCount(0);
 

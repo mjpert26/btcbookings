@@ -19,7 +19,7 @@ const TARGETS: { value: TargetKind; label: string; hint: string }[] = [
   { value: "without_settings", label: "Pages without Salesforce settings", hint: "Every page that has no settings yet." },
   { value: "personal", label: "Personal pages", hint: "All personal pages, or those of one owner." },
   { value: "team", label: "Team pages", hint: "All team pages, or those of one team." },
-  { value: "list", label: "A list of pages", hint: "Booking page links or event type IDs, one per line." },
+  { value: "list", label: "A list of pages", hint: "Booking page links or page IDs, one per line." },
 ];
 
 const LEAD_MODE_SHORT: Record<string, string> = Object.fromEntries(SF_LEAD_MODE_OPTIONS.map((o) => [o.value, o.short]));
@@ -98,7 +98,7 @@ function BulkFields({ values, sources, owners, teams }: Props) {
               spellCheck={false}
               onChange={markStale}
               placeholder={"https://book.bigthinkcapital.com/t/rgrowth/financing-intro-call-rg\n/jane-doe/consult/es"}
-              hint="One per line: a booking page link (the Spanish page ends in /es) or an event type ID."
+              hint="One per line: a booking page link (the Spanish page ends in /es) or a page ID."
               className="font-mono"
               wrapperClassName="max-w-2xl"
             />

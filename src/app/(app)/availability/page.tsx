@@ -69,7 +69,7 @@ export default async function AvailabilityPage() {
             <CardHeader
               id="weekly-h"
               title="Weekly hours"
-              description={data.schedule ? "Your default schedule, used by every event type unless it picks another schedule." : "You are using the standard template. Saving creates your own schedule."}
+              description={data.schedule ? "Your default schedule, used by every booking page unless it picks another schedule." : "You are using the standard template. Saving creates your own schedule."}
             />
             <CardBody>
               <WeeklyEditor initial={weekly} timezone={tz} zones={timeZones(tz)} />

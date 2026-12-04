@@ -126,7 +126,7 @@ async function loadEventType(tx: Tx, eventTypeId: string) {
   const [et] = await tx<{ id: string; parent_event_type_id: string | null; overrides: string[] }[]>`
     select id, parent_event_type_id, overrides from app.event_types where id = ${eventTypeId}
   `;
-  if (!et) throw new NotFoundError("Event type not found");
+  if (!et) throw new NotFoundError("Booking page not found");
   return et;
 }
 

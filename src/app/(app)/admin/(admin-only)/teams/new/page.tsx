@@ -15,7 +15,7 @@ export default async function NewTeamPage() {
       <PageHeader
         breadcrumbs={[{ href: "/admin", label: "Admin" }]}
         title="New team"
-        description="Teams own round-robin and collective booking pages. After creating the team, add members or link Salesforce Queues, then create its event types."
+        description="Teams own round-robin and collective booking pages. After creating the team, add members or link Salesforce Queues, then create its booking pages."
       />
       <Card className="max-w-3xl">
         <CardBody>

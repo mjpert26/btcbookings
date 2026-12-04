@@ -19,7 +19,7 @@ import { canWrite, loadBundle, scheduleOptions, teamMembers } from "../_data";
 import { requirePageAdmin } from "../_access";
 import { toFormValues } from "../_values";
 
-export const metadata: Metadata = { title: "Edit event type" };
+export const metadata: Metadata = { title: "Edit booking page" };
 
 export default async function EditEventTypePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ created?: string }> }) {
   const user = await requirePageAdmin();
@@ -76,7 +76,7 @@ export default async function EditEventTypePage({ params, searchParams }: { para
     <>
       <PageHeader
         breadcrumbs={[
-          { href: "/event-types", label: "Event types" },
+          { href: "/event-types", label: "Booking pages" },
           ...(parent ? [{ href: `/event-types/${parent.eventType.id}`, label: parent.eventType.name }] : []),
         ]}
         title={
@@ -109,7 +109,7 @@ export default async function EditEventTypePage({ params, searchParams }: { para
         }
       />
       {sp.created ? (
-        <Notice tone="success" title="Event type created" className="mb-6">
+        <Notice tone="success" title="Booking page created" className="mb-6">
           Review the settings below. {team ? "Choose the host pool under Team routing." : ""}
         </Notice>
       ) : null}
@@ -136,13 +136,13 @@ export default async function EditEventTypePage({ params, searchParams }: { para
 
       <section className="mt-8 rounded-brand border border-danger/30 bg-surface p-5" aria-labelledby="danger-h">
         <h2 id="danger-h" className="text-base font-semibold text-danger">
-          Delete event type
+          Delete booking page
         </h2>
-        <p className="mt-1 text-sm text-muted">Deleting removes the booking page{children.length ? " and its language variants" : ""}. Event types with bookings cannot be deleted; turn them off instead.</p>
+        <p className="mt-1 text-sm text-muted">Deleting removes the booking page{children.length ? " and its language variants" : ""}. Pages with bookings cannot be deleted; turn them off instead.</p>
         <div className="mt-3">
           <ConfirmAction
             action={deleteEventTypeAction.bind(null, id)}
-            trigger="Delete event type"
+            trigger="Delete booking page"
             title={`Delete "${et.name}"?`}
             description="This cannot be undone."
             confirmLabel="Delete"

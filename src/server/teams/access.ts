@@ -5,7 +5,7 @@ import type { Tx } from "@/server/db/client";
 
 /**
  * Which teams an employee sees on the internal Teams pages (/teams and /teams/[id]/...), and
- * whose booking pages the Event types list shows them.
+ * whose booking pages the Booking pages list and quick search show them.
  *
  * Admins and managers (pages.read_all) see every team. Agents see only the teams where they have
  * an active membership or are a team admin; any other team is not found, so its existence is not
@@ -37,14 +37,15 @@ export function seesAllTeams(viewer: Pick<TeamViewer, "role">): boolean {
 }
 
 /**
- * SQL condition that is true when the viewer may see team `t`. The query must alias app.teams
- * as `t`.
+ * SQL condition that is true when the viewer may see the team whose id is `teamId`: by default
+ * `t.id`, for queries that alias app.teams as `t`. The Booking pages list and quick search pass
+ * `et.team_id` (bookingPagesVisibleTo() in src/server/search.ts).
  */
-export function teamVisibleTo(tx: Tx, viewer: TeamViewer) {
+export function teamVisibleTo(tx: Tx, viewer: TeamViewer, teamId = tx`t.id`) {
   if (seesAllTeams(viewer)) return tx`true`;
   return tx`(
-    exists (select 1 from app.team_members vm where vm.team_id = t.id and vm.user_id = ${viewer.id} and vm.status = 'active')
-    or exists (select 1 from app.team_admins va where va.team_id = t.id and va.user_id = ${viewer.id})
+    exists (select 1 from app.team_members vm where vm.team_id = ${teamId} and vm.user_id = ${viewer.id} and vm.status = 'active')
+    or exists (select 1 from app.team_admins va where va.team_id = ${teamId} and va.user_id = ${viewer.id})
   )`;
 }
 

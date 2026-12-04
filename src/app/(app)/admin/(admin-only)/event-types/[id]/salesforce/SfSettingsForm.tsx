@@ -272,7 +272,7 @@ export function SfSettingsFields({ values, sources, readOnly = false }: { values
           <Switch
             name="createNote"
             label="Create a Meeting Booked note"
-            description='A note on the Lead with the time, host and source "BTC Scheduler - event type".'
+            description='A note on the Lead with the time, host and source "BTC Scheduler - <booking page name>".'
             defaultChecked={values.createNote}
             disabled={readOnly}
           />

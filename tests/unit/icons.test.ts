@@ -8,7 +8,7 @@ const NAV_ICONS = [
   "dashboard", "bookings", "pages", "availability", "teams", "admin", "users", "timeOff", "homeRouting",
   "leadRouting", "import", "integrations", "salesforceJobs", "sync", "webhooks", "settings", "audit", "errors", "key",
 ];
-const CONTROL_ICONS = ["menu", "close", "search", "copy", "check", "chevronDown", "chevronUpDown", "more", "externalLink", "signOut"];
+const CONTROL_ICONS = ["menu", "close", "search", "copy", "check", "chevronDown", "chevronUpDown", "more", "externalLink", "info", "signOut"];
 
 describe("Icon", () => {
   it("has every navigation and control icon", () => {

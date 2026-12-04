@@ -1,20 +1,23 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { requireUser } from "@/server/auth/session";
 import { withSessionUser } from "@/server/db/client";
+import { env } from "@/server/env";
+import { bookingPagesVisibleTo } from "@/server/search";
 import { PageHeader } from "@/components/ui/PageHeader";
-import { Badge } from "@/components/ui/Badge";
 import { ButtonLink } from "@/components/ui/Button";
+import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/Toast";
-import { CopyButton } from "@/components/app/CopyButton";
-import { formatMinutes, LOCATION_LABELS } from "@/lib/format";
+import { BookingPageCard, ManagedBookingPageCard, type BookingPageCardData } from "@/components/app/BookingPageCard";
+import { HashTargetFocus } from "@/components/app/HashTargetFocus";
 import { PAGES_ADMIN_ONLY } from "@/lib/event-types";
 import { can } from "@/lib/permissions";
-import { teamVisibleTo } from "@/server/teams/access";
+import { bookingPageElementId } from "@/lib/search";
+import { SMS_CHANNEL } from "@/lib/reminders";
 import { ADMINS_ONLY_NOTICE } from "./_access";
 
-export const metadata: Metadata = { title: "Event types" };
+export const metadata: Metadata = { title: "Booking pages" };
 
 type Row = {
   id: string;
@@ -27,6 +30,7 @@ type Row = {
   durations: number[];
   location_type: string;
   scheduling_mode: string;
+  text_reminders: boolean;
   team_id: string | null;
   team_name: string | null;
   team_slug: string | null;
@@ -41,123 +45,93 @@ type Row = {
   upcoming_all: boolean;
 };
 
-/**
- * A booking page card. Admins (manage) open the editor from it. Everyone else (managers, agents
- * and team admins) sees the same card without links into the editor, with copy buttons for the
- * English page and, while it is on, its Spanish variant. A variant that is off is marked Off:
- * its public address shows a not found page until it is turned on.
- */
-function EventTypeCard({ et, variants, publicPath, manage }: { et: Row; variants: Row[]; publicPath: string; manage: boolean }) {
-  const spanish = variants.find((v) => v.language === "es" && v.is_active);
-  return (
-    <li
-      className={`group relative flex flex-col rounded-brand border border-border bg-surface shadow-sm ${manage ? "transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md" : ""}`}
-    >
-      <div aria-hidden="true" className={`h-1.5 rounded-t-brand ${et.is_active ? "bg-gradient-to-r from-primary to-sky" : "bg-border"}`} />
-      <div className="flex flex-1 flex-col gap-3 p-5">
-        <div className="flex items-start justify-between gap-2">
-          <h3 className="text-base font-semibold">
-            {manage ? (
-              <Link href={`/event-types/${et.id}`} className="after:absolute after:inset-0 hover:text-primary">
-                {et.name}
-              </Link>
-            ) : (
-              et.name
-            )}
-          </h3>
-          <div className="flex shrink-0 flex-wrap justify-end gap-1">
-            <Badge tone="primary">{et.language.toUpperCase()}</Badge>
-            {variants.map((v) =>
-              v.is_active ? (
-                <Badge key={v.id} tone="warning">
-                  {v.language.toUpperCase()}
-                </Badge>
-              ) : (
-                <Badge key={v.id} title={`The ${v.language.toUpperCase()} variant is off and does not accept bookings.`}>
-                  {`${v.language.toUpperCase()} off`}
-                </Badge>
-              ),
-            )}
-          </div>
-        </div>
-        <p className="text-sm text-muted">
-          {et.durations.map(formatMinutes).join(" / ")} · {LOCATION_LABELS[et.location_type] ?? et.location_type}
-          {et.scheduling_mode !== "individual" ? ` · ${et.scheduling_mode === "round_robin" ? "Round-robin" : "Collective"}` : ""}
-        </p>
-        <div className="flex flex-wrap gap-1.5">
-          {et.is_active ? <Badge tone="success">Accepting bookings</Badge> : <Badge>Off</Badge>}
-          {!et.is_listed ? <Badge>Unlisted</Badge> : null}
-          {et.upcoming ? <Badge tone="navy">{et.upcoming_all ? `${et.upcoming} upcoming` : `${et.upcoming} upcoming with you`}</Badge> : null}
-        </div>
-        <p className="mt-auto truncate font-mono text-xs text-muted">{publicPath}</p>
-      </div>
-      <div className="relative z-10 flex flex-wrap items-center gap-2 border-t border-border px-5 py-3">
-        <CopyButton text={publicPath} />
-        {manage && variants.length ? (
-          <Link href={`/event-types/${et.id}/variants`} className="text-sm font-semibold text-primary hover:underline">
-            Variants
-          </Link>
-        ) : null}
-        {!manage && spanish ? <CopyButton text={`${publicPath}/es`} label="Copy Spanish link" /> : null}
-      </div>
-    </li>
-  );
-}
+type Group = { key: string; heading: string; note?: string; teamId?: string; pages: BookingPageCardData[] };
 
+const GRID = "grid grid-cols-1 gap-4 md:grid-cols-2";
+
+/**
+ * Booking pages (/event-types). Admins (pages.manage_all) manage every page: cards that open the
+ * editor, New booking page and Variants. Everyone else views and copies: managers see every page
+ * grouped by team and owner; agents and team admins see their own pages and the pages of the
+ * teams they see on /teams, in one grid. Which pages appear is bookingPagesVisibleTo(), the rule
+ * quick search uses too. `#page-<id>` (from quick search) focuses that page's card.
+ */
 export default async function EventTypesPage({ searchParams }: { searchParams: Promise<{ deleted?: string; notice?: string }> }) {
   const user = await requireUser();
   const sp = await searchParams;
-  // Only admins create and change booking pages. Admins and managers see every page; agents
-  // and team admins see their own pages and the pages of the teams they see on /teams (an
-  // active membership or a team admin row). RLS admits all of these rows (event_types_select).
   const manage = can(user.role, "pages.manage_all");
   const readAll = can(user.role, "pages.read_all");
   const rows = await withSessionUser(user, (tx) => tx<Row[]>`
     select et.id, et.name, et.slug, et.language, et.parent_event_type_id, et.is_active, et.is_listed, et.durations,
-           et.location_type, et.scheduling_mode, et.team_id, t.name as team_name, t.slug as team_slug,
+           et.location_type, et.scheduling_mode, ${SMS_CHANNEL} = any (et.merchant_reminder_channels) as text_reminders,
+           et.team_id, t.name as team_name, t.slug as team_slug,
            et.owner_user_id, u.name as owner_name, u.slug as owner_slug,
            (select count(*)::int from app.bookings b where b.event_type_id = et.id and b.status in ('confirmed', 'flagged') and b.start_at > now()) as upcoming,
            (${readAll}::boolean or et.owner_user_id = ${user.id} or (et.team_id is not null and app.is_team_admin(et.team_id))) as upcoming_all
     from app.event_types et
     left join app.teams t on t.id = et.team_id
     left join app.users u on u.id = et.owner_user_id
-    where ${readAll ? tx`true` : tx`(et.owner_user_id = ${user.id} or (et.team_id is not null and ${teamVisibleTo(tx, user)}))`}
+    where ${bookingPagesVisibleTo(tx, user)}
     order by t.name nulls first, u.name nulls first, et.name, et.language
   `);
 
+  const base = env().APP_BASE_URL.replace(/\/$/, "");
   const parents = rows.filter((r) => !r.parent_event_type_id || !rows.some((p) => p.id === r.parent_event_type_id));
-  const variantsOf = (id: string) => rows.filter((r) => r.parent_event_type_id === id);
-  const mine = parents.filter((r) => !r.team_id && r.owner_user_id === user.id);
-  const teamGroups = new Map<string, { name: string; slug: string; items: Row[] }>();
+  const card = (r: Row): BookingPageCardData => {
+    const variants = rows.filter((v) => v.parent_event_type_id === r.id);
+    const publicUrl = `${base}${r.team_id ? `/t/${r.team_slug}/${r.slug}` : `/${r.owner_slug}/${r.slug}`}`;
+    return {
+      id: r.id,
+      name: r.name,
+      teamName: r.team_id ? r.team_name : null,
+      durations: r.durations,
+      locationType: r.location_type,
+      schedulingMode: r.scheduling_mode,
+      isActive: r.is_active,
+      isListed: r.is_listed,
+      textReminders: r.text_reminders,
+      publicUrl,
+      spanishUrl: variants.some((v) => v.language === "es" && v.is_active) ? `${publicUrl}/es` : null,
+      variants: variants.map((v) => ({ id: v.id, language: v.language, isActive: v.is_active })),
+      upcoming: r.upcoming,
+      upcomingAll: r.upcoming_all,
+    };
+  };
+
+  const mine = parents.filter((r) => !r.team_id && r.owner_user_id === user.id).map(card);
+  const teams = new Map<string, Group>();
   for (const r of parents.filter((r) => r.team_id)) {
-    const g = teamGroups.get(r.team_id!) ?? { name: r.team_name ?? "", slug: r.team_slug ?? "", items: [] };
-    g.items.push(r);
-    teamGroups.set(r.team_id!, g);
+    const g = teams.get(r.team_id!) ?? { key: `team-${r.team_id}`, heading: r.team_name ?? "", teamId: r.team_id!, pages: [] };
+    g.pages.push(card(r));
+    teams.set(r.team_id!, g);
   }
   // Other users' personal pages (admins and managers), by owner.
-  const ownerGroups = new Map<string, { name: string; slug: string; items: Row[] }>();
+  const owners = new Map<string, Group>();
   for (const r of parents.filter((r) => !r.team_id && r.owner_user_id && r.owner_user_id !== user.id)) {
-    const g = ownerGroups.get(r.owner_user_id!) ?? { name: r.owner_name ?? "", slug: r.owner_slug ?? "", items: [] };
-    g.items.push(r);
-    ownerGroups.set(r.owner_user_id!, g);
+    const g = owners.get(r.owner_user_id!) ?? { key: `owner-${r.owner_user_id}`, heading: r.owner_name ?? "", note: "(personal pages)", pages: [] };
+    g.pages.push(card(r));
+    owners.set(r.owner_user_id!, g);
   }
+  // Agents see few pages: one grid, their own first, each card marked Personal or with its team.
+  const grouped = manage || readAll;
 
   return (
     <>
       <PageHeader
-        title="Event types"
+        title="Booking pages"
         description={
           manage
             ? "Your booking pages, team pages and other users' pages. Only admins create and change booking pages."
             : readAll
               ? "Every booking page, by team and owner. Copy a link to share a page; only admins create and change booking pages."
-              : "Your booking pages and the pages of the teams you are on. Copy a link to share a page; an admin makes any changes."
+              : "Your booking pages and the pages of the teams you are on. Copy a link to share a page; an admin changes page settings."
         }
-        actions={manage ? <ButtonLink href="/event-types/new">New event type</ButtonLink> : undefined}
+        actions={manage ? <ButtonLink href="/event-types/new">New booking page</ButtonLink> : undefined}
       />
+      <HashTargetFocus prefix={bookingPageElementId("")} />
       {sp.deleted ? (
         <Notice tone="success" className="mb-6">
-          Event type deleted.
+          Booking page deleted.
         </Notice>
       ) : null}
       {sp.notice === ADMINS_ONLY_NOTICE && !manage ? (
@@ -166,57 +140,76 @@ export default async function EventTypesPage({ searchParams }: { searchParams: P
         </Notice>
       ) : null}
 
-      <section aria-labelledby="mine-h" className="mb-10">
-        <h2 id="mine-h" className="mb-3 text-lg font-semibold">
-          Your event types
-        </h2>
-        {mine.length === 0 ? (
-          manage ? (
-            <EmptyState title="No event types yet" description="Create your first booking page to start sharing your availability." action={<ButtonLink href="/event-types/new">Create event type</ButtonLink>} />
-          ) : (
-            <EmptyState title="No event types yet" description="An admin creates booking pages. Ask an admin when you need one." />
-          )
-        ) : (
-          <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            {mine.map((et) => (
-              <EventTypeCard key={et.id} et={et} variants={variantsOf(et.id)} publicPath={`/${user.slug}/${et.slug}`} manage={manage} />
-            ))}
-          </ul>
-        )}
-      </section>
-
-      {[...teamGroups.entries()].map(([teamId, g]) => (
-        <section key={teamId} aria-labelledby={`team-${teamId}`} className="mb-10">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <h2 id={`team-${teamId}`} className="text-lg font-semibold">
-              {g.name}
+      {grouped ? (
+        <>
+          <section aria-labelledby="mine-h" className="mb-10">
+            <h2 id="mine-h" className="mb-3 text-lg font-semibold">
+              Your booking pages
             </h2>
-            {manage ? (
-              <ButtonLink href={`/event-types/new?team=${teamId}`} variant="ghost" size="sm">
-                New team event type
-              </ButtonLink>
-            ) : null}
-          </div>
-          <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            {g.items.map((et) => (
-              <EventTypeCard key={et.id} et={et} variants={variantsOf(et.id)} publicPath={`/t/${g.slug}/${et.slug}`} manage={manage} />
-            ))}
-          </ul>
-        </section>
-      ))}
+            {mine.length === 0 ? (
+              manage ? (
+                <EmptyState
+                  title="No booking pages yet"
+                  description="Create a booking page to start sharing your availability."
+                  action={<ButtonLink href="/event-types/new">Create booking page</ButtonLink>}
+                />
+              ) : (
+                <EmptyState title="No booking pages yet" description="An admin creates booking pages. Ask an admin when you need one." />
+              )
+            ) : (
+              <CardGrid pages={mine} manage={manage} />
+            )}
+          </section>
+          {[...teams.values(), ...owners.values()].map((g) => (
+            <section key={g.key} aria-labelledby={`${g.key}-h`} className="mb-10">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 id={`${g.key}-h`} className="text-lg font-semibold">
+                  {g.heading} {g.note ? <span className="text-sm font-normal text-muted">{g.note}</span> : null}
+                </h2>
+                {manage && g.teamId ? (
+                  <ButtonLink href={`/event-types/new?team=${g.teamId}`} variant="ghost" size="sm">
+                    New team booking page<span className="sr-only"> for {g.heading}</span>
+                  </ButtonLink>
+                ) : null}
+              </div>
+              <CardGrid pages={g.pages} manage={manage} />
+            </section>
+          ))}
+        </>
+      ) : mine.length + teams.size === 0 ? (
+        <EmptyState title="No booking pages yet" description="An admin creates booking pages. Ask an admin when you need one." />
+      ) : (
+        <ul className={`${GRID} mb-6`}>
+          {[...mine, ...[...teams.values()].flatMap((g) => g.pages)].map((p) => (
+            <li key={p.id} className="flex">
+              <BookingPageCard page={p} headingLevel={2} />
+            </li>
+          ))}
+        </ul>
+      )}
 
-      {[...ownerGroups.entries()].map(([ownerId, g]) => (
-        <section key={ownerId} aria-labelledby={`owner-${ownerId}`} className="mb-10">
-          <h2 id={`owner-${ownerId}`} className="mb-3 text-lg font-semibold">
-            {g.name} <span className="text-sm font-normal text-muted">(personal pages)</span>
-          </h2>
-          <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            {g.items.map((et) => (
-              <EventTypeCard key={et.id} et={et} variants={variantsOf(et.id)} publicPath={`/${g.slug}/${et.slug}`} manage={manage} />
-            ))}
-          </ul>
-        </section>
-      ))}
+      {manage ? null : (
+        <Card as="div" className="flex items-start gap-3 bg-primary-tint/40 px-5 py-4 text-sm text-navy">
+          <Icon name="info" className="mt-0.5 text-primary" />
+          <p>
+            {readAll
+              ? "You can view and share every page. Ask an admin to add a page or change who hosts it."
+              : "You see only the teams you belong to. Ask an admin to add a page or change who hosts it."}
+          </p>
+        </Card>
+      )}
     </>
+  );
+}
+
+function CardGrid({ pages, manage }: { pages: BookingPageCardData[]; manage: boolean }) {
+  return (
+    <ul className={GRID}>
+      {pages.map((p) => (
+        <li key={p.id} className="flex">
+          {manage ? <ManagedBookingPageCard page={p} /> : <BookingPageCard page={p} />}
+        </li>
+      ))}
+    </ul>
   );
 }

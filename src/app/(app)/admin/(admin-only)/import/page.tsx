@@ -16,7 +16,7 @@ export const maxDuration = 300;
 
 function Rows({ rows, kind }: { rows: ImportedPagesRow[]; kind: "team" | "user" }) {
   return (
-    <Table caption={kind === "team" ? "Imported team pages" : "Imported personal pages"}>
+    <Table caption={kind === "team" ? "Imported team pages" : "Imported personal pages"} stickyActions>
       <THead>
         <TR>
           <TH>{kind === "team" ? "Team" : "Rep"}</TH>

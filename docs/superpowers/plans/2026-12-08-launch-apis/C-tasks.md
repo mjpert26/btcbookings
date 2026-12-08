@@ -63,7 +63,7 @@ Decisions taken here (where the spec is silent):
   Handler skips when the recipient is on the booking again. Files: `host-booking-removed.tsx`,
   `render.ts`, `jobs.ts`. Tests: unit render; integration (no merchant details anywhere in subject,
   html, text or headers; swapped back: skipped; inactive user). A7, privacy rules.
-- [ ] 8. Dialog wording. `src/lib/change-host-text.ts` (client-safe): plain words for every hard block
+- [x] 8. Dialog wording. `src/lib/change-host-text.ts` (client-safe): plain words for every hard block
   and swap error code, conflict lines with times in the viewer's zone ("unavailable" without times),
   the rep no-show and short-notice notes. Test: unit `swap-messages-change-host-text.test.ts` (every
   `HARD_BLOCKS` and `SWAP_ERROR_STATUS` code worded; DST; multi-day ranges). Spec 2.1, 2.2, 2.7.

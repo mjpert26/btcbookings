@@ -19,7 +19,7 @@ Contracts kept unchanged: `createOwnerSyncHandlers(deps?: OwnerSyncDeps)`, `owne
   20 keeps the new owner; dedupe; override ignored on `swap`; times floored to the second; result
   shapes; unknown reason refused). Spec 3.3 steps 8 to 10, 8.3.
 
-- [ ] **F2. Handler: run-time checks before n8n.**
+- [x] **F2. Handler: run-time checks before n8n.**
   Files: `src/server/salesforce/owner-sync.ts`. Steps 1 to 6 of spec 3.3 in order on the service
   connection (`launchSwitchesIn`, fresh): `disabled`, `booking_not_live` (cancelled, rescheduled;
   ended meetings still sync), `superseded` (newer open owner sync job), `DeferJobError` 300 s while

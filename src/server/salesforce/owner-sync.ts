@@ -1,21 +1,153 @@
 import "server-only";
-import { DeferJobError, type JobHandler } from "@/server/jobs/types";
+import { service, type Sql } from "@/server/db/client";
+import { DeferJobError, PermanentJobError, type JobContext, type JobHandler, type JobRow } from "@/server/jobs/types";
+import { writeBookingAudit } from "@/server/booking/audit";
 import type { LeadActionDeps } from "@/server/salesforce/n8n-client";
-import type { Sql } from "@/server/db/client";
+import type { OwnerSyncJobResult } from "@/server/salesforce/lane-results";
+import { OWNER_SYNC_JOB_KIND, ownerSyncPayloadSchema } from "@/server/salesforce/owner-sync-jobs";
+import { ownerSyncAuditAfter, skippedOwnerSync, type OwnerSyncContext } from "@/server/salesforce/owner-sync-payload";
+import { getEffectiveSfSettings } from "@/server/salesforce/settings";
+import { SF_LEAD_JOB_KIND } from "@/server/salesforce/jobs";
+import { launchSwitchesIn } from "@/server/settings/switches";
 
 /**
- * sf_lead_owner_sync handler (spec 3.3). Work package F replaces the stub below with the
- * level-triggered owner sync; the factory name, its deps and the handler key stay.
+ * sf_lead_owner_sync (spec 3.3): makes the booking's current primary host the owner of its
+ * Salesforce Lead through the n8n Lead Actions workflow (change_owner). Level-triggered:
+ * whichever job runs syncs to the primary host at that moment, and the guard in n8n accepts any
+ * earlier host of the booking or of the bookings it was rescheduled from (spec 3.5).
+ *
+ * Every condition is read fresh on the service connection when the job runs, in this order:
+ *   1. SF_LEAD_OWNER_SYNC off                                  skipped: disabled
+ *   2. booking cancelled or rescheduled                        skipped: booking_not_live
+ *   3. a newer owner sync job of the booking is open            skipped: superseded
+ *   4. an sf_lead_create job of the booking is open             DeferJobError, 5 minutes
+ *   5. no sf_lead_id                                            skipped: no_lead
+ *   6. owner mode / per-page setting                            skipped: owner_mode / page_setting_off
+ *
+ * "Open" means pending, failed (waiting to retry) or running. Every final outcome is stored as
+ * the job result and, in the same transaction, as one system booking.salesforce_owner entry
+ * (ownerSyncAuditAfter: no Salesforce Ids, which stay in the admin-only job result).
  */
 
 export type OwnerSyncDeps = LeadActionDeps & { sql?: Sql };
 
+/** Wait while the booking's lead job is open (spec 3.3 step 4). */
+export const OWNER_SYNC_LEAD_WAIT_SECONDS = 300;
+
+const OPEN_STATUSES = ["pending", "failed", "running"];
+
+type BookingRow = {
+  id: string;
+  event_type_id: string;
+  status: string;
+  sf_lead_id: string | null;
+  import_source: string | null;
+  start_at: Date;
+  end_at: Date;
+};
+
+async function loadBooking(sql: Sql, bookingId: string): Promise<BookingRow | null> {
+  const [b] = await sql<BookingRow[]>`
+    select id, event_type_id, status::text as status, sf_lead_id, import_source, start_at, end_at
+    from app.bookings where id = ${bookingId}
+  `;
+  return b ?? null;
+}
+
+/** A newer owner sync job of the same booking is still open (spec 3.3 step 3). */
+async function newerOwnerSyncOpen(sql: Sql, job: JobRow, bookingId: string): Promise<boolean> {
+  const rows = await sql`
+    select 1 from app.jobs n, app.jobs me
+    where me.id = ${job.id}
+      and n.kind = ${OWNER_SYNC_JOB_KIND} and n.booking_id = ${bookingId} and n.id <> me.id
+      and n.status::text = any(${OPEN_STATUSES}::text[])
+      and (n.created_at, n.id) > (me.created_at, me.id)
+    limit 1
+  `;
+  return rows.length > 0;
+}
+
+/** Any sf_lead_create job of the booking is open (spec 3.3 step 4). */
+async function leadJobOpen(sql: Sql, bookingId: string): Promise<boolean> {
+  const rows = await sql`
+    select 1 from app.jobs
+    where kind = ${SF_LEAD_JOB_KIND} and booking_id = ${bookingId} and status::text = any(${OPEN_STATUSES}::text[])
+    limit 1
+  `;
+  return rows.length > 0;
+}
+
+/**
+ * Stores a final outcome: the job result and the system booking entry, in one transaction. A
+ * job that is run again after its outcome was stored (the worker stopped before marking it)
+ * does not write a second entry.
+ */
+async function recordOutcome(sql: Sql, job: JobRow, bookingId: string, result: OwnerSyncJobResult): Promise<{ result: Record<string, unknown> }> {
+  await sql.begin(async (tx) => {
+    await tx`update app.jobs set result = ${tx.json(result as never)} where id = ${job.id}`;
+    const [seen] = await tx`
+      select 1 from app.audit_log
+      where action = 'booking.salesforce_owner' and entity_type = 'booking' and entity_id = ${bookingId}
+        and after ->> 'jobId' = ${job.id}
+      limit 1
+    `;
+    if (!seen) {
+      await writeBookingAudit(tx, {
+        action: "booking.salesforce_owner",
+        bookingId,
+        actorUserId: null,
+        via: "system",
+        after: ownerSyncAuditAfter(job.id, result),
+      });
+    }
+  });
+  return { result: result as unknown as Record<string, unknown> };
+}
+
 export function createOwnerSyncHandlers(deps: OwnerSyncDeps = {}): Record<string, JobHandler> {
-  void deps;
-  const handler: JobHandler = async () => {
-    throw new DeferJobError("The sf_lead_owner_sync handler is not available in this build", 3600);
+  const handler: JobHandler = async (job: JobRow, ctx: JobContext) => {
+    void ctx;
+    const sql = deps.sql ?? service();
+    const parsed = ownerSyncPayloadSchema.safeParse(job.payload);
+    if (!parsed.success) throw new PermanentJobError("Invalid sf_lead_owner_sync payload");
+    const p = parsed.data;
+    const sync: OwnerSyncContext = {
+      trigger: p.trigger,
+      requestId: p.requestId,
+      overrideOwnerGuard: p.trigger === "resync" && p.overrideOwnerGuard === true,
+    };
+    const skip = (reason: Parameters<typeof skippedOwnerSync>[1]) => recordOutcome(sql, job, p.bookingId, skippedOwnerSync(sync, reason));
+
+    // 1. The kill switch, read now rather than from the 30-second cache.
+    if (!(await launchSwitchesIn(sql)).sfLeadOwnerSync) return skip("disabled");
+
+    // 2. Only live bookings; a meeting that has ended still syncs, so the Lead keeps the right owner.
+    const booking = await loadBooking(sql, p.bookingId);
+    if (!booking) throw new PermanentJobError("Booking not found");
+    // Jobs of imported bookings are dropped on insert (jobs_skip_imported_bookings); A10.
+    if (booking.import_source) throw new PermanentJobError("Imported bookings are never synced to Salesforce");
+    if (booking.status !== "confirmed" && booking.status !== "flagged") return skip("booking_not_live");
+
+    // 3. A newer job syncs to the same current primary host.
+    if (await newerOwnerSyncOpen(sql, job, p.bookingId)) return skip("superseded");
+
+    // 4. Never before or alongside the lead job, whether or not the Lead Id is already set.
+    if (await leadJobOpen(sql, p.bookingId)) {
+      throw new DeferJobError("Waiting for the booking's Salesforce lead job", OWNER_SYNC_LEAD_WAIT_SECONDS);
+    }
+
+    // 5.
+    if (!booking.sf_lead_id) return skip("no_lead");
+
+    // 6. The page's settings as they are now.
+    const { settings } = await getEffectiveSfSettings(booking.event_type_id, sql);
+    if (!settings) return skip("page_setting_off");
+    if (settings.owner_mode !== "assigned_host") return skip("owner_mode");
+    if (!settings.sync_owner_on_host_change) return skip("page_setting_off");
+
+    throw new DeferJobError("The change_owner request is not available in this build", 3600);
   };
-  return { sf_lead_owner_sync: handler };
+  return { [OWNER_SYNC_JOB_KIND]: handler };
 }
 
 /** Job handlers owned by the owner sync module. Keys are job kinds. */

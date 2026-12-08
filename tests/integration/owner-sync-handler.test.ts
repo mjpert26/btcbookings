@@ -1,0 +1,175 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { connectTestDb, truncateAll } from "../helpers/db";
+import {
+  jobState,
+  leadJob,
+  noFetch,
+  ownerAuditEntries,
+  ownerSyncBooking,
+  ownerSyncJob,
+  ownerSyncSwitch,
+  runJob,
+  sfSettings,
+} from "../helpers/owner-sync-fixtures";
+import type { Sql } from "@/server/db/client";
+import { resetIntegrationSettingsCache } from "@/server/settings/integrations";
+import { createOwnerSyncHandlers } from "@/server/salesforce/owner-sync";
+
+/**
+ * sf_lead_owner_sync, run-time checks before n8n is asked (spec 3.3 steps 1 to 6). Each check
+ * is read fresh when the job runs; none of these outcomes reaches n8n.
+ */
+
+let sql: Sql;
+beforeAll(() => {
+  sql = connectTestDb();
+});
+afterAll(async () => {
+  resetIntegrationSettingsCache();
+  await sql.end();
+});
+beforeEach(async () => {
+  await truncateAll(sql);
+  resetIntegrationSettingsCache();
+  await ownerSyncSwitch(sql, "on");
+});
+
+function handlers() {
+  const n = noFetch();
+  return { n, handlers: createOwnerSyncHandlers({ sql, fetch: n.fetch }) };
+}
+
+async function expectSkipped(jobId: string, bookingId: string, reason: string) {
+  const { n, handlers: h } = handlers();
+  expect(await runJob(sql, h, jobId)).toBe("succeeded");
+  const job = await jobState(sql, jobId);
+  expect(job.status).toBe("succeeded");
+  expect(job.result).toMatchObject({ status: "skipped", reason, ownerApplied: null, taskMoved: 0, previousOwnerId: null, ownerId: null });
+  expect(n.calls).toBe(0);
+  const audit = await ownerAuditEntries(sql, bookingId);
+  expect(audit).toEqual([
+    { actor_user_id: null, via: "system", after: { jobId, trigger: "swap", status: "skipped", reason, ownerApplied: null, taskMoved: 0 } },
+  ]);
+}
+
+describe("owner sync handler before n8n", () => {
+  it("skips when SF_LEAD_OWNER_SYNC was turned off after the swap", async () => {
+    const f = await ownerSyncBooking(sql);
+    const jobId = await ownerSyncJob(sql, f.bookingId);
+    await ownerSyncSwitch(sql, "off");
+    await expectSkipped(jobId, f.bookingId, "disabled");
+  });
+
+  it("skips a cancelled or rescheduled booking", async () => {
+    const cancelled = await ownerSyncBooking(sql);
+    const cancelledJob = await ownerSyncJob(sql, cancelled.bookingId);
+    await sql`update app.bookings set status = 'cancelled' where id = ${cancelled.bookingId}`;
+    await expectSkipped(cancelledJob, cancelled.bookingId, "booking_not_live");
+
+    const moved = await ownerSyncBooking(sql);
+    const movedJob = await ownerSyncJob(sql, moved.bookingId);
+    await sql`update app.bookings set status = 'rescheduled' where id = ${moved.bookingId}`;
+    await expectSkipped(movedJob, moved.bookingId, "booking_not_live");
+  });
+
+  it("still runs after the meeting ended", async () => {
+    const past = new Date(Date.now() - 3 * 3_600_000);
+    const f = await ownerSyncBooking(sql, { start: past, end: new Date(past.getTime() + 1_800_000), sfLeadId: null });
+    const jobId = await ownerSyncJob(sql, f.bookingId);
+    // Not booking_not_live: it reaches the Lead check.
+    await expectSkipped(jobId, f.bookingId, "no_lead");
+  });
+
+  it("leaves the work to a newer open owner sync job of the booking", async () => {
+    const f = await ownerSyncBooking(sql);
+    const older = await ownerSyncJob(sql, f.bookingId);
+    await sql`update app.jobs set created_at = now() - interval '1 minute' where id = ${older}`;
+    const newer = await ownerSyncJob(sql, f.bookingId);
+    for (const status of ["pending", "failed", "running"]) {
+      await sql`update app.jobs set status = ${status} where id = ${newer}`;
+      await sql`update app.jobs set status = 'pending', result = null where id = ${older}`;
+      await sql`delete from app.audit_log`;
+      await expectSkipped(older, f.bookingId, "superseded");
+    }
+  });
+
+  it("does not wait for an older or finished owner sync job", async () => {
+    const f = await ownerSyncBooking(sql, { sfLeadId: null });
+    const older = await ownerSyncJob(sql, f.bookingId);
+    await sql`update app.jobs set created_at = now() - interval '1 minute' where id = ${older}`;
+    const finished = await ownerSyncJob(sql, f.bookingId);
+    await sql`update app.jobs set status = 'succeeded', created_at = now() + interval '1 minute' where id = ${finished}`;
+    const newer = await ownerSyncJob(sql, f.bookingId);
+    // The older job stays open while the newer one runs: the newer one does not defer to it.
+    await expectSkipped(newer, f.bookingId, "no_lead");
+    expect((await jobState(sql, older)).status).toBe("pending");
+  });
+
+  it.each(["pending", "failed", "running"] as const)("waits without using an attempt while the lead job is %s", async (status) => {
+    for (const sfLeadId of [null, "00Q5e00000AbCdEEAV"]) {
+      await truncateAll(sql);
+      await ownerSyncSwitch(sql, "on");
+      const f = await ownerSyncBooking(sql, { sfLeadId });
+      await leadJob(sql, f.bookingId, status);
+      const jobId = await ownerSyncJob(sql, f.bookingId);
+      const { n, handlers: h } = handlers();
+      expect(await runJob(sql, h, jobId)).toBe("retried");
+      const job = await jobState(sql, jobId);
+      expect(job).toMatchObject({ status: "pending", attempts: 0, result: null });
+      expect(job.run_at.getTime() - Date.now()).toBeGreaterThan(290_000);
+      expect(n.calls).toBe(0);
+      expect(await ownerAuditEntries(sql, f.bookingId)).toEqual([]);
+    }
+  });
+
+  it("does not wait for a finished lead job", async () => {
+    const f = await ownerSyncBooking(sql, { sfLeadId: null });
+    await leadJob(sql, f.bookingId, "succeeded");
+    await leadJob(sql, f.bookingId, "dead");
+    const jobId = await ownerSyncJob(sql, f.bookingId);
+    await expectSkipped(jobId, f.bookingId, "no_lead");
+  });
+
+  it("skips a booking without a Salesforce Lead", async () => {
+    const f = await ownerSyncBooking(sql, { sfLeadId: null });
+    const jobId = await ownerSyncJob(sql, f.bookingId);
+    await expectSkipped(jobId, f.bookingId, "no_lead");
+  });
+
+  it("re-reads the page's owner mode and per-page setting", async () => {
+    const fixed = await ownerSyncBooking(sql);
+    const fixedJob = await ownerSyncJob(sql, fixed.bookingId);
+    await sfSettings(sql, fixed.eventTypeId, { ownerMode: "fixed", sync: true });
+    await expectSkipped(fixedJob, fixed.bookingId, "owner_mode");
+
+    const off = await ownerSyncBooking(sql);
+    const offJob = await ownerSyncJob(sql, off.bookingId);
+    await sfSettings(sql, off.eventTypeId, { sync: false });
+    await expectSkipped(offJob, off.bookingId, "page_setting_off");
+
+    const none = await ownerSyncBooking(sql);
+    const noneJob = await ownerSyncJob(sql, none.bookingId);
+    await sql`delete from app.event_type_sf_settings where event_type_id = ${none.eventTypeId}`;
+    await expectSkipped(noneJob, none.bookingId, "page_setting_off");
+  });
+
+  it("writes the booking entry once when a job is run again", async () => {
+    const f = await ownerSyncBooking(sql, { sfLeadId: null });
+    const jobId = await ownerSyncJob(sql, f.bookingId);
+    const { handlers: h } = handlers();
+    await runJob(sql, h, jobId);
+    await sql`update app.jobs set status = 'pending' where id = ${jobId}`;
+    await runJob(sql, h, jobId);
+    expect(await ownerAuditEntries(sql, f.bookingId)).toHaveLength(1);
+  });
+
+  it("fails permanently on an invalid payload", async () => {
+    const [j] = await sql<{ id: string }[]>`
+      insert into app.jobs (kind, payload, idempotency_key) values ('sf_lead_owner_sync', ${sql.json({ bookingId: "nope" })}, 'bad-owner-sync')
+      returning id
+    `;
+    const { handlers: h } = handlers();
+    expect(await runJob(sql, h, j.id)).toBe("dead");
+    expect((await jobState(sql, j.id)).last_error).toMatch(/Invalid sf_lead_owner_sync payload/);
+  });
+});

@@ -31,7 +31,7 @@ Integration database: `btc_test_wp_g`. One commit per task; each task is ticked 
   Slack, email or webhook job); privacy (no invitee contact details or Salesforce Ids in the answer).
   Files: `timeOff.ts`. Tests: `time-off-api-service.test.ts` (role checks as in task 3, for writes;
   manager 403).
-- [ ] **5. Idempotency.** `app.api_idempotency_keys` (kind `time_off.create`, key
+- [x] **5. Idempotency.** `app.api_idempotency_keys` (kind `time_off.create`, key
   `apiIdempotencyKey(callerUserId, key)`, `requestHash` of the body without the key): replay with the
   same body 200 `replayed: true` (one block, one audit entry); different body 409
   `idempotency_conflict`; replay after delete 409 `idempotency_key_used`; two callers with the same

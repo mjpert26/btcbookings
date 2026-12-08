@@ -99,6 +99,19 @@ export async function listTimeOff(
   return rows.map(toBlock);
 }
 
+/** One block by id, ended or not; null when it does not exist or row-level security hides it. */
+export async function getTimeOff(tx: Tx, id: string): Promise<TimeOffBlock | null> {
+  const [row] = await tx<BlockRow[]>`
+    select t.id, t.user_id, u.name as user_name, t.starts_at, t.ends_at, t.all_day, t.timezone, t.note,
+           t.created_by, c.name as created_by_name, t.created_at
+    from app.time_off t
+    join app.users u on u.id = t.user_id
+    left join app.users c on c.id = t.created_by
+    where t.id = ${id}
+  `;
+  return row ? toBlock(row) : null;
+}
+
 /**
  * Confirmed bookings hosted by `userId` that have not ended and overlap [startsAt, endsAt).
  * Returns the time and invitee name only. Under row-level security an agent sees only their
@@ -223,16 +236,10 @@ export async function createTimeOff(
     after: { user_id: p.userId, starts_at: v.startsAt.toISOString(), ends_at: v.endsAt.toISOString(), all_day: v.allDay },
     ipHash: p.ipHash ?? null,
   });
-  const [row] = await tx<BlockRow[]>`
-    select t.id, t.user_id, u.name as user_name, t.starts_at, t.ends_at, t.all_day, t.timezone, t.note,
-           t.created_by, c.name as created_by_name, t.created_at
-    from app.time_off t
-    join app.users u on u.id = t.user_id
-    left join app.users c on c.id = t.created_by
-    where t.id = ${id}
-  `;
+  const block = await getTimeOff(tx, id);
+  if (!block) throw new Error("The new time-off block could not be read back.");
   const overlapping = await overlappingBookings(tx, p.userId, v, now);
-  return { ok: true, block: toBlock(row), overlapping };
+  return { ok: true, block, overlapping };
 }
 
 /**

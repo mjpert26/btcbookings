@@ -4,10 +4,14 @@ import { can } from "@/lib/permissions";
 import { TIME_OFF_NOTE_MAX } from "@/lib/time-off";
 import { ApiError, asCaller, invalid, notFound, requireCapability, type Caller } from "@/server/api/context";
 import { launchApiError } from "@/server/api/errors";
+import { apiIdempotencyKey, requestHash } from "@/server/api/idempotency";
+import type { Tx } from "@/server/db/client";
 import {
   createTimeOff,
   deleteTimeOff,
+  getTimeOff,
   listTimeOff,
+  overlappingBookings,
   type CreateTimeOffResult,
   type OverlappingBooking,
   type TimeOffBlock as StoredTimeOffBlock,
@@ -112,20 +116,55 @@ function createFailure(res: Extract<CreateTimeOffResult, { ok: false }>): ApiErr
   return invalid("The request is invalid.", { fields });
 }
 
+/** app.api_idempotency_keys.kind of a time off create. */
+export const TIME_OFF_IDEMPOTENCY_KIND = "time_off.create";
+
+/**
+ * The answer to a replayed key: the block it created while it exists, 409 idempotency_key_used
+ * once it was deleted (a replay never recreates it), 409 idempotency_conflict for another body.
+ * Null when the key is new.
+ */
+async function replayTimeOff(tx: Tx, key: string, hash: string): Promise<CreateTimeOffAnswer | null> {
+  const [prior] = await tx<{ kind: string; request_hash: string; resource_id: string | null }[]>`
+    select kind, request_hash, resource_id from app.api_idempotency_keys where key = ${key}
+  `;
+  if (!prior) return null;
+  if (prior.kind !== TIME_OFF_IDEMPOTENCY_KIND || prior.request_hash !== hash) throw launchApiError("idempotency_conflict");
+  const block = prior.resource_id ? await getTimeOff(tx, prior.resource_id) : null;
+  if (!block) throw launchApiError("idempotency_key_used");
+  const overlapping = await overlappingBookings(tx, block.userId, block);
+  return { block: toApiBlock(block, { showNote: true }), overlappingBookings: overlapping.map(toApiOverlap), replayed: true };
+}
+
 /**
  * POST /time-off and add_time_off: adds a block for an active person, read in their zone.
  * Bookings inside it are listed, not moved. Audited as time_off.create (via api or mcp, never
- * the note) in the same transaction.
+ * the note) in the same transaction. With an idempotencyKey, the key (scoped to the caller) is
+ * stored with the block in the same transaction; a refused request stores nothing.
  */
 export async function createTimeOffApi(caller: Caller, raw: unknown): Promise<CreateTimeOffAnswer> {
   requireCapability(caller, "time_off.manage_all");
   const parsed = createTimeOffSchema.safeParse(raw);
   if (!parsed.success) throw invalid(parsed.error);
-  const { userId, idempotencyKey: _key, ...input } = parsed.data;
-  void _key;
+  const { idempotencyKey, ...body } = parsed.data;
+  const { userId, ...input } = body;
+  const key = apiIdempotencyKey(caller.user.id, idempotencyKey);
+  const hash = requestHash(body);
   return asCaller(caller, async (tx) => {
+    if (key) {
+      // Serializes requests with one key, so concurrent retries create one block.
+      await tx`select pg_advisory_xact_lock(hashtext(${key}))`;
+      const replay = await replayTimeOff(tx, key, hash);
+      if (replay) return replay;
+    }
     const res = await createTimeOff(tx, { actorUserId: caller.user.id, userId, input });
     if (!res.ok) throw createFailure(res);
+    if (key) {
+      await tx`
+        insert into app.api_idempotency_keys (key, kind, request_hash, resource_id)
+        values (${key}, ${TIME_OFF_IDEMPOTENCY_KIND}, ${hash}, ${res.block.id})
+      `;
+    }
     return { block: toApiBlock(res.block, { showNote: true }), overlappingBookings: res.overlapping.map(toApiOverlap), replayed: false };
   });
 }

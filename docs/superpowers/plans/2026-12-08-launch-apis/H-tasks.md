@@ -124,5 +124,19 @@ Integration tests run with
     after the start; an admin's Cancel after the start needs a reason. Run once on port 3108 with
     `btc_e2e_wp_h`, then stop the server and drop the database.
 
-- [ ] **H13. Final checks**
+- [x] **H13. Final checks**
   - `pnpm typecheck`, `pnpm lint`, `pnpm test:unit`, the integration files H added or changed.
+
+## Results (H13)
+
+- `pnpm typecheck` and `pnpm lint` pass.
+- `pnpm test:unit`: 974 of 975 pass. The one failure is
+  `tests/unit/launch-api-registration.test.ts` (Package A), which expects every MCP tool module to
+  stay empty; H fills `MERCHANT_NO_SHOW_TOOLS`.
+- Integration (the ten H files plus the existing suites that cover the changed code): 312 of 314
+  pass. The two failures are in `tests/integration/launch-booking-page.test.ts` (Package A), which
+  renders the booking page with `renderToStaticMarkup`; that cannot render the async
+  `MerchantNoShowPanel` slot. `tests/integration/booking-page-outlook.test.ts` fails the same way.
+  Both pass when their page helper uses `prerender` from `react-dom/static` and drops the
+  `<!-- -->` text separators.
+- e2e `tests/e2e/merchant-no-show.internal.spec.ts`: 4 of 4 pass on port 3108 with `btc_e2e_wp_h`.

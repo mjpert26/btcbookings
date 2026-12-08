@@ -31,7 +31,7 @@ e2e: port 3109, database `btc_e2e_wp_i`, scripts in the scratchpad `launch-build
   override Id), `createTaskRequest`, `clearTaskRequest`. Tests:
   `tests/unit/rep-no-show-payloads.test.ts` (every request passes `leadActionRequestSchema`,
   keys match `leadActionKey`, no merchant data).
-- [ ] **4. Message texts.** `repNoShowAdminText()` in `src/server/no-shows/admin-post.ts` ("Rep
+- [x] **4. Message texts.** `repNoShowAdminText()` in `src/server/no-shows/admin-post.ts` ("Rep
   no-show: <rep>, <page>, <time ET>." and the booking link) and `repNoShowDmText()` in
   `src/server/slack/dm-rep-no-show.ts` (spec 9 wording, the rep's zone). Tests:
   `tests/unit/rep-no-show-texts.test.ts` (escaping, line breaks flattened, no email or phone,

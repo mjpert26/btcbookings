@@ -99,7 +99,7 @@ Contracts kept unchanged: `createOwnerSyncHandlers(deps?: OwnerSyncDeps)`, `owne
   nothing; override rules; audit visibility to manager, team admin and host; the queued job runs
   through the handler and sends `overrideOwnerGuard: true`). Spec 3.6.
 
-- [ ] **F10. Booking page: owner sync lines and Re-sync dialog.**
+- [x] **F10. Booking page: owner sync lines and Re-sync dialog.**
   Files: `src/app/(app)/bookings/[id]/OwnerSyncPanel.tsx`, `salesforce-owner-actions.ts` (new),
   `OwnerResyncDialog.tsx` (new). Admin-only lines: last outcome with its label, "Salesforce changed
   the owner after the update" when `ownerApplied` is false, a waiting job, and "Re-sync Salesforce

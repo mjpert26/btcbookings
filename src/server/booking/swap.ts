@@ -22,7 +22,9 @@ import { swapExemptFromRepNoShowCheck } from "@/lib/no-show-rules";
 import { explainHostAvailability, type BusyBlock, type HostConflict } from "@/server/scheduling";
 import { loadAvailability, loadEventTypeById, loadPoolHost, type LoadedEventType } from "@/server/booking/load";
 import { blockedRange, EXCLUSION_VIOLATION, insertBookingHosts, lockAssignment, pgCode, recordRoundRobin } from "@/server/booking/engine";
-import { clearOldTeamsLink } from "@/server/booking/side-effects";
+import { clearOldTeamsLink, enqueueHostSwapped } from "@/server/booking/side-effects";
+import { forcedSwapAdminText, selfAssignAdminText } from "@/server/slack/swap-admin-text";
+import { env } from "@/server/env";
 import { hostNames, writeAdminOnlyAudit, writeBookingAudit } from "@/server/booking/audit";
 import type { LiveBusyBlock } from "@/server/booking/types";
 import { loadTimeOffRanges } from "@/server/time-off";
@@ -468,6 +470,17 @@ async function swapInTransaction(tx: Tx, t: SwapTx): Promise<Reassignment> {
   // Round-robin credit for a team member's first assignment of this booking only (A6).
   if (p.target.team_member_id && !hadRow) await recordRoundRobin(tx, p.target.team_member_id);
 
+  const overriddenConflicts = forced ? collapseConflictCodes(conflicts) : [];
+  await enqueueHostSwapped(tx, {
+    bookingId,
+    swapId,
+    actorUserId: actor.user.id,
+    from: { userId: from.user_id, role: from.role, graphEventId: from.graph_event_id },
+    toUserId: to,
+    startMs: b.start_at.getTime(),
+    adminPost: await adminPostText(tx, { p, role, actor, forced, overriddenConflicts, fromUserId: from.user_id, startAt: b.start_at }),
+    now: now.getTime(),
+  });
   const salesforceOwner = await enqueueOwnerSyncForSwap(tx, {
     bookingId,
     eventTypeId: b.event_type_id,
@@ -476,7 +489,6 @@ async function swapInTransaction(tx: Tx, t: SwapTx): Promise<Reassignment> {
     swapId,
   });
 
-  const overriddenConflicts = forced ? collapseConflictCodes(conflicts) : [];
   await writeBookingAudit(tx, {
     action: "booking.reassign",
     bookingId,
@@ -519,6 +531,41 @@ async function swapInTransaction(tx: Tx, t: SwapTx): Promise<Reassignment> {
     repNoShowCheckExempt: swapExemptFromRepNoShowCheck({ forced, now, startAt: b.start_at }),
     salesforceOwner,
   };
+}
+
+/**
+ * The admin channel text of a swap (spec 9): every forced swap, and a team admin assigning the
+ * booking to themselves. No invitee details and no reason. Null when no post is due.
+ */
+async function adminPostText(
+  tx: Tx,
+  input: {
+    p: Prepared;
+    role: SwapCallerRole;
+    actor: SwapActor;
+    forced: boolean;
+    overriddenConflicts: ReturnType<typeof collapseConflictCodes>;
+    fromUserId: string;
+    startAt: Date;
+  },
+): Promise<string | null> {
+  const selfAssigned = input.role === "team_admin" && input.p.target.id === input.actor.user.id;
+  if (!input.forced && !selfAssigned) return null;
+  const [fromName, toName] = await hostNames(tx, [input.fromUserId, input.p.target.id]);
+  const bookingUrl = `${env().APP_BASE_URL}/bookings/${input.p.booking.id}`;
+  const pageName = input.p.booking.page_name;
+  if (input.forced) {
+    return forcedSwapAdminText({
+      pageName,
+      startAt: input.startAt,
+      fromName,
+      toName,
+      actorName: input.actor.user.name,
+      overriddenConflictCodes: input.overriddenConflicts,
+      bookingUrl,
+    });
+  }
+  return selfAssignAdminText({ pageName, startAt: input.startAt, teamAdminName: input.actor.user.name, fromName, bookingUrl });
 }
 
 type ReassignEntry = { id: string; actor_user_id: string | null; created_at: Date; after: Record<string, unknown> | null };

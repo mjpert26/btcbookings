@@ -79,7 +79,7 @@ env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/btc_te
   the detail entry (page owner, team admin, hosts, managers cannot read it); two concurrent swaps
   (one wins); `fromUserId` omitted then another swap wins gives `host_changed`.
 
-- [ ] **B7. Swap side effects (spec 2.5; A7, A8).** One outbox call per swap: Outlook upsert,
+- [x] **B7. Swap side effects (spec 2.5; A7, A8).** One outbox call per swap: Outlook upsert,
   delete of the old primary event after 60 s with `role: 'primary'` (primary changes only), Teams
   link cleared only when the primary changes, three emails with `swap`, reminders moved, Slack
   channel post and new host DM (existing settings), removed host DM only with `SLACK_HOST_DMS`,

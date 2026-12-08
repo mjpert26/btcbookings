@@ -40,7 +40,7 @@ Each task is one test-first cycle and one commit. Tests run against `btc_test_wp
   filter; an agent filtering on another host sees only bookings RLS gives them; invalid values are
   ignored. Spec 6.6 ("Rows link to the filtered bookings list").
 
-- [ ] **5. Report aggregation and date range (pure).** New `src/lib/no-show-report.ts`:
+- [x] **5. Report aggregation and date range (pure).** New `src/lib/no-show-report.ts`:
   `reportRange()` (viewer's zone, default last 30 days, inclusive days, swapped or invalid input
   handled), the per-booking fact type, `aggregateNoShowReport()` (per rep: meetings ended,
   evaluated, rep no-shows, shadow, open disputes, cleared, merchant no-shows, not evaluated by

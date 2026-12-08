@@ -70,6 +70,661 @@
     },
     {
       "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bce84006-0951-5e9a-beac-f6aa6a881f92",
+              "leftValue": "={{ $('Verify Signature').first().json.write === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "955a5612-1bc3-5831-88d1-805dd5c9a922",
+      "name": "Write Action?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "propertyName": "cached",
+        "key": "={{ $('Verify Signature').first().json.redisKey }}",
+        "keyType": "automatic",
+        "options": {}
+      },
+      "id": "9bfedc62-1452-5920-b886-a39c59973caa",
+      "name": "Idempotency Lookup",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        880,
+        200
+      ],
+      "credentials": {
+        "redis": {
+          "id": "4i3m00SkLAc8SzwE",
+          "name": "api n8n redis"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d9a2a1e4-eb31-5f96-b3e5-e5223e24636d",
+              "leftValue": "={{ (() => { try { const raw = $json.cached; const c = typeof raw === 'string' ? JSON.parse(raw) : raw; return !!c && typeof c === 'object' && !Array.isArray(c) && typeof c.status === 'string' && c.action === $('Verify Signature').first().json.action; } catch (e) { return false; } })() }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "cc4a0904-e14a-5add-857f-d5f431fce8f5",
+      "name": "Already Processed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// A final outcome is stored for this idempotency key (Already Processed? checked that it parses\n// and belongs to this action): answer with it, without calling the broker or Salesforce.\n// Only final outcomes are stored (spec 8.2), so a replay is always HTTP 200.\nconst raw = $('Idempotency Lookup').first().json.cached;\nconst stored = typeof raw === 'string' ? JSON.parse(raw) : raw;\nreturn [{ json: { httpCode: 200, response: { ...stored, replayed: true } } }];\n"
+      },
+      "id": "fc80508f-43d0-5e69-ae88-fbae60ae6834",
+      "name": "Replay Stored Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "incr",
+        "key": "={{ $('Verify Signature').first().json.inflightKey }}",
+        "expire": true,
+        "ttl": 120
+      },
+      "id": "e2eca35c-d44e-5c64-951c-9ddb4a487ad9",
+      "name": "Claim In Flight",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        200
+      ],
+      "credentials": {
+        "redis": {
+          "id": "4i3m00SkLAc8SzwE",
+          "name": "api n8n redis"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "dc6072f1-5d84-5fc7-98ba-a76c283ac8c8",
+              "leftValue": "={{ (() => { const n = $json[$('Verify Signature').first().json.inflightKey]; return n !== undefined && n !== null && Number(n) > 1; })() }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "cfaf1239-9a44-55cb-8a78-895fba58d159",
+      "name": "In Flight?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Another request with this idempotency key is still running (spec 8.2): answer 503 so the app\n// retries later. This request never claimed the key, so it does not release it.\nconst v = $('Verify Signature').first().json;\nreturn [{ json: { httpCode: 503, response: {\n  status: 'error', action: v.action, leadId: v.leadId, reason: null, error: 'in_flight', retryable: true, problems: [], replayed: false\n} } }];\n"
+      },
+      "id": "1f44a91c-ff79-541f-aa63-1c980ece6670",
+      "name": "Answer In Flight",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "7wen5ULQg7DBlCvC",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {}
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "3afcc21e-99f0-5edc-8907-0f7f08232d59",
+      "name": "Get SF Token",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1760,
+        400
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "19a12967-938f-528f-9bd9-3754c293e4be",
+              "leftValue": "={{ typeof $json.access_token === 'string' && $json.access_token.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "f48cfa05-2b2a-5cf2-b9c8-ffa0445aa26c",
+      "name": "Token OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The token broker gave no access token: nothing was sent to Salesforce; the app retries.\nreturn [{ json: { response: { status: 'error', error: 'Salesforce token unavailable', retryable: true }, store: false } }];\n"
+      },
+      "id": "9c47c90a-3b61-5526-a850-8c234acffade",
+      "name": "Token Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        1800
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "f715f093-98d6-5ded-a10a-2aabcec5fa2d",
+                    "leftValue": "={{ $('Verify Signature').first().json.action }}",
+                    "rightValue": "change_owner",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "change_owner"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "29298a91-bad5-572f-83ff-4fd2331bec5e",
+                    "leftValue": "={{ $('Verify Signature').first().json.action }}",
+                    "rightValue": "lead_status",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "lead_status"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "3d683c4f-87c8-5870-bf49-18cafa5450fc",
+                    "leftValue": "={{ $('Verify Signature').first().json.action }}",
+                    "rightValue": "create_task",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "create_task"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "caba930a-52f3-574a-8a7b-d0739f80239c",
+                    "leftValue": "={{ $('Verify Signature').first().json.action }}",
+                    "rightValue": "clear_task",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "clear_task"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "632643a7-4242-5238-a420-c3ed158cf5b2",
+      "name": "Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2200,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.task) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "260deb85-53c8-55c4-8a53-ceba5966b252",
+      "name": "Read Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2420,
+        1400
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// clear_task (spec 8.5): the Task must be this booking's rep no-show Task. Already cleared:\n// done, without a second line. Missing: skipped task_not_found. Any other Subject: refused,\n// nothing is written.\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst v = $('Verify Signature').first().json;\nconst read = queryRows($('Read Task').first().json, 'Task read failed');\nconst done = (response, store = false) => [{ json: { next: 'done', response, store } }];\nif (read.fail) return done({ status: 'error', error: read.fail.error, retryable: read.fail.retryable });\nconst t = read.rows[0];\nif (!t) return done({ status: 'skipped', reason: 'task_not_found', taskId: null }, true);\nif (t.Subject === v.subjects.cleared) return done({ status: 'cleared', taskId: t.Id }, true);\nif (t.Subject !== v.subjects.open) return done({ status: 'error', error: 'task_subject_mismatch', retryable: false });\n\n// The clearing date in New York, the business's zone.\nconst parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());\nconst part = type => parts.find(x => x.type === type).value;\nconst line = `Cleared by an admin on ${part('year')}-${part('month')}-${part('day')}.`;\nconst description = typeof t.Description === 'string' && t.Description.trim() ? `${t.Description}\\n${line}` : line;\nreturn [{ json: { next: 'patch', taskId: t.Id, body: { Subject: v.subjects.cleared, Description: description } } }];\n"
+      },
+      "id": "a6c85f58-d76d-5cbe-ab9d-77685fddddb5",
+      "name": "Decide Clear",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        1400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3fe8b3b6-ce1d-566e-8816-234ada018b6a",
+              "leftValue": "={{ $json.next === 'patch' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "42c1487c-1f35-5888-b324-bf9e8f3d5924",
+      "name": "Clear Needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2860,
+        1400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/sobjects/Task/{{ $('Decide Clear').first().json.taskId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Sforce-Auto-Assign",
+              "value": "FALSE"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Decide Clear').first().json.body) }}"
+      },
+      "id": "6b1e958b-2cfa-561d-8636-cbcae0afae3c",
+      "name": "Patch Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        3080,
+        1300
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The clear_task result. A Task deleted after the read is skipped like a missing one.\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst d = $('Decide Clear').first().json;\nif (d.next !== 'patch') return [{ json: { response: d.response, store: d.store === true } }];\nconst e = sfError($('Patch Task').first().json, 'Task update failed');\nif (e && e.code === 'ENTITY_IS_DELETED') return [{ json: { response: { status: 'skipped', reason: 'task_not_found', taskId: null }, store: true } }];\nif (e) return [{ json: { response: { status: 'error', error: e.error, retryable: e.retryable }, store: false } }];\nreturn [{ json: { response: { status: 'cleared', taskId: d.taskId }, store: true } }];\n"
+      },
+      "id": "497790f9-d95d-5805-bc8d-9b7a3db39d7f",
+      "name": "Clear Task Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        1400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The result of the action branch that ran (or Token Failed), with the fields every answer\n// carries (spec 8.2). HTTP 200 for every status but error; 503 for a retryable error, 422\n// otherwise. Only final outcomes are stored in Redis: the branch says which (store), and an\n// error never is.\nconst v = $('Verify Signature').first().json;\nconst r = $input.first().json;\nconst res = r.response || {};\nconst status = typeof res.status === 'string' ? res.status : 'error';\nconst isError = status === 'error';\nconst retryable = isError && res.retryable === true;\nconst response = {\n  ...res,\n  status,\n  action: v.action,\n  leadId: res.leadId !== undefined ? res.leadId : v.leadId,\n  reason: res.reason == null ? null : res.reason,\n  error: isError ? String(res.error || 'unknown error') : null,\n  retryable,\n  problems: Array.isArray(res.problems) ? res.problems : [],\n  replayed: false\n};\nreturn [{ json: { httpCode: isError ? (retryable ? 503 : 422) : 200, response, store: !isError && r.store === true } }];\n"
+      },
+      "id": "487eb991-ce56-5b62-97e9-241bd7ef7568",
+      "name": "Outcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5200,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "393c455c-bbff-5929-8123-ff8b9ab0ae4c",
+              "leftValue": "={{ $json.store === true && $('Verify Signature').first().json.write === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "d2780502-cf60-5be7-b2d3-dc63bd843382",
+      "name": "Remember Outcome?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5420,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "set",
+        "key": "={{ $('Verify Signature').first().json.redisKey }}",
+        "value": "={{ JSON.stringify($json.response) }}",
+        "keyType": "string",
+        "expire": true,
+        "ttl": 2592000
+      },
+      "id": "a26f0bac-b518-5127-9265-ff1c56487657",
+      "name": "Remember Outcome",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        5640,
+        300
+      ],
+      "credentials": {
+        "redis": {
+          "id": "4i3m00SkLAc8SzwE",
+          "name": "api n8n redis"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ce29b273-2863-5f6f-b7db-fb1ee4816c4f",
+              "leftValue": "={{ (() => { try { return Number($('Claim In Flight').first().json[$('Verify Signature').first().json.inflightKey]) === 1; } catch (e) { return false; } })() }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "60d245c5-c3aa-52ff-8171-26d901c4e995",
+      "name": "Release In Flight?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5860,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "delete",
+        "key": "={{ $('Verify Signature').first().json.inflightKey }}"
+      },
+      "id": "52d4817e-ec53-548e-92e5-d3f2fa29d9d1",
+      "name": "Release In Flight",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        6080,
+        300
+      ],
+      "credentials": {
+        "redis": {
+          "id": "4i3m00SkLAc8SzwE",
+          "name": "api n8n redis"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The answer: the outcome plus any Redis problem of this run. Redis is a safeguard, not a\n// precondition: when it is down the request still runs, and the answer says so.\nconst o = $('Outcome').first().json;\nconst v = $('Verify Signature').first().json;\nconst ran = n => { try { return $(n).first().json; } catch (e) { return null; } };\nconst problems = [...o.response.problems];\nif (v.write) {\n  const lookup = ran('Idempotency Lookup');\n  if (lookup && lookup.error) problems.push('Redis idempotency lookup failed; continued without it');\n  const claim = ran('Claim In Flight');\n  if (claim && claim.error) problems.push('Redis in-flight check failed; continued without it');\n  // A Redis SET or DELETE passes its input item through when it succeeds and outputs { error }\n  // when it fails. Release In Flight's input is Remember Outcome's output when that ran, so an\n  // error it passes on is not its own.\n  const saved = ran('Remember Outcome');\n  if (o.store && (!saved || saved.error)) problems.push('Redis idempotency record not saved');\n  const released = ran('Release In Flight');\n  const releaseInput = saved || o;\n  if (released && released.error && released.error !== releaseInput.error) problems.push('Redis in-flight key not released');\n}\nreturn [{ json: { httpCode: o.httpCode, response: { ...o.response, problems } } }];\n"
+      },
+      "id": "a12e2e90-1b62-5aec-9d0b-2f18083338a8",
+      "name": "Final Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6300,
+        400
+      ]
+    },
+    {
+      "parameters": {
         "respondWith": "json",
         "responseBody": "={{ JSON.stringify($json.response) }}",
         "options": {
@@ -81,7 +736,7 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        6000,
+        6520,
         400
       ]
     },
@@ -97,7 +752,7 @@
       "typeVersion": 1,
       "position": [
         0,
-        -200
+        -300
       ]
     }
   ],
@@ -126,7 +781,307 @@
     },
     "Signature Valid?": {
       "main": [
+        [
+          {
+            "node": "Write Action?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Action?": {
+      "main": [
+        [
+          {
+            "node": "Idempotency Lookup",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get SF Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Idempotency Lookup": {
+      "main": [
+        [
+          {
+            "node": "Already Processed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already Processed?": {
+      "main": [
+        [
+          {
+            "node": "Replay Stored Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Claim In Flight",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Replay Stored Result": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim In Flight": {
+      "main": [
+        [
+          {
+            "node": "In Flight?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "In Flight?": {
+      "main": [
+        [
+          {
+            "node": "Answer In Flight",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get SF Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer In Flight": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get SF Token": {
+      "main": [
+        [
+          {
+            "node": "Token OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Token OK?": {
+      "main": [
+        [
+          {
+            "node": "Action",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Token Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Token Failed": {
+      "main": [
+        [
+          {
+            "node": "Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Action": {
+      "main": [
         [],
+        [],
+        [],
+        [
+          {
+            "node": "Read Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Task": {
+      "main": [
+        [
+          {
+            "node": "Decide Clear",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide Clear": {
+      "main": [
+        [
+          {
+            "node": "Clear Needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear Needed?": {
+      "main": [
+        [
+          {
+            "node": "Patch Task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Clear Task Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Patch Task": {
+      "main": [
+        [
+          {
+            "node": "Clear Task Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear Task Result": {
+      "main": [
+        [
+          {
+            "node": "Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outcome": {
+      "main": [
+        [
+          {
+            "node": "Remember Outcome?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remember Outcome?": {
+      "main": [
+        [
+          {
+            "node": "Remember Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Release In Flight?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remember Outcome": {
+      "main": [
+        [
+          {
+            "node": "Release In Flight?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Release In Flight?": {
+      "main": [
+        [
+          {
+            "node": "Release In Flight",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Final Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Release In Flight": {
+      "main": [
+        [
+          {
+            "node": "Final Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final Result": {
+      "main": [
         [
           {
             "node": "Respond",

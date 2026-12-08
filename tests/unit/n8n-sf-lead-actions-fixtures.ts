@@ -7,7 +7,20 @@ import {
   type LeadActionRequest,
   type LeadStatusRequest,
 } from "@/server/salesforce/lead-actions";
-import { FakeRedis, TEST_SECRET, loadWorkflow, noSalesforce, runCode, runWorkflow, signedHeaders, type RunOptions } from "./n8n-sf-lead-actions-harness";
+import {
+  FakeRedis,
+  TEST_SECRET,
+  loadWorkflow,
+  noSalesforce,
+  runCode,
+  runWorkflow,
+  signedHeaders,
+  type FakeSalesforce,
+  type RunOptions,
+  type RunResult,
+  type SfReply,
+  type SfRequest,
+} from "./n8n-sf-lead-actions-harness";
 
 /** Requests and helpers shared by the n8n Lead Actions tests. Ids are made up. */
 
@@ -100,4 +113,44 @@ export function sendAction(body: LeadActionRequest | Record<string, unknown>, op
     redis: new FakeRedis(),
     ...opts,
   });
+}
+
+// ---------------------------------------------------------------------------
+// Fake Salesforce answers
+// ---------------------------------------------------------------------------
+
+/** Answers by node name; a request no route answers fails the test. */
+export function fakeSalesforce(routes: Record<string, SfReply | ((req: SfRequest) => SfReply)>): FakeSalesforce {
+  return (req) => {
+    const route = routes[req.node];
+    if (!route) throw new Error(`no fake answer for ${req.node}: ${req.method} ${req.path} ${req.soql ?? ""}`);
+    return typeof route === "function" ? route(req) : route;
+  };
+}
+
+/** A query answer. */
+export const rows = (records: unknown[], extra: Record<string, unknown> = {}): SfReply => ({
+  status: 200,
+  body: { totalSize: records.length, done: true, records, ...extra },
+});
+
+/** A Salesforce error answer whose message quotes data that must never be passed on. */
+export const sfError = (status: number, errorCode: string): SfReply => ({
+  status,
+  body: [{ errorCode, message: `Rejected for merchant ana.ruiz@example.com (${errorCode})`, fields: [] }],
+});
+
+/**
+ * A fetch that answers postLeadAction() by running the workflow offline, so the app's real
+ * client signs the request and classifies the answer.
+ */
+export function workflowFetch(opts: RunOptions = {}, runs: RunResult[] = []): typeof fetch {
+  return (async (_url: unknown, init?: RequestInit) => {
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries((init?.headers ?? {}) as Record<string, string>)) headers[k.toLowerCase()] = v;
+    const run = await runWorkflow(actionsWf, { rawBody: String(init?.body), headers, env: ENV, salesforce: noSalesforce, redis: new FakeRedis(), ...opts });
+    runs.push(run);
+    if (!run.response) throw new Error("the workflow did not respond");
+    return new Response(JSON.stringify(run.response.body), { status: run.response.httpCode, headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
 }

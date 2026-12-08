@@ -44,7 +44,7 @@ then `pnpm typecheck` and `pnpm lint`. No integration database or e2e run is nee
   refused; emails escaped with `esc()` (quote, backslash); exact SOQL strings of every action,
   including the `lead_status` Lead and LeadHistory queries (TYPEOF form, never `CreatedBy.UserType`)
   and the Task guard (no `Description` filter); Redis keys. Spec 8.2 to 8.5.
-- [ ] **D3. Common pipeline and `clear_task`.** Nodes: Write Action?, Idempotency Lookup, Already
+- [x] **D3. Common pipeline and `clear_task`.** Nodes: Write Action?, Idempotency Lookup, Already
   Processed?, Replay Stored Result, Claim In Flight, In Flight?, Answer In Flight, Get SF Token, Token
   OK?, Token Failed, Action (Switch), Outcome, Remember Outcome?, Remember Outcome, Release In Flight?,
   Release In Flight, Final Result; clear_task branch (Read Task, Decide Clear, Clear Needed?, Patch

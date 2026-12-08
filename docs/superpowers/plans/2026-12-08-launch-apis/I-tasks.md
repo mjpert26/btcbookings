@@ -80,7 +80,7 @@ e2e: port 3109, database `btc_e2e_wp_i`, scripts in the scratchpad `launch-build
   and agent refused; an admin signed in as a host refused; audit entries by mode, record entries
   not readable by the host; Task clear job only for notify rows; keep without a dispute
   `not_recorded`).
-- [ ] **11. REST, MCP and OpenAPI.** `src/server/api/services/repNoShows.ts`
+- [x] **11. REST, MCP and OpenAPI.** `src/server/api/services/repNoShows.ts`
   (`clearRepNoShowApi`, `clearRepNoShowSchema`), route
   `src/app/api/v1/bookings/[id]/rep-no-show/clear/route.ts`, `clear_rep_no_show` (DESTRUCTIVE) in
   `src/server/mcp/tools-rep-no-show.ts`, `repNoShowPaths()`. Tests:

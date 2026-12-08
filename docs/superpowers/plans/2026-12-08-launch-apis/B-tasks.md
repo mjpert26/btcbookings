@@ -124,5 +124,5 @@ env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/btc_te
   `tests/integration/host-swap-api.test.ts` (MCP swap as admin via `mcp`, `host_unavailable` with
   `MCP_CANNOT_FORCE_MESSAGE` and `canForce: false`).
 
-- [ ] **B12. Verification.** `pnpm typecheck`, `pnpm lint`, `pnpm test:unit`, the B integration
+- [x] **B12. Verification.** `pnpm typecheck`, `pnpm lint`, `pnpm test:unit`, the B integration
   files; fix and commit anything they find.

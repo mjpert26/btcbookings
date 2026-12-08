@@ -374,7 +374,15 @@ export async function swapBookingHost(actor: SwapActor, req: SwapRequest, opts: 
     throw refuse("invalid_request", { fields: { idempotencyKey: "Use 8 to 200 characters." } });
   }
   const request: StoredRequest | null = key
-    ? { requestKey: apiIdempotencyKey(actor.user.id, key), bookingId: req.bookingId, toUserId: req.toUserId, fromUserId: req.fromUserId ?? null, force, reason }
+    ? {
+        requestKey: apiIdempotencyKey(actor.user.id, key),
+        actorUserId: actor.user.id,
+        bookingId: req.bookingId,
+        toUserId: req.toUserId,
+        fromUserId: req.fromUserId ?? null,
+        force,
+        reason,
+      }
     : null;
 
   const auth = await authorize(actor, req);
@@ -412,6 +420,8 @@ const IDEMPOTENCY_KEY_MAX = 200;
 /** What a request with an idempotency key asked for; compared with the stored swap on a repeat. */
 type StoredRequest = {
   requestKey: string;
+  /** The key is scoped to this caller, whose entries the lookup reads (audit_log_actor_idx). */
+  actorUserId: string;
   bookingId: string;
   toUserId: string;
   fromUserId: string | null;
@@ -430,7 +440,8 @@ async function findReplay(db: Db, request: StoredRequest): Promise<Reassignment 
     select a.id, a.entity_id, a.actor_user_id, a.created_at, a.after, b.start_at, b.event_type_id
     from app.audit_log a
     left join app.bookings b on b.id = app.try_uuid(a.entity_id)
-    where a.entity_type = 'booking' and a.action = 'booking.reassign' and a.after ->> 'requestKey' = ${request.requestKey}
+    where a.actor_user_id = ${request.actorUserId} and a.entity_type = 'booking' and a.action = 'booking.reassign'
+      and a.after ->> 'requestKey' = ${request.requestKey}
     order by a.created_at, a.id
     limit 1
   `;

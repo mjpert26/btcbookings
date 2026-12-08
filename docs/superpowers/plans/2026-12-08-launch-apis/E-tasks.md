@@ -44,7 +44,7 @@ with `env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/
     unreadable: no request to n8n and the job retries; bookings without a requested Id never read
     the switch; page without Salesforce settings or with `create_sf_lead` off: no job, the Id is
     only stored).
-- [ ] **6. Accepting the answer to a `leadId` request** (4.3, A11)
+- [x] **6. Accepting the answer to a `leadId` request** (4.3, A11)
   - Files: `src/server/salesforce/lead-link.ts` (new: pure `leadLinkOutcome()`),
     `src/server/salesforce/jobs.ts`.
   - Tests: `tests/unit/lead-link-outcome.test.ts` (every answer shape); `tests/integration/lead-link-job.test.ts`

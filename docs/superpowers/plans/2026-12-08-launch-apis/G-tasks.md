@@ -51,7 +51,7 @@ Integration database: `btc_test_wp_g`. One commit per task; each task is ticked 
   non-admin tokens 403 at the route, below the route agents and managers refused writes).
 - [x] **8. OpenAPI.** `timeOffPaths()`: `GET`/`POST /time-off`, `DELETE /time-off/{id}` from the same
   schemas. Files: `src/server/api/openapi-time-off.ts`. Tests: `tests/unit/time-off-api-openapi.test.ts`.
-- [ ] **9. Maintenance purge.** The maintenance cron deletes `app.api_idempotency_keys` rows older than
+- [x] **9. Maintenance purge.** The maintenance cron deletes `app.api_idempotency_keys` rows older than
   30 days; afterwards the key can be reused. Files: `src/app/api/cron/maintenance/route.ts`. Tests:
   `tests/integration/time-off-api-maintenance.test.ts`.
 - [ ] **10. Internal e2e smoke.** REST create, list, replay, delete and replay after delete against the

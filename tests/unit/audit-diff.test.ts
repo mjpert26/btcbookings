@@ -52,6 +52,11 @@ describe("labels and values", () => {
 
   it("names actions, actors and channels", () => {
     expect(actionLabel("booking.reassign")).toBe("Host reassigned");
+    expect(actionLabel("booking.merchant_no_show")).toBe("Merchant no-show marked");
+    expect(actionLabel("booking.rep_no_show_clear")).toBe("Rep no-show cleared");
+    expect(actionLabel("booking_swap.detail")).toBe("Host change with Assign anyway (reason)");
+    expect(actionLabel("sf_job.retry_bulk")).toBe("Salesforce jobs retried in bulk");
+    expect(actionLabel("user.salesforce_link")).toBe("Salesforce user override changed");
     expect(actionLabel("team.create")).toBe("team.create");
     expect(actorLabel(null, "public")).toBe("Invitee");
     expect(actorLabel(null, "system")).toBe("System");
@@ -99,5 +104,24 @@ describe("actorLabel for changes made while an admin was signed in as someone", 
     expect(actorLabel("Al Agent", "web", "Ada Admin")).toBe("Ada Admin as Al Agent");
     expect(actorLabel("Al Agent", "web", null)).toBe("Al Agent");
     expect(actorLabel(null, "public", "Ada Admin")).toBe("Invitee");
+  });
+});
+
+describe("launch audit actions", () => {
+  it("labels every launch action", async () => {
+    const { ADMIN_ONLY_AUDIT_ENTITY } = await import("@/server/booking/audit");
+    const booking = [
+      "booking.salesforce_owner",
+      "booking.salesforce_owner_resync",
+      "booking.merchant_no_show",
+      "booking.merchant_no_show_undo",
+      "booking.rep_no_show",
+      "booking.rep_no_show_clear",
+      "booking.rep_no_show_keep",
+    ];
+    for (const action of [...booking, ...Object.keys(ADMIN_ONLY_AUDIT_ENTITY), "user.salesforce_link"]) {
+      expect(actionLabel(action), action).not.toBe(action);
+    }
+    expect(new Set(Object.values(ADMIN_ONLY_AUDIT_ENTITY))).toEqual(new Set(["booking_swap", "rep_no_show", "sf_job"]));
   });
 });

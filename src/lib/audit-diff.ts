@@ -105,6 +105,23 @@ const BOOKING_ACTIONS: Record<string, string> = {
   "booking.cancel": "Cancelled",
   "booking.reassign": "Host reassigned",
   "booking.flag": "Flagged for review",
+  "booking.salesforce_owner": "Salesforce owner sync",
+  "booking.salesforce_owner_resync": "Salesforce owner re-sync requested",
+  "booking.merchant_no_show": "Merchant no-show marked",
+  "booking.merchant_no_show_undo": "Merchant no-show undone",
+  "booking.rep_no_show": "Rep no-show recorded",
+  "booking.rep_no_show_clear": "Rep no-show cleared",
+  "booking.rep_no_show_keep": "Rep no-show kept after review",
+  // Admin-only entries (admin audit log only).
+  "booking_swap.detail": "Host change with Assign anyway (reason)",
+  "booking_swap.owner_override": "Salesforce owner override (reason)",
+  "rep_no_show.dispute": "Rep no-show disputed",
+  "rep_no_show.recorded": "Rep no-show recorded (shadow)",
+  "rep_no_show.clear": "Shadow rep no-show cleared",
+  "rep_no_show.keep": "Shadow rep no-show kept after review",
+  "sf_job.retry": "Salesforce job retried",
+  "sf_job.retry_bulk": "Salesforce jobs retried in bulk",
+  "user.salesforce_link": "Salesforce user override changed",
 };
 
 /** A readable label for an action; unknown actions are shown as stored. */

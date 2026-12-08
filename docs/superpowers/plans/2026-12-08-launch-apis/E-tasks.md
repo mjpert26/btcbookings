@@ -19,7 +19,7 @@ with `env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/
     `details.fields.salesforceLeadId`, `booking.create` audit has `salesforceLeadSupplied: true` and
     never the Id, booking without the field unchanged, non-admin caller refused with 403
     `admin_only`, the public booking route ignores the field, the public view carries no Id).
-- [ ] **2. Idempotent replay compares the Lead Id** (4.1)
+- [x] **2. Idempotent replay compares the Lead Id** (4.1)
   - Files: `src/server/booking/create.ts`.
   - Tests: `tests/integration/lead-link-api.test.ts` (same key and same Id replays; a different,
     added or dropped Id is a 400 `idempotencyKey` conflict; public replays unchanged).

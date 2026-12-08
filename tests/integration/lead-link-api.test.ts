@@ -137,6 +137,38 @@ describe("POST /bookings salesforceLeadId", () => {
   });
 });
 
+describe("idempotent replay of POST /bookings", () => {
+  it("replays the same request, Lead Id included", async () => {
+    const { ev, admin } = await page();
+    const req = body(ev.id, { salesforceLeadId: LEAD15, idempotencyKey: "lead-link-replay-1" });
+    const first = await scheduleBooking(admin, req);
+    // The 18-character form of the same Id is the same request.
+    const again = await scheduleBooking(admin, { ...req, salesforceLeadId: LEAD18 });
+    expect(again.id).toBe(first.id);
+    expect(await sql`select id from app.bookings`).toHaveLength(1);
+  });
+
+  it("refuses a key reused with another, an added or a dropped Lead Id", async () => {
+    const { ev, admin } = await page();
+    const withId = body(ev.id, { salesforceLeadId: LEAD15, idempotencyKey: "lead-link-replay-2" });
+    await scheduleBooking(admin, withId);
+    const other = { ...withId, salesforceLeadId: "00Q5e00000ZyXwV" };
+    const dropped: Record<string, unknown> = { ...withId };
+    delete dropped.salesforceLeadId;
+    for (const reuse of [other, dropped]) {
+      const err = await scheduleBooking(admin, reuse).catch((e: unknown) => e);
+      expect(err).toMatchObject({ status: 400, code: "invalid_request", details: { fields: { idempotencyKey: "conflict" } } });
+    }
+
+    const plain = body(ev.id, { start: futureSlot(3), idempotencyKey: "lead-link-replay-3" });
+    const first = await scheduleBooking(admin, plain);
+    const added = await scheduleBooking(admin, { ...plain, salesforceLeadId: LEAD15 }).catch((e: unknown) => e);
+    expect(added).toMatchObject({ status: 400, details: { fields: { idempotencyKey: "conflict" } } });
+    expect((await scheduleBooking(admin, plain)).id).toBe(first.id);
+    expect(await sql`select id from app.bookings`).toHaveLength(2);
+  });
+});
+
 describe("public booking route", () => {
   it("ignores salesforceLeadId", async () => {
     const { host, ev } = await page();

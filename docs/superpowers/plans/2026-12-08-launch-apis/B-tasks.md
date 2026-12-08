@@ -90,7 +90,7 @@ env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/btc_te
   job except a forced swap's admin post, no `sf_lead_owner_sync`, `salesforceOwner` reasons),
   switches on, co-host swap (no delete, link kept), keys and order.
 
-- [ ] **B8. Idempotency (spec 2.1 item 7).** Caller-scoped `requestKey` in `after.requestKey`;
+- [x] **B8. Idempotency (spec 2.1 item 7).** Caller-scoped `requestKey` in `after.requestKey`;
   lookup before the state checks and again inside the locked transaction (advisory lock on the
   key); replay returns the stored result with `replayed: true` even after the hosts changed; a
   different body is `idempotency_conflict`; two callers with the same key do not collide.

@@ -30,6 +30,7 @@ import type { LiveBusyBlock } from "@/server/booking/types";
 import { loadTimeOffRanges } from "@/server/time-off";
 import { enqueueOwnerSyncForSwap, ownerSyncJobKey, ownerSyncPlan } from "@/server/salesforce/owner-sync-jobs";
 import { firstHardBlock, forceReason, presentHostCheck } from "@/server/booking/swap-rules";
+import { apiIdempotencyKey } from "@/server/api/idempotency";
 
 /**
  * Host swap service (spec 2.1 to 2.5). Work package B implements checkHostAvailability and
@@ -254,6 +255,13 @@ async function checkTarget(p: Prepared, opts: SwapOptions): Promise<void> {
  * not_found, forbidden (including an admin signed in as someone, A23) and from_required.
  */
 async function prepare(actor: SwapActor, req: HostCheckRequest, opts: SwapOptions, now: Date): Promise<Prepared> {
+  return prepareAuthorized(await authorize(actor, req), req, opts, now);
+}
+
+type Authorized = Pick<Prepared, "booking" | "role" | "manager" | "target">;
+
+/** Input checks, permission (the caller's RLS, then the page role) and the target user. */
+async function authorize(actor: SwapActor, req: HostCheckRequest): Promise<Authorized> {
   if (!uuid.safeParse(req.bookingId).success) throw refuse("not_found");
   if (!uuid.safeParse(req.toUserId).success) throw refuse("invalid_request", { fields: { toUserId: "Invalid UUID" } });
   if (req.fromUserId != null && !uuid.safeParse(req.fromUserId).success) {
@@ -284,12 +292,15 @@ async function prepare(actor: SwapActor, req: HostCheckRequest, opts: SwapOption
   // app.can_swap_booking_host is false for imported bookings and inactive targets, which are
   // reported as hard blocks; any other refusal is a permission refusal.
   if (!access.can_target && !booking.import_source && target.is_active) throw refuse("forbidden");
+  return { booking, role, manager: access.manager, target };
+}
 
+/** Booking state, the host to replace and, when nothing blocks it, the availability check. */
+async function prepareAuthorized(auth: Authorized, req: HostCheckRequest, opts: SwapOptions, now: Date): Promise<Prepared> {
+  const { booking, target } = auth;
+  const sql = service();
   const p: Prepared = {
-    booking,
-    role,
-    manager: access.manager,
-    target,
+    ...auth,
     hosts: [],
     from: null,
     alreadyApplied: false,
@@ -358,19 +369,107 @@ export async function swapBookingHost(actor: SwapActor, req: SwapRequest, opts: 
   }
   const reason = force ? forceReason(req.reason) : null;
   if (force && !reason) throw refuse("invalid_request", { fields: { reason: "Give a reason of 3 to 500 characters to assign anyway." } });
-
-  const p = await prepare(actor, req, opts, now);
-  if (!p.alreadyApplied) {
-    const block = firstHardBlock(p.hardBlocks);
-    if (block) throw refuse(block);
-    unavailableUnlessForced(p, p.conflicts, p.role, force, actor.surface);
+  const key = req.idempotencyKey ?? null;
+  if (key !== null && (key.length < IDEMPOTENCY_KEY_MIN || key.length > IDEMPOTENCY_KEY_MAX)) {
+    throw refuse("invalid_request", { fields: { idempotencyKey: "Use 8 to 200 characters." } });
   }
+  const request: StoredRequest | null = key
+    ? { requestKey: apiIdempotencyKey(actor.user.id, key), bookingId: req.bookingId, toUserId: req.toUserId, fromUserId: req.fromUserId ?? null, force, reason }
+    : null;
 
-  const sql = service();
-  const loaded = p.loaded ?? (await loadEventTypeById(sql, p.booking.event_type_id));
-  if (!loaded) throw refuse("not_found");
-  const swapId = opts.swapId ?? randomUUID();
-  return sql.begin((tx) => swapInTransaction(tx, { actor, req, p, loaded, force, reason, swapId, now })) as Promise<Reassignment>;
+  const auth = await authorize(actor, req);
+  // A repeat answers with the stored result even if the hosts changed since (spec 2.1 item 7).
+  if (request) {
+    const replay = await findReplay(service(), request);
+    if (replay) return replay;
+  }
+  try {
+    const p = await prepareAuthorized(auth, req, opts, now);
+    if (!p.alreadyApplied) {
+      const block = firstHardBlock(p.hardBlocks);
+      if (block) throw refuse(block);
+      unavailableUnlessForced(p, p.conflicts, p.role, force, actor.surface);
+    }
+
+    const sql = service();
+    const loaded = p.loaded ?? (await loadEventTypeById(sql, p.booking.event_type_id));
+    if (!loaded) throw refuse("not_found");
+    const swapId = opts.swapId ?? randomUUID();
+    return (await sql.begin((tx) => swapInTransaction(tx, { actor, req, p, loaded, force, reason, swapId, now, request }))) as Reassignment;
+  } catch (err) {
+    // The same request may have committed meanwhile (two simultaneous repeats).
+    if (request && err instanceof SwapError) {
+      const replay = await findReplay(service(), request);
+      if (replay) return replay;
+    }
+    throw err;
+  }
+}
+
+const IDEMPOTENCY_KEY_MIN = 8;
+const IDEMPOTENCY_KEY_MAX = 200;
+
+/** What a request with an idempotency key asked for; compared with the stored swap on a repeat. */
+type StoredRequest = {
+  requestKey: string;
+  bookingId: string;
+  toUserId: string;
+  fromUserId: string | null;
+  force: boolean;
+  reason: string | null;
+};
+
+/**
+ * The swap an earlier request with the same key made, as a replay (replayed: true); throws
+ * idempotency_conflict when that request differed: another booking, target or host to replace,
+ * or, when the stored swap was forced, no force or another reason. A force that overrode
+ * nothing was not a forced swap, so a repeat with or without it is the same request.
+ */
+async function findReplay(db: Db, request: StoredRequest): Promise<Reassignment | null> {
+  const [e] = await db<(ReassignEntry & { entity_id: string; start_at: Date | null; event_type_id: string | null })[]>`
+    select a.id, a.entity_id, a.actor_user_id, a.created_at, a.after, b.start_at, b.event_type_id
+    from app.audit_log a
+    left join app.bookings b on b.id = app.try_uuid(a.entity_id)
+    where a.entity_type = 'booking' and a.action = 'booking.reassign' and a.after ->> 'requestKey' = ${request.requestKey}
+    order by a.created_at, a.id
+    limit 1
+  `;
+  if (!e?.after) return null;
+  const a = e.after as {
+    swapId: string;
+    fromUserId: string;
+    toUserId: string;
+    role: "primary" | "collective";
+    forced: boolean;
+    overriddenConflictCodes: Reassignment["overriddenConflicts"];
+    checkedLive: boolean;
+  };
+  let same = e.entity_id === request.bookingId && a.toUserId === request.toUserId && (!request.fromUserId || request.fromUserId === a.fromUserId);
+  if (same && a.forced) {
+    const [detail] = await db<{ reason: string | null }[]>`
+      select after ->> 'reason' as reason from app.audit_log
+      where entity_type = 'booking_swap' and entity_id = ${a.swapId} and action = 'booking_swap.detail'
+      limit 1
+    `;
+    same = request.force && request.reason === (detail?.reason ?? null);
+  }
+  if (!same) throw refuse("idempotency_conflict");
+  return {
+    id: a.swapId,
+    changed: true,
+    replayed: true,
+    appliedSwap: null,
+    fromUserId: a.fromUserId,
+    toUserId: a.toUserId,
+    role: a.role,
+    forced: a.forced === true,
+    checkedLive: a.checkedLive === true,
+    overriddenConflicts: Array.isArray(a.overriddenConflictCodes) ? a.overriddenConflictCodes : [],
+    repNoShowCheckExempt: swapExemptFromRepNoShowCheck({ forced: a.forced === true, now: e.created_at, startAt: e.start_at ?? e.created_at }),
+    salesforceOwner: e.event_type_id
+      ? await earlierOwnerSync(db, { bookingId: e.entity_id, eventTypeId: e.event_type_id, swapId: a.swapId, role: a.role })
+      : { status: "not_applicable", reason: a.role === "primary" ? "disabled" : "not_primary" },
+  };
 }
 
 /** Refuses with host_unavailable unless the check is free or forced by a caller who may override it all. */
@@ -402,18 +501,27 @@ type SwapTx = {
   reason: string | null;
   swapId: string;
   now: Date;
+  request: StoredRequest | null;
 };
 
 async function swapInTransaction(tx: Tx, t: SwapTx): Promise<Reassignment> {
   const { actor, p, loaded, swapId, now } = t;
   const bookingId = p.booking.id;
   const to = p.target.id;
+  if (t.request) {
+    // Serializes repeats of one key; the lookup runs inside the locked transaction.
+    await tx`select pg_advisory_xact_lock(hashtext(${`swap_request:${t.request.requestKey}`}))`;
+  }
   await lockAssignment(tx, loaded);
   const [b] = await tx<{ status: string; start_at: Date; end_at: Date; import_source: string | null; flagged_reason: string | null; event_type_id: string }[]>`
     select status::text as status, start_at, end_at, import_source, flagged_reason, event_type_id
     from app.bookings where id = ${bookingId} for update
   `;
   if (!b) throw refuse("not_found");
+  if (t.request) {
+    const replay = await findReplay(tx, t.request);
+    if (replay) return replay;
+  }
   if (b.import_source) throw refuse("imported");
   if (!LIVE_STATUSES.has(b.status)) throw refuse("not_live");
   if (b.start_at.getTime() <= now.getTime()) throw refuse("already_started");
@@ -505,6 +613,7 @@ async function swapInTransaction(tx: Tx, t: SwapTx): Promise<Reassignment> {
       checkedLive: p.checkedLive,
       previousStatus: b.status,
       previousFlaggedReason: b.flagged_reason,
+      ...(t.request ? { requestKey: t.request.requestKey } : {}),
     },
   });
   if (forced) {

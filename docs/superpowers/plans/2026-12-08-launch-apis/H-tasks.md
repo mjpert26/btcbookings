@@ -61,7 +61,7 @@ Integration tests run with
     row); undo withdraws the dispute; no Salesforce, Slack or email job with the switches at their
     deploy values.
 
-- [ ] **H6. Booking page merchant no-show panel** (spec 6.6, A12, A23)
+- [x] **H6. Booking page merchant no-show panel** (spec 6.6, A12, A23)
   - Files: `src/app/(app)/bookings/[id]/MerchantNoShowPanel.tsx`,
     `src/app/(app)/bookings/[id]/merchant-no-show-actions.ts`, new
     `src/app/(app)/bookings/[id]/MerchantNoShowControls.tsx` (client dialogs).

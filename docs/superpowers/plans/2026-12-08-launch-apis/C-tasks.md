@@ -77,7 +77,7 @@ Decisions taken here (where the spec is silent):
   in as someone; cancelled, started, imported; Salesforce line only when `queued`: switch off, page
   setting off, owner mode, co-host, team admin through the service connection; no Salesforce Ids,
   weights, tiers or emails in the result). Spec 1, 2.7, 3.7.
-- [ ] 10. Server actions. `change-host-actions.ts`: `checkChangeHostAction` (requireUser,
+- [x] 10. Server actions. `change-host-actions.ts`: `checkChangeHostAction` (requireUser,
   assertNotImpersonating, Zod, `checkHostAvailability` on surface `web`, notes, worded result) and
   `changeHostAction` (requireUser, assertNotImpersonating, Zod with a 3 to 500 character reason when
   forcing, `audited(swapBookingHost, user)`, `fromUserId` always sent, SwapError codes worded,

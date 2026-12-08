@@ -9,7 +9,7 @@ Rules: one test-first cycle and one commit per task; tick the task in the same c
 use the `lead-link-` prefix, plus `tests/unit/n8n-sf-lead-workflow.test.ts`. Integration tests run
 with `env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/btc_test_wp_e`.
 
-- [ ] **1. `salesforceLeadId` on API bookings** (4.1, 4.2, A11, section 1)
+- [x] **1. `salesforceLeadId` on API bookings** (4.1, 4.2, A11, section 1)
   - Files: `src/server/api/services/bookings.ts` (`scheduleSchema`, `scheduleBooking`),
     `src/server/booking/types.ts` (`BookingOptions.sfLeadIdRequested`), `src/server/booking/create.ts`.
   - Tests: `tests/unit/lead-link-api.test.ts` (schema normalizes 15 and 18 characters, refuses a

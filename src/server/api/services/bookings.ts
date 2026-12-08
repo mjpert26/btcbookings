@@ -10,6 +10,7 @@ import { loadEventTypeById } from "@/server/booking/load";
 import { BookingError, BookingNotFoundError, BookingValidationError, SlotTakenError } from "@/server/booking/types";
 import { ApiError, asCaller, inCallerContext, invalid, notFound, type Caller } from "@/server/api/context";
 import { apiIdempotencyKey } from "@/server/api/idempotency";
+import { ADMIN_ONLY_CODE } from "@/server/api/token-auth";
 import { EMPTY_NO_SHOW_INFO, loadBookingNoShows, noShowFilterSchema, noShowFilterSql, type BookingNoShowInfo } from "@/server/no-shows/summary";
 import { can } from "@/lib/permissions";
 import { salesforceIdSchema } from "@/lib/salesforce-id";
@@ -210,7 +211,17 @@ export const scheduleSchema = z.object({
   }),
   answers: z.record(z.string(), z.unknown()).optional(),
   idempotencyKey: z.string().min(8).max(100).optional(),
+  /**
+   * The invitee's Salesforce Lead (15 or 18 characters), stored as 18 characters. Used at once
+   * for lookup (salesforceLeadId filter); Lead Create uses it only while SF_LEAD_ID_MATCH is on.
+   */
+  salesforceLeadId: salesforceIdSchema("00Q")
+    .optional()
+    .describe("Salesforce Lead Id of the invitee (00Q, 15 or 18 characters). Admins only."),
 });
+
+/** Lead Ids on bookings and lookup by Lead Id are for admins only (spec section 1). */
+const leadIdAdminOnly = () => new ApiError(403, ADMIN_ONLY_CODE, "Only admins can use Salesforce Lead Ids on bookings.");
 
 function mapBookingError(err: unknown): never {
   if (err instanceof BookingValidationError) throw new ApiError(400, "invalid_request", "The booking request is invalid.", { fields: err.fieldErrors });
@@ -228,6 +239,8 @@ export async function scheduleBooking(caller: Caller, raw: unknown): Promise<Boo
   const parsed = scheduleSchema.safeParse(raw);
   if (!parsed.success) throw invalid(parsed.error);
   const v = parsed.data;
+  // The API is admin-only (canUseIntegrations); a Lead Id is refused for anyone else as well.
+  if (v.salesforceLeadId && caller.user.role !== "admin") throw leadIdAdminOnly();
   const loaded = await loadEventTypeById(service(), v.eventTypeId);
   if (!loaded || !loaded.active) throw notFound("Active booking page");
   const et = loaded.resolved.eventType;
@@ -250,7 +263,12 @@ export async function scheduleBooking(caller: Caller, raw: unknown): Promise<Boo
           idempotencyKey: apiIdempotencyKey(caller.user.id, v.idempotencyKey),
         },
         // The engine writes the booking.create audit entry in its own transaction.
-        { ...bookingOptions(), createdVia: caller.via === "mcp" ? "mcp" : "api", actorUserId: caller.user.id },
+        {
+          ...bookingOptions(),
+          createdVia: caller.via === "mcp" ? "mcp" : "api",
+          actorUserId: caller.user.id,
+          sfLeadIdRequested: v.salesforceLeadId ?? null,
+        },
       ),
     );
     bookingId = result.bookingId;

@@ -22,6 +22,7 @@ import {
 import { enqueueBookingCreated, issueManageToken } from "@/server/booking/side-effects";
 import { bookingById, buildPublicView } from "@/server/booking/view";
 import { hostNames, writeBookingAudit } from "@/server/booking/audit";
+import { isSalesforceId18 } from "@/lib/salesforce-id";
 import {
   BookingNotFoundError,
   BookingValidationError,
@@ -97,6 +98,10 @@ export async function createBooking(input: BookingInput, opts: BookingOptions = 
   if (!Number.isFinite(startMs) || startMs <= now) throw new SlotTakenError();
   if (startMs % MINUTE !== 0) throw new SlotTakenError();
 
+  const sfLeadIdRequested = opts.sfLeadIdRequested ?? null;
+  if (sfLeadIdRequested !== null && !isSalesforceId18(sfLeadIdRequested, "00Q")) {
+    throw new BookingValidationError({ salesforceLeadId: "invalid" });
+  }
   const idemKey = scopedIdempotencyKey(et.id, v.idempotencyKey);
   const existing = await findReplay(sql, idemKey);
   if (existing) return replayResult(sql, existing, v.email, startMs);
@@ -156,6 +161,7 @@ export async function createBooking(input: BookingInput, opts: BookingOptions = 
               tokenEnc: issued.encrypted,
               idempotencyKey: idemKey,
               createdVia: opts.createdVia ?? "public",
+              sfLeadIdRequested,
             });
             await insertBookingHosts(sp, id, hosts, range);
             for (const a of answers.value.answers) {
@@ -195,6 +201,8 @@ export async function createBooking(input: BookingInput, opts: BookingOptions = 
             hosts: await hostNames(tx, hostUserIds),
             hostUserIds,
             createdVia: opts.createdVia ?? "public",
+            // Whether an admin's API booking named a Lead; the Id itself is not audited.
+            ...(sfLeadIdRequested ? { salesforceLeadSupplied: true } : {}),
           },
         });
         return { bookingId: id, token: issued.token };

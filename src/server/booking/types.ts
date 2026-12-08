@@ -136,6 +136,12 @@ export type BookingOptions = {
    * booking audit entry. Omitted for invitees on the public pages (recorded as via 'public').
    */
   actorUserId?: string | null;
+  /**
+   * The Salesforce Lead Id an admin's REST or MCP booking supplied, normalized to 18 characters
+   * (spec 4.1). Stored in bookings.sf_lead_id_requested, never in sf_lead_id. Set only by the
+   * API service; the public booking route never passes it.
+   */
+  sfLeadIdRequested?: string | null;
   /** Milliseconds to wait for liveBusy before falling back to the cache. */
   liveBusyTimeoutMs?: number;
   /** Clock override for tests (epoch ms). */

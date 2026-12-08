@@ -8,7 +8,7 @@ same commit.
 Test databases: `env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/btc_test_wp_i`.
 e2e: port 3109, database `btc_e2e_wp_i`, scripts in the scratchpad `launch-build/i/`.
 
-- [ ] **1. Rule table.** `decideRepNoShow({ start, due, rep, response, activityFields? })` in
+- [x] **1. Rule table.** `decideRepNoShow({ start, due, rep, response, activityFields? })` in
   `src/server/no-shows/decide.ts`, pure: rows 1 to 14 of spec 6.3 in order; window
   `[start, due]` (changes before the start and after the due time ignored); integration actors
   ignored for Status and Status Detail; owner at the start rewound through Owner rows (15 and 18

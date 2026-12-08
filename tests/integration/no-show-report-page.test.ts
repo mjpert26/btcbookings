@@ -155,13 +155,13 @@ describe("/admin/no-shows", () => {
       expect(html).toContain(">No-shows</h1>");
       expect(html).toContain("No-shows per rep");
       const ana = rowOf(html, "Ana Lopez").map(text);
-      // Rep, ended, evaluated, rep no-shows, shadow, open disputes, cleared, merchant, not evaluated,
-      // cancelled after start, forced or late, late actions, rate.
-      expect(ana.slice(1, 8)).toEqual(["4", "3", "1", "1", "1", "0", "1"]);
-      expect(ana[8]).toBe("1 The booking has no confirmed Salesforce Lead: 1");
-      expect(ana.slice(9)).toEqual(["0", "0", "0", "67%"]);
-      expect(rowOf(html, "Bob Smith").map(text).slice(1, 8)).toEqual(["1", "1", "0", "0", "0", "1", "0"]);
-      expect(rowOf(html, "Bob Smith").map(text).at(-1)).toBe("0%");
+      // Rep, ended, evaluated, rep no-shows, shadow, rate, open disputes, cleared, merchant, not
+      // evaluated, cancelled after start, forced or late, late actions.
+      expect(ana.slice(1, 6)).toEqual(["4", "3", "1", "1", "67%"]);
+      expect(ana.slice(6, 9)).toEqual(["1", "0", "1"]);
+      expect(ana[9]).toBe("1 The booking has no confirmed Salesforce Lead: 1");
+      expect(ana.slice(10)).toEqual(["0", "0", "0"]);
+      expect(rowOf(html, "Bob Smith").map(text).slice(1, 9)).toEqual(["1", "1", "0", "0", "0%", "0", "1", "0"]);
       expect(rowOf(html, "All reps").map(text).slice(1, 4)).toEqual(["5", "4", "1"]);
     }
   });
@@ -172,8 +172,8 @@ describe("/admin/no-shows", () => {
     const base = `/bookings?tab=past&amp;from=2026-10-31&amp;to=2026-11-01&amp;host=${w.ana.id}&amp;team=${w.team.id}`;
     expect(ana[0]).toContain(`href="${base}"`);
     expect(ana[3]).toContain(`href="${base}&amp;noShow=rep"`);
-    expect(ana[5]).toContain(`href="${base}&amp;noShow=rep_disputed"`);
-    expect(ana[7]).toContain(`href="${base}&amp;noShow=merchant"`);
+    expect(ana[6]).toContain(`href="${base}&amp;noShow=rep_disputed"`);
+    expect(ana[8]).toContain(`href="${base}&amp;noShow=merchant"`);
     // Counts of zero are not links.
     expect(rowOf(await reportAs(w.admin.id), "Bob Smith")[3]).not.toContain("href=");
   });

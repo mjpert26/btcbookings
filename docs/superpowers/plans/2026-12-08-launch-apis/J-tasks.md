@@ -80,7 +80,7 @@ Each task is one test-first cycle and one commit. Tests run against `btc_test_wp
   counts; an active member without team admin rights gets no Distribution card; page renders the
   columns. Spec 6.6, 1, 15.
 
-- [ ] **9. Internal e2e.** New `tests/e2e/bookings-no-show.internal.spec.ts`: own rows in
+- [x] **9. Internal e2e.** New `tests/e2e/bookings-no-show.internal.spec.ts`: own rows in
   `beforeAll` (removed in `afterAll`); bookings list filter and badge for the admin; the team admin
   has no disputed option and no shadow row; report page for a manager (read only) and absent for
   an agent (nav and URL). Run once on port 3110 with `btc_e2e_wp_j`. Spec 15 (e2e).

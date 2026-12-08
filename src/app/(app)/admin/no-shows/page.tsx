@@ -67,14 +67,14 @@ export default async function NoShowsPage({ searchParams }: { searchParams: Prom
                 <TH className="text-right">Evaluated</TH>
                 <TH className="text-right">Rep no-shows</TH>
                 {showShadow ? <TH className="text-right">Shadow records</TH> : null}
+                <TH className="text-right">Rate</TH>
                 <TH className="text-right">Open disputes</TH>
                 <TH className="text-right">Cleared</TH>
                 <TH className="text-right">Merchant no-shows</TH>
                 <TH>Not evaluated</TH>
-                <TH className="text-right">Cancelled after the start</TH>
-                <TH className="text-right">Forced or late assignments</TH>
+                <TH className="text-right">Cancelled after start</TH>
+                <TH className="text-right">Forced or late</TH>
                 <TH className="text-right">Late actions</TH>
-                <TH className="text-right">Rep no-show rate</TH>
               </TR>
             </THead>
             <TBody>
@@ -90,7 +90,10 @@ export default async function NoShowsPage({ searchParams }: { searchParams: Prom
       )}
 
       <div className="mt-4 max-w-3xl space-y-1 text-sm text-muted">
-        <p>Evaluated meetings are those the check decided: held, or a rep no-show. The rate is rep no-shows, shadow records included, divided by evaluated meetings.</p>
+        <p>
+          Evaluated meetings are those the check decided: held, or a rep no-show. The rate is rep no-shows, shadow records included, divided by evaluated
+          meetings. Forced or late counts meetings whose host got them with Assign anyway or less than 2 hours before the start.
+        </p>
         <p>
           Shadow records are rep no-shows recorded while checks run in record mode; reps are not told about them. Cleared records no longer count. Late actions are
           Salesforce changes the rep made after the check window.
@@ -127,6 +130,7 @@ function ReportRow({ row, showShadow, href }: { row: NoShowReportRow; showShadow
       <TD className="text-right tabular-nums">{row.evaluated}</TD>
       <TD className="text-right tabular-nums">{count(row.repNoShows, "rep")}</TD>
       {showShadow ? <TD className="text-right tabular-nums">{row.shadow}</TD> : null}
+      <TD className="text-right tabular-nums">{row.rate === null ? "—" : `${Math.round(row.rate * 100)}%`}</TD>
       <TD className="text-right tabular-nums">{count(row.openDisputes, "rep_disputed")}</TD>
       <TD className="text-right tabular-nums">{row.cleared}</TD>
       <TD className="text-right tabular-nums">{count(row.merchantNoShows, "merchant")}</TD>
@@ -145,7 +149,6 @@ function ReportRow({ row, showShadow, href }: { row: NoShowReportRow; showShadow
       <TD className="text-right tabular-nums">{row.cancelledAfterStart}</TD>
       <TD className="text-right tabular-nums">{row.forcedOrLate}</TD>
       <TD className="text-right tabular-nums">{row.lateActions}</TD>
-      <TD className="text-right tabular-nums">{row.rate === null ? "—" : `${Math.round(row.rate * 100)}%`}</TD>
     </TR>
   );
 }

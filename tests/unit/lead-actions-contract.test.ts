@@ -134,6 +134,7 @@ describe("lead_status response", () => {
   };
   type Doc = typeof documented;
   const withLead = (lead: Record<string, unknown>) => ({ ...documented, lead: { ...documented.lead, ...lead } });
+  const without = (d: Doc, key: keyof Doc) => Object.fromEntries(Object.entries(d).filter(([k]) => k !== key));
 
   it("parses the documented answer as complete history", () => {
     const r = leadStatusResponseSchema.parse(documented);
@@ -156,7 +157,7 @@ describe("lead_status response", () => {
   // A safety field that is missing or malformed is unknown, never the value that allows a rep
   // no-show: the history reads as truncated (rule 2, history_unavailable) and problems names it.
   it.each<[string, (d: Doc) => unknown, string]>([
-    ["truncated missing", ({ truncated: _t, ...d }) => d, "truncated"],
+    ["truncated missing", (d) => without(d, "truncated"), "truncated"],
     ["truncated not a boolean", (d) => ({ ...d, truncated: "false" }), "truncated"],
     ["isConverted not a boolean", () => withLead({ isConverted: "true" }), "lead.isConverted"],
     ["isDeleted missing", () => withLead({ isDeleted: undefined }), "lead.isDeleted"],
@@ -170,7 +171,7 @@ describe("lead_status response", () => {
     ["otherRecords malformed", (d) => ({ ...d, otherRecords: "lots" }), "otherRecords"],
     ["a change without a valid time", (d) => ({ ...d, changes: [d.changes[0], { ...d.changes[0], at: "soon" }] }), "changes"],
     ["a change time without an offset", (d) => ({ ...d, changes: [{ ...d.changes[0], at: "2026-12-10T15:41:07" }] }), "changes"],
-    ["changes missing", ({ changes: _c, ...d }) => d, "changes"],
+    ["changes missing", (d) => without(d, "changes"), "changes"],
   ])("reads %s as truncated history", (_name, make, field) => {
     const r = leadStatusResponseSchema.parse(make(documented));
     expect(r.truncated).toBe(true);

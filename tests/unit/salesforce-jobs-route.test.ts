@@ -7,7 +7,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  */
 
 const lane = vi.hoisted(() => ({
-  runSalesforceLane: vi.fn(async (_opts: { deadlineMs: number }) => ({ claimed: 0, succeeded: 0, retried: 0, dead: 0, unknownKind: 0, paused: [] })),
+  runSalesforceLane: vi.fn<(opts: { deadlineMs: number }) => Promise<unknown>>(async () => ({
+    claimed: 0,
+    succeeded: 0,
+    retried: 0,
+    dead: 0,
+    unknownKind: 0,
+    paused: [],
+  })),
 }));
 vi.mock("@/server/salesforce/lane", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/salesforce/lane")>()),

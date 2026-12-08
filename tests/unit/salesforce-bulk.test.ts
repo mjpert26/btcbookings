@@ -6,7 +6,7 @@ import {
   sfLeadRetryDelaySeconds,
   sfLeadRetryWindowSeconds,
 } from "@/server/salesforce/retry";
-import { checkN8nLeadConfig, n8nLeadUrl } from "@/server/salesforce/readiness";
+import { checkN8nLeadConfig, n8nLeadActionUrl, n8nLeadUrl } from "@/server/salesforce/readiness";
 import { mergeQuestionMappings, parsePageRef } from "@/server/salesforce/admin";
 
 const DAY = 24 * 3600;
@@ -37,10 +37,21 @@ describe("lead retry schedule", () => {
 });
 
 describe("n8n lead readiness", () => {
-  const ok = { signingSecret: "s".repeat(40), secretUnreadable: false, baseUrl: "https://api.bigthinkcapital.com/", leadPath: "/webhook/btc-scheduler/lead" };
+  const ok = {
+    signingSecret: "s".repeat(40),
+    secretUnreadable: false,
+    baseUrl: "https://api.bigthinkcapital.com/",
+    leadPath: "/webhook/btc-scheduler/lead",
+    leadActionPath: "/webhook/btc-scheduler/lead-action",
+  };
 
-  it("is ready with a secret and a valid URL", () => {
-    expect(checkN8nLeadConfig(ok)).toEqual({ ready: true, problems: [], leadUrl: "https://api.bigthinkcapital.com/webhook/btc-scheduler/lead" });
+  it("is ready with a secret and valid URLs", () => {
+    expect(checkN8nLeadConfig(ok)).toEqual({
+      ready: true,
+      problems: [],
+      leadUrl: "https://api.bigthinkcapital.com/webhook/btc-scheduler/lead",
+      leadActionUrl: "https://api.bigthinkcapital.com/webhook/btc-scheduler/lead-action",
+    });
     expect(n8nLeadUrl({ N8N_BASE_URL: "https://n8n.example.com//", N8N_LEAD_WEBHOOK_PATH: "/x" })).toBe("https://n8n.example.com/x");
   });
 
@@ -58,6 +69,12 @@ describe("n8n lead readiness", () => {
     expect(checkN8nLeadConfig({ ...ok, leadPath: "" }).problems[0]).toMatch(/N8N_LEAD_WEBHOOK_PATH/);
     expect(checkN8nLeadConfig({ ...ok, leadPath: "webhook/lead" }).problems[0]).toMatch(/must start with/);
     expect(checkN8nLeadConfig({ ...ok, baseUrl: "ftp://n8n.example.com" }).ready).toBe(false);
+  });
+
+  it("warns when the lead action URL is not usable", () => {
+    expect(checkN8nLeadConfig({ ...ok, leadActionPath: "" }).problems[0]).toMatch(/N8N_LEAD_ACTION_WEBHOOK_PATH/);
+    expect(checkN8nLeadConfig({ ...ok, leadActionPath: "webhook/lead-action" }).problems[0]).toMatch(/must start with/);
+    expect(n8nLeadActionUrl({ N8N_BASE_URL: "https://n8n.example.com/", N8N_LEAD_ACTION_WEBHOOK_PATH: "/a" })).toBe("https://n8n.example.com/a");
   });
 });
 

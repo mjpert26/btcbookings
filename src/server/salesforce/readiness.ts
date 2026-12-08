@@ -4,9 +4,9 @@ import { integrationSettings } from "@/server/settings/integrations";
 
 /**
  * Whether the app can send lead requests to n8n: the signing secret is set (Admin > Settings
- * overrides the Vercel environment) and the lead webhook URL (environment only) is usable.
- * Shown on the Salesforce admin pages, because lead jobs fail and retry while either is
- * missing.
+ * overrides the Vercel environment) and the lead and lead-action webhook URLs (environment
+ * only) are usable. Shown on the Salesforce admin pages, because lead jobs fail and retry while
+ * any of them is missing.
  */
 
 /** The n8n lead workflow URL: N8N_BASE_URL followed by N8N_LEAD_WEBHOOK_PATH. */
@@ -14,11 +14,17 @@ export function n8nLeadUrl(e: Pick<Env, "N8N_BASE_URL" | "N8N_LEAD_WEBHOOK_PATH"
   return `${e.N8N_BASE_URL.replace(/\/+$/, "")}${e.N8N_LEAD_WEBHOOK_PATH}`;
 }
 
+/** The n8n Lead Actions workflow URL: N8N_BASE_URL followed by N8N_LEAD_ACTION_WEBHOOK_PATH. */
+export function n8nLeadActionUrl(e: Pick<Env, "N8N_BASE_URL" | "N8N_LEAD_ACTION_WEBHOOK_PATH">): string {
+  return `${e.N8N_BASE_URL.replace(/\/+$/, "")}${e.N8N_LEAD_ACTION_WEBHOOK_PATH}`;
+}
+
 export type N8nLeadReadiness = {
   ready: boolean;
   /** Sentences for the admin UI. They name settings, never their values. */
   problems: string[];
   leadUrl: string;
+  leadActionUrl: string;
 };
 
 export function checkN8nLeadConfig(input: {
@@ -27,6 +33,7 @@ export function checkN8nLeadConfig(input: {
   secretUnreadable: boolean;
   baseUrl: string;
   leadPath: string;
+  leadActionPath: string;
 }): N8nLeadReadiness {
   const problems: string[] = [];
   if (!input.signingSecret?.trim()) {
@@ -47,7 +54,18 @@ export function checkN8nLeadConfig(input: {
   } else if (!isHttpUrl(leadUrl)) {
     problems.push("The n8n lead URL (N8N_BASE_URL and N8N_LEAD_WEBHOOK_PATH in Vercel) is not a valid http or https URL.");
   }
-  return { ready: problems.length === 0, problems, leadUrl };
+
+  const leadActionUrl = n8nLeadActionUrl({ N8N_BASE_URL: input.baseUrl, N8N_LEAD_ACTION_WEBHOOK_PATH: input.leadActionPath });
+  if (!input.leadActionPath.trim()) {
+    problems.push(
+      "The n8n lead action webhook path (N8N_LEAD_ACTION_WEBHOOK_PATH) is empty in Vercel. Owner sync and rep no-show jobs cannot reach the n8n Lead Actions workflow.",
+    );
+  } else if (!input.leadActionPath.startsWith("/")) {
+    problems.push(`The n8n lead action webhook path (N8N_LEAD_ACTION_WEBHOOK_PATH) must start with "/". Lead action jobs are sent to ${leadActionUrl}.`);
+  } else if (!isHttpUrl(leadActionUrl)) {
+    problems.push("The n8n lead action URL (N8N_BASE_URL and N8N_LEAD_ACTION_WEBHOOK_PATH in Vercel) is not a valid http or https URL.");
+  }
+  return { ready: problems.length === 0, problems, leadUrl, leadActionUrl };
 }
 
 function isHttpUrl(value: string): boolean {
@@ -68,5 +86,6 @@ export async function n8nLeadReadiness(): Promise<N8nLeadReadiness> {
     secretUnreadable: cfg.unavailable.includes("N8N_SIGNING_SECRET"),
     baseUrl: e.N8N_BASE_URL,
     leadPath: e.N8N_LEAD_WEBHOOK_PATH,
+    leadActionPath: e.N8N_LEAD_ACTION_WEBHOOK_PATH,
   });
 }

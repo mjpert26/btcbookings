@@ -66,7 +66,7 @@ e2e: port 3109, database `btc_e2e_wp_i`, scripts in the scratchpad `launch-build
   the bot token is set (not gated by `SLACK_HOST_DMS`), only for an active notify row of that
   rep. Tests: `tests/integration/rep-no-show-dm.test.ts` (fake Slack; cleared and record rows
   skipped; no token skipped; text without contact details).
-- [ ] **9. Salesforce Task.** `sf_rep_no_show_task` in `src/server/salesforce/no-show-task.ts`
+- [x] **9. Salesforce Task.** `sf_rep_no_show_task` in `src/server/salesforce/no-show-task.ts`
   (spec 6.4, 6.5, 8.5): create skips cleared rows without a call, honours `REP_NO_SHOW_SF_TASK` at
   run time, stores `sf_task_id`; clear defers 5 minutes while the create job is open, then reads
   `sf_task_id` fresh (`skipped: no_task` without one). Tests:

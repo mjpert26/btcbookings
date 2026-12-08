@@ -62,7 +62,7 @@ e2e: port 3109, database `btc_e2e_wp_i`, scripts in the scratchpad `launch-build
 - [x] **7. Follow-up read.** `rep_no_show_followup` in `src/server/no-shows/jobs.ts` (spec 6.7):
   same `since`, stores `lateAction` (first user change after the due time) in the check's
   evidence and nothing else; idempotent. Tests: `tests/integration/rep-no-show-followup.test.ts`.
-- [ ] **8. Rep DM.** `handleRepNoShowDm()` in `src/server/slack/dm-rep-no-show.ts`: sent whenever
+- [x] **8. Rep DM.** `handleRepNoShowDm()` in `src/server/slack/dm-rep-no-show.ts`: sent whenever
   the bot token is set (not gated by `SLACK_HOST_DMS`), only for an active notify row of that
   rep. Tests: `tests/integration/rep-no-show-dm.test.ts` (fake Slack; cleared and record rows
   skipped; no token skipped; text without contact details).

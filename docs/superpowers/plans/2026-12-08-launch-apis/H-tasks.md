@@ -100,7 +100,7 @@ Integration tests run with
     invitee name, email or phone, answers, location, notes, undo or clear reasons, mode or
     Salesforce Ids; record-mode rows, mismatched events and imported bookings give null.
 
-- [ ] **H10. Dispatcher sends the slim body** (spec 10, C11)
+- [x] **H10. Dispatcher sends the slim body** (spec 10, C11)
   - Files: `src/server/webhooks/jobs.ts`.
   - `dispatchSchema` gains optional `noShowId`; no-show events use `buildNoShowEventBody` (no body:
     `skipped: no_show_body_unavailable`); rep events leave out team-limited endpoints.

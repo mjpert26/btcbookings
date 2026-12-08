@@ -92,7 +92,7 @@ then `pnpm typecheck` and `pnpm lint`. No integration database or e2e run is nee
   (OwnerId omitted, problem); `existing` and `existing` with `cleared: true`; `skipped:
   converted_lead`; deleted Lead (error, no insert); insert errors; replay; storage per 8.2; every
   answer parses with `createTaskResponseSchema`. Spec 8.5.
-- [ ] **D8. Pre-freeze SOQL script.** Files: `scripts/n8n-sf-lead-actions-prefreeze-soql.ts`,
+- [x] **D8. Pre-freeze SOQL script.** Files: `scripts/n8n-sf-lead-actions-prefreeze-soql.ts`,
   `tests/unit/n8n-sf-lead-actions-prefreeze.test.ts`. Prints the exact read-only queries of both
   workflow files (taken by running their Code nodes offline) for a `Testing__c` Lead, plus the 16.3
   go-live field, permission and partner visibility queries. Optional `--run` (instance URL and token

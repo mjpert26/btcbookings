@@ -116,7 +116,7 @@ env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/btc_te
   (`host_unavailable` details, hard blocks, `idempotency_conflict`); 400 `invalid_request` and
   `from_required`; 403 `admin_only` for non-admin keys; 404; audit via `api`; availability GET.
 
-- [ ] **B11. MCP tools and OpenAPI (spec 2.6; C9).** `reassign_booking_host` (DESTRUCTIVE,
+- [x] **B11. MCP tools and OpenAPI (spec 2.6; C9).** `reassign_booking_host` (DESTRUCTIVE,
   `openWorldHint: true`, no `force` or `reason`), `check_host_availability` (READ);
   `hostSwapPaths()`.
   Files: `src/server/mcp/tools-host-swap.ts`, `src/server/api/openapi-host-swap.ts`.

@@ -5,6 +5,9 @@ import type { Sql } from "@/server/db/client";
 import { createApiKey } from "@/server/oauth/server";
 import { POST as reassignPOST } from "@/app/api/v1/bookings/[id]/reassign/route";
 import { GET as availabilityGET } from "@/app/api/v1/bookings/[id]/host-availability/route";
+import { handleBody } from "@/server/mcp/server";
+import { loadActiveUser } from "@/server/auth/session";
+import { MCP_CANNOT_FORCE_MESSAGE } from "@/lib/host-swap";
 import { HOUR, swapWorld, type SwapWorld } from "./host-swap-world";
 
 /**
@@ -174,5 +177,35 @@ describe("GET /api/v1/bookings/{id}/host-availability", () => {
     const w = await swapWorld(sql);
     expect((await availability(await keyOf(w.admin.id), w.bookingId, "")).status).toBe(400);
     expect((await availability(await keyOf(w.teamAdmin.id), w.bookingId, `userId=${w.mia.id}`)).body.error.code).toBe("admin_only");
+  });
+});
+
+describe("MCP tools", () => {
+  async function call(userId: string, name: string, args: Record<string, unknown>) {
+    const caller = { user: (await loadActiveUser(sql, userId))!, via: "mcp" as const, tokenId: null, clientId: null };
+    const res = (await handleBody(caller, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })) as unknown as {
+      result: { isError: boolean; structuredContent: Record<string, unknown> & { reassignment?: Record<string, unknown>; details?: Record<string, unknown> } };
+    };
+    return res.result;
+  }
+
+  it("swaps through reassign_booking_host and records via mcp", async () => {
+    const w = await swapWorld(sql);
+    const out = await call(w.admin.id, "reassign_booking_host", { bookingId: w.bookingId, toUserId: w.mia.id });
+    expect(out.isError).toBe(false);
+    expect(out.structuredContent.reassignment).toMatchObject({ changed: true, toUserId: w.mia.id });
+    const [entry] = await sql`select via from app.audit_log where action = 'booking.reassign'`;
+    expect(entry.via).toBe("mcp");
+  });
+
+  it("cannot force: conflicts answer host_unavailable with canForce false, even when force is sent", async () => {
+    const w = await swapWorld(sql);
+    busySchedule(w.start, w.end);
+    const out = await call(w.admin.id, "reassign_booking_host", { bookingId: w.bookingId, toUserId: w.mia.id, force: true, reason: "Please force it" });
+    expect(out.isError).toBe(true);
+    expect(out.structuredContent).toMatchObject({ code: "host_unavailable", error: MCP_CANNOT_FORCE_MESSAGE, details: { canForce: false } });
+    expect(await sql`select 1 from app.audit_log where action = 'booking.reassign'`).toHaveLength(0);
+    const check = await call(w.admin.id, "check_host_availability", { bookingId: w.bookingId, userId: w.mia.id });
+    expect(check).toMatchObject({ isError: false, structuredContent: { free: false, canForce: false } });
   });
 });

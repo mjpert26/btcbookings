@@ -52,7 +52,7 @@ env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/btc_te
   co-host loses the old organizer event; back as primary keeps it; no role keeps the 2-argument
   behaviour; the booking page failure list still shows the dead removal).
 
-- [ ] **B5. `checkHostAvailability` (spec 1, 2.1 item 1, 2.2, 2.3; A2, A3, A10, A23, A26).**
+- [x] **B5. `checkHostAvailability` (spec 1, 2.1 item 1, 2.2, 2.3; A2, A3, A10, A23, A26).**
   Permission under the caller's RLS (`app.can_swap_booking_host`), page role on the service
   connection, booking and target hard blocks, `fromUserId` resolution (`from_required`,
   `host_not_on_booking`), live Outlook check (injected `liveBusy`, 5 s), the booking's own event

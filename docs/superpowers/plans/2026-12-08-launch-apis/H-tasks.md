@@ -91,7 +91,7 @@ Integration tests run with
     TOOLS) and MCP cases in `tests/integration/merchant-no-show-api.test.ts` (mark and undo through
     `handleBody`, audit via `mcp`, refusal codes).
 
-- [ ] **H9. Slim no-show webhook body** (spec 10, A25, C11)
+- [x] **H9. Slim no-show webhook body** (spec 10, A25, C11)
   - Files: `src/server/webhooks/no-show-body.ts` (new): `buildNoShowEventBody(db, { bookingId,
     event, eventId, occurredAt, noShowId })`.
   - Built from the row's fixed fields; mark events carry `removedAt: null`; rep events only for

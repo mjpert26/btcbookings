@@ -84,7 +84,7 @@ then `pnpm typecheck` and `pnpm lint`. No integration database or e2e run is nee
   guard and lets the Task move accept the current owner, PATCH errors (converted race, validation
   rule 422, row lock 503), Task move failure (problem, outcome not stored), `moveMeetingTask: false`;
   storage per 8.2; every answer parses with `changeOwnerResponseSchema`. Spec 3.2, 3.4, 3.6, 8.3.
-- [ ] **D7. `create_task`.** Nodes: Find Task Owner, Read Lead For Task, Find Existing Task, Decide
+- [x] **D7. `create_task`.** Nodes: Find Task Owner, Read Lead For Task, Find Existing Task, Decide
   Task, Insert Task?, Insert Task, Create Task Result. Tests: `created` with the exact body (fixed
   Subject with the booking id, WhoId, OwnerId, Status Completed, Priority Normal, Type Other,
   TaskSubtype Task, ActivityDate in the meeting's zone, Description text; never "Meeting Booked", no

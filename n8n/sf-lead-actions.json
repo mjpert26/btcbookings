@@ -1105,6 +1105,223 @@
     },
     {
       "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.owner) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "ee949083-3a28-52d4-b5a8-ae9bc50c825a",
+      "name": "Find Task Owner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2420,
+        1000
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/queryAll?q={{ encodeURIComponent($('Verify Signature').first().json.soql.lead) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "f0a005af-81a0-5860-b2ff-a019ac3c1eb5",
+      "name": "Read Lead For Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2640,
+        1000
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.taskGuard) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "111c0e2f-8575-569f-a5b3-22ced819b2f5",
+      "name": "Find Existing Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2860,
+        1000
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// create_task (spec 8.5). n8n builds the Task from fixed text; the caller sends no free text.\n// The Lead must exist (a Task is never attached to a Contact or Opportunity), a converted Lead\n// gets no Task, and the guard on Subject finds this booking's Task even when the Redis record is\n// gone. The owner is the rep when exactly one active Standard user matches (or the override);\n// otherwise it is left to the integration user and problems says why.\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst v = $('Verify Signature').first().json;\nconst p = v.payload;\nconst USER_ID = /^005[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nconst done = (response, store = false) => [{ json: { next: 'done', response: { taskId: null, cleared: false, ...response }, store } }];\nconst fail = f => done({ status: 'error', error: f.error, retryable: f.retryable });\n\nconst found = queryRows($('Find Task Owner').first().json, 'Task owner lookup failed');\nif (found.fail) return fail(found.fail);\nconst problems = [];\nlet candidates = found.rows.filter(r => typeof r.Id === 'string' && USER_ID.test(r.Id));\nif (candidates.length > 1) {\n  const email = p.owner.email.toLowerCase();\n  candidates = candidates.filter(r => typeof r.Username === 'string' && r.Username.toLowerCase() === email);\n  if (candidates.length !== 1) { problems.push('owner_ambiguous'); candidates = []; }\n} else if (candidates.length === 0) problems.push('owner_not_found');\nconst ownerId = candidates.length === 1 ? candidates[0].Id : null;\n\nconst read = queryRows($('Read Lead For Task').first().json, 'Lead read failed');\nif (read.fail) return fail(read.fail);\nconst rec = read.rows[0];\nif (!rec || rec.IsDeleted === true) return done({ status: 'error', error: 'lead_not_found', retryable: false });\nif (rec.IsConverted === true) return done({ status: 'skipped', reason: 'converted_lead' }, true);\n\nconst guard = queryRows($('Find Existing Task').first().json, 'Existing Task lookup failed');\nif (guard.fail) return fail(guard.fail);\nconst existing = guard.rows[0];\nif (existing) return done({ status: 'existing', taskId: existing.Id, cleared: existing.Subject === v.subjects.cleared }, true);\n\n// Dates and times in the meeting's zone, assembled from parts so the text does not depend on\n// the runtime's locale data.\nconst zone = p.meeting.timezone;\nconst parts = at => {\n  const out = {};\n  for (const x of new Intl.DateTimeFormat('en-US', {\n    timeZone: zone, weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true\n  }).formatToParts(at)) out[x.type] = x.value;\n  const iso = {};\n  for (const x of new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(at)) iso[x.type] = x.value;\n  return {\n    date: `${iso.year}-${iso.month}-${iso.day}`,\n    day: `${out.weekday}, ${out.month} ${out.day}, ${out.year}`,\n    time: `${out.hour}:${out.minute} ${String(out.dayPeriod).toUpperCase()}`\n  };\n};\nconst start = parts(new Date(p.meeting.startUtc));\nconst end = parts(new Date(p.meeting.endUtc));\nconst description = `Scheduled ${start.day} ${start.time} to ${end.date === start.date ? '' : end.day + ' '}${end.time} ${zone}. `\n  + 'Recorded by BTC Scheduler 30 minutes after the scheduled end: the Lead still said Meeting Booked and its Status and Status Detail had not changed since the start.';\n\nreturn [{ json: {\n  next: 'insert',\n  problems,\n  body: {\n    WhoId: rec.Id,\n    ...(ownerId ? { OwnerId: ownerId } : {}),\n    // Never \"Meeting Booked\" (Salesforce's missed-meeting check), never TaskSubtype Call (Lead\n    // Auto Notes), no rcsfl__ call fields.\n    Subject: v.subjects.open,\n    Status: 'Completed',\n    Priority: 'Normal',\n    Type: 'Other',\n    TaskSubtype: 'Task',\n    ActivityDate: start.date,\n    Description: description\n  }\n} }];\n"
+      },
+      "id": "9b5ee969-657e-5518-b2ef-bd6171ca9c2f",
+      "name": "Decide Task",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6d66af85-a65f-5126-b272-c809eb0ed96d",
+              "leftValue": "={{ $json.next === 'insert' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "eeed1dab-24bb-5fa5-8b8a-bd3c43ced48d",
+      "name": "Insert Task?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3300,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/sobjects/Task",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Sforce-Auto-Assign",
+              "value": "FALSE"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Decide Task').first().json.body) }}"
+      },
+      "id": "402f512c-54b7-5472-babc-aa2190b79954",
+      "name": "Insert Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        3520,
+        900
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The create_task result. The insert is never retried inside n8n: after a timeout the app\n// retries the whole request, and the Subject guard then finds a Task the first try created.\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst d = $('Decide Task').first().json;\nif (d.next !== 'insert') return [{ json: { response: d.response, store: d.store === true } }];\nconst r = $('Insert Task').first().json;\nconst e = sfError(r, 'Task create failed');\nif (e) return [{ json: { response: { status: 'error', error: e.error, retryable: e.retryable, taskId: null, cleared: false }, store: false } }];\nconst id = r.body && typeof r.body.id === 'string' && /^00T[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/.test(r.body.id) ? r.body.id : null;\nif (!id) return [{ json: { response: { status: 'error', error: 'Task create failed: MALFORMED', retryable: true, taskId: null, cleared: false }, store: false } }];\nreturn [{ json: { response: { status: 'created', taskId: id, cleared: false, problems: d.problems }, store: true } }];\n"
+      },
+      "id": "4531a254-41c6-55b8-be24-de3da76af099",
+      "name": "Create Task Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        1000
+      ]
+    },
+    {
+      "parameters": {
         "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.task) }}",
         "sendHeaders": true,
         "headerParameters": {
@@ -1618,7 +1835,13 @@
             "index": 0
           }
         ],
-        [],
+        [
+          {
+            "node": "Find Task Owner",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "Read Task",
@@ -1895,6 +2118,90 @@
       ]
     },
     "Lead Status Result": {
+      "main": [
+        [
+          {
+            "node": "Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Task Owner": {
+      "main": [
+        [
+          {
+            "node": "Read Lead For Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Lead For Task": {
+      "main": [
+        [
+          {
+            "node": "Find Existing Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Existing Task": {
+      "main": [
+        [
+          {
+            "node": "Decide Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide Task": {
+      "main": [
+        [
+          {
+            "node": "Insert Task?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Task?": {
+      "main": [
+        [
+          {
+            "node": "Insert Task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Task Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Task": {
+      "main": [
+        [
+          {
+            "node": "Create Task Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Task Result": {
       "main": [
         [
           {

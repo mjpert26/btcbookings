@@ -54,6 +54,6 @@ Integration database: `btc_test_wp_g`. One commit per task; each task is ticked 
 - [x] **9. Maintenance purge.** The maintenance cron deletes `app.api_idempotency_keys` rows older than
   30 days; afterwards the key can be reused. Files: `src/app/api/cron/maintenance/route.ts`. Tests:
   `tests/integration/time-off-api-maintenance.test.ts`.
-- [ ] **10. Internal e2e smoke.** REST create, list, replay, delete and replay after delete against the
+- [x] **10. Internal e2e smoke.** REST create, list, replay, delete and replay after delete against the
   dev server (port 3107, database `btc_e2e_wp_g`) with an admin API key added by the spec. Files:
   `tests/e2e/time-off-api.internal.spec.ts`.

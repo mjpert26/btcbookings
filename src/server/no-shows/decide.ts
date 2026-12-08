@@ -1,6 +1,6 @@
-import { ACTIVITY_FIELDS, BTC_MEETING_STATUS_DETAIL } from "@/lib/no-show-rules";
+import { ACTIVITY_FIELDS, BTC_MEETING_STATUS_DETAIL, isLateAssignment, REP_NO_SHOW_LEAD_WAIT_MS } from "@/lib/no-show-rules";
 import type { HeldReason, NotEvaluatedReason } from "@/lib/launch-reasons";
-import { toSalesforceId18 } from "@/lib/salesforce-id";
+import { normalizeSalesforceId, toSalesforceId18 } from "@/lib/salesforce-id";
 import type { LeadChange, LeadStatusResponse } from "@/server/salesforce/lead-actions";
 
 /**
@@ -206,4 +206,145 @@ export function decideRepNoShow(input: RepNoShowDecisionInput): RepNoShowDecisio
   if (response.otherRecords.openLeads + response.otherRecords.contacts > 0) return notEvaluated("multiple_records");
   // 14.
   return { outcome: "rep_no_show", reason: null, evidence };
+}
+
+// ---------------------------------------------------------------------------
+// Preconditions (handler steps 2 to 9), checked before n8n is asked and again,
+// under the booking lock, before the answer is recorded.
+// ---------------------------------------------------------------------------
+
+export type CheckBookingState = {
+  /** The effective REP_NO_SHOW_MODE. */
+  mode: "off" | "record" | "notify";
+  booking: {
+    status: "confirmed" | "flagged" | "cancelled" | "rescheduled";
+    startAt: Date;
+    endAt: Date;
+    createdAt: Date;
+    cancelledAt: Date | null;
+    /** app.bookings.cancelled_by: invitee, host or system. */
+    cancelledBy: string | null;
+    flaggedReason: string | null;
+  };
+  /** An active merchant no-show mark. */
+  merchantNoShow: boolean;
+  /**
+   * The primary host row with reassigned_at null (the rep a check charges). `active` is false
+   * once the booking is cancelled; such a row still names the rep for the report.
+   */
+  primary: {
+    userId: string;
+    active: boolean;
+    assignedAt: Date | null;
+    assignment: string | null;
+    hasOutlookEvent: boolean;
+  } | null;
+};
+
+export type FlagCategory = "reassignment_needed" | "outlook_deleted" | "outlook_moved" | "other";
+
+export type BookingPrecheck =
+  | {
+      kind: "final";
+      outcome: "not_evaluated";
+      reason: NotEvaluatedReason;
+      repUserId: string | null;
+      evidence: Record<string, unknown>;
+    }
+  | { kind: "final"; outcome: "merchant_no_show"; reason: null; repUserId: string | null; evidence: Record<string, unknown> }
+  /** The booking can be checked against the Lead for this rep. */
+  | { kind: "rep"; repUserId: string; evidence: { assignment: string | null } };
+
+/** The category of a flagged booking's reason, as the app writes them. */
+export function flagCategory(reason: string | null): FlagCategory {
+  const r = reason ?? "";
+  if (r.startsWith("Reassignment needed")) return "reassignment_needed";
+  if (r.startsWith("The event was deleted from the host's Outlook calendar")) return "outlook_deleted";
+  if (r.startsWith("The event was moved in the host's Outlook calendar")) return "outlook_moved";
+  return "other";
+}
+
+/** Handler steps 2 to 8 of spec 6.3: the booking's state and its primary host. */
+export function precheckBooking(s: CheckBookingState): BookingPrecheck {
+  const b = s.booking;
+  const repUserId = s.primary?.userId ?? null;
+  const notEvaluated = (reason: NotEvaluatedReason, evidence: Record<string, unknown> = {}): BookingPrecheck => ({
+    kind: "final",
+    outcome: "not_evaluated",
+    reason,
+    repUserId,
+    evidence,
+  });
+
+  // 2.
+  if (s.mode === "off") return notEvaluated("mode_off");
+  // 3. The new booking of a reschedule has its own check.
+  if (b.status === "rescheduled") return notEvaluated("booking_not_live");
+  if (b.status === "cancelled") {
+    if (!b.cancelledAt || b.cancelledAt.getTime() < b.startAt.getTime()) return notEvaluated("booking_not_live");
+    return notEvaluated("cancelled_after_start", { cancelledByKind: b.cancelledBy, cancelledAt: b.cancelledAt.toISOString() });
+  }
+  // 4. Only confirmed bookings can be charged.
+  if (b.status === "flagged") return notEvaluated("flagged", { flagCategory: flagCategory(b.flaggedReason) });
+  // 5.
+  if (s.merchantNoShow) return { kind: "final", outcome: "merchant_no_show", reason: null, repUserId, evidence: {} };
+  // 6.
+  const p = s.primary;
+  if (!p || !p.active) return notEvaluated("no_host");
+  // 7.
+  const assignment = { assignment: p.assignment, assignedAt: p.assignedAt?.toISOString() ?? null };
+  if (p.assignment === "swap_forced") return notEvaluated("forced_assignment", assignment);
+  if (isLateAssignment({ assignedAt: p.assignedAt, bookingCreatedAt: b.createdAt, startAt: b.startAt })) return notEvaluated("late_assignment", assignment);
+  // 8.
+  if (!p.hasOutlookEvent) return notEvaluated("outlook_event_missing");
+  return { kind: "rep", repUserId: p.userId, evidence: { assignment: p.assignment } };
+}
+
+export type LeadState = {
+  sfLeadId: string | null;
+  sfLeadStatus: string | null;
+  /** A sf_lead_create job of the booking is pending, failed (in backoff) or running. */
+  leadJobOpen: boolean;
+  now: Date;
+  dueAt: Date;
+};
+
+export type LeadReadiness =
+  | { kind: "evaluate"; leadId: string }
+  | { kind: "defer"; seconds: number }
+  | { kind: "final"; reason: "no_lead" | "lead_pending" };
+
+/** While a lead job is open, the check waits this long between looks. */
+export const LEAD_DEFER_SECONDS = 15 * 60;
+
+/**
+ * Handler step 9: only a Lead that Lead Create confirmed (created or updated) is evaluated. An
+ * open lead job is waited for until 24 hours after the due time.
+ */
+export function leadReadiness(s: LeadState): LeadReadiness {
+  const leadId = normalizeSalesforceId(s.sfLeadId, "00Q");
+  if (leadId && (s.sfLeadStatus === "created" || s.sfLeadStatus === "updated")) return { kind: "evaluate", leadId };
+  if (s.leadJobOpen) {
+    if (s.now.getTime() < s.dueAt.getTime() + REP_NO_SHOW_LEAD_WAIT_MS) return { kind: "defer", seconds: LEAD_DEFER_SECONDS };
+    return { kind: "final", reason: "lead_pending" };
+  }
+  return { kind: "final", reason: s.sfLeadStatus === "pending" ? "lead_pending" : "no_lead" };
+}
+
+// ---------------------------------------------------------------------------
+// Follow-up read (spec 6.7)
+// ---------------------------------------------------------------------------
+
+export type LateAction = { at: string; field: string; actor: "user" | "integration" };
+
+/**
+ * The first change by a user after the due time of Status, Status Detail (ACTIVITY_FIELDS) or
+ * the conversion, or null. Owner changes are not an action on the meeting.
+ */
+export function firstLateAction(changes: readonly LeadChange[] | null | undefined, due: Date, activityFields: readonly string[] = ACTIVITY_FIELDS): LateAction | null {
+  const fields = new Set<string>([...activityFields, LEAD_FIELD.converted]);
+  const late = (changes ?? [])
+    .filter((c) => c.actor === "user" && fields.has(c.field) && (ms(c.at) ?? -Infinity) > due.getTime())
+    .sort((a, b) => (ms(a.at) ?? 0) - (ms(b.at) ?? 0));
+  return late.length ? { at: late[0].at, field: late[0].field, actor: late[0].actor } : null;
 }

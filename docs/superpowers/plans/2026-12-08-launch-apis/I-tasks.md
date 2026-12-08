@@ -18,7 +18,7 @@ e2e: port 3109, database `btc_e2e_wp_i`, scripts in the scratchpad `launch-build
   no values: never Salesforce Ids). Tests: `tests/unit/rep-no-show-decide.test.ts` (every row,
   first match wins, window edges, DST transitions 2026-11-01 and 2027-03-14, unknown picklist
   values, truncated and malformed answers, evidence without Ids).
-- [ ] **2. Preconditions and follow-up rule.** In `decide.ts`: `precheckBooking(state)` (handler
+- [x] **2. Preconditions and follow-up rule.** In `decide.ts`: `precheckBooking(state)` (handler
   steps 2 to 8: `mode_off`, `booking_not_live`, `cancelled_after_start` with
   `{ cancelledByKind, cancelledAt }`, `flagged` with the flag category, `merchant_no_show`,
   `no_host`, `forced_assignment`, `late_assignment`, `outlook_event_missing`),

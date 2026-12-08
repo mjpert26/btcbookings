@@ -50,7 +50,7 @@ Each task is one test-first cycle and one commit. Tests run against `btc_test_wp
   rate with zero evaluated, attribution order, sorting, range over the 2026-11-01 and 2027-03-14
   transitions. Spec 6.6, 6.3 (outcomes and reasons), 6.7.
 
-- [ ] **6. Report loader.** New `src/server/no-shows/report.ts`: `loadNoShowReport(user, input)`
+- [x] **6. Report loader.** New `src/server/no-shows/report.ts`: `loadNoShowReport(user, input)`
   refuses roles without `bookings.read_all`, parses input with Zod, runs one fact query under
   `withSessionUser` (bookings not imported, started in range, ended, confirmed or flagged or
   cancelled at or after the start; latest check; rep row; active merchant row; current primary

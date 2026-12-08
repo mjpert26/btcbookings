@@ -70,7 +70,13 @@ function parsePayload<T>(schema: z.ZodType<T>, job: JobRow): T {
 
 const bookingPayload = z.object({ bookingId: z.uuid() });
 const userPayload = z.object({ userId: z.uuid() });
-const deletePayload = z.object({ bookingId: z.uuid(), userId: z.uuid(), graphEventId: z.string().min(1).nullable().optional() });
+const deletePayload = z.object({
+  bookingId: z.uuid(),
+  userId: z.uuid(),
+  graphEventId: z.string().min(1).nullable().optional(),
+  /** Set by a host swap that removed the primary (spec 2.5). */
+  role: z.enum(["primary", "collective"]).optional(),
+});
 
 // ---------------------------------------------------------------------------
 // graph_event_upsert
@@ -208,10 +214,15 @@ async function upsertEvent(job: JobRow, ctx: JobContext) {
 // ---------------------------------------------------------------------------
 
 async function deleteEvent(job: JobRow, ctx: JobContext) {
-  const { bookingId, userId, graphEventId } = parsePayload(deletePayload, job);
+  const { bookingId, userId, graphEventId, role } = parsePayload(deletePayload, job);
   // The booking came back to this host (for example a second round-robin reassignment) and
   // its upsert may have adopted the old event: deleting now would cancel the live meeting.
-  const [superseded] = await service()<{ yes: boolean }[]>`select app.outlook_delete_superseded(${bookingId}, ${userId}) as yes`;
+  // A host swap names the role the user lost: the delete is skipped only when they hold that
+  // role again, so a former primary who is now a collective co-host still loses the old
+  // organizer event (spec 2.5). Payloads without a role keep the 2-argument check.
+  const [superseded] = role
+    ? await service()<{ yes: boolean }[]>`select app.outlook_delete_superseded(${bookingId}, ${userId}, ${role}::text) as yes`
+    : await service()<{ yes: boolean }[]>`select app.outlook_delete_superseded(${bookingId}, ${userId}) as yes`;
   if (superseded?.yes) return { result: { skipped: "host_active_again" } };
   let id = graphEventId ?? null;
   if (!id) {

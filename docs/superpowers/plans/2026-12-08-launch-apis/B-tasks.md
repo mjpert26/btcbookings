@@ -42,7 +42,7 @@ env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/btc_te
   Files: `src/server/booking/load.ts`, `src/server/booking/engine.ts`.
   Tests: `tests/integration/host-swap-pool.test.ts`.
 
-- [ ] **B4. Role-aware Outlook delete and swap outbox helpers (spec 2.4 step 7, 2.5).**
+- [x] **B4. Role-aware Outlook delete and swap outbox helpers (spec 2.4 step 7, 2.5).**
   `graph_event_delete` reads `payload.role` and uses the 3-argument
   `app.outlook_delete_superseded`; payloads without a role keep the 2-argument check.
   `enqueueGraphDelete` takes `role` and `runAt`; `clearOldTeamsLink` moves to `side-effects.ts`

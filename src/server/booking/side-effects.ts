@@ -58,20 +58,41 @@ export async function enqueueGraphUpsert(db: Db, bookingId: string, suffix?: str
   });
 }
 
+/**
+ * Removes a host's Outlook event of the booking. `role` (host swap) names the role the user
+ * lost, so the delete is skipped only when they hold that role again; `runAt` delays it.
+ */
 export async function enqueueGraphDelete(
   db: Db,
   bookingId: string,
   host: { userId: string; graphEventId: string | null },
   suffix?: string,
+  opts: { role?: "primary" | "collective"; runAt?: Date } = {},
 ): Promise<void> {
-  const payload: JobPayloads["graph_event_delete"] = { bookingId, userId: host.userId, graphEventId: host.graphEventId };
+  const payload: JobPayloads["graph_event_delete"] = {
+    bookingId,
+    userId: host.userId,
+    graphEventId: host.graphEventId,
+    ...(opts.role ? { role: opts.role } : {}),
+  };
   const key = `${bookingId}:delete:${host.userId}`;
   await enqueue(db, {
     kind: "graph_event_delete",
     payload,
     idempotencyKey: suffix ? `${key}:${suffix}` : key,
     bookingId,
+    runAt: opts.runAt,
   });
+}
+
+/**
+ * Forgets the Teams link of the previous primary host's event, which the graph_event_delete
+ * job is removing. Until the new host's upsert stores the new link, emails and the manage page
+ * say the link is in the host's Outlook invitation instead of offering a dead one. Used when
+ * the primary host changes (host reassignment and host swap).
+ */
+export async function clearOldTeamsLink(db: Db, bookingId: string): Promise<void> {
+  await db`update app.bookings set online_meeting_url = null where id = ${bookingId} and location_type = 'teams'`;
 }
 
 export type MerchantReminderChannel = "email" | "sms";

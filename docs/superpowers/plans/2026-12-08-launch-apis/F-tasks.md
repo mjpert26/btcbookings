@@ -67,7 +67,7 @@ Contracts kept unchanged: `createOwnerSyncHandlers(deps?: OwnerSyncDeps)`, `owne
   Tests: `tests/integration/owner-sync-users-admin.test.ts` (action: non-admin redirected, set,
   clear, invalid Id message; page render shows the item and badge for admins).
 
-- [ ] **F7. Per-page setting `sync_owner_on_host_change` (server).**
+- [x] **F7. Per-page setting `sync_owner_on_host_change` (server).**
   Files: `src/server/salesforce/admin.ts`. DTO, input (optional; omitted keeps the stored value),
   saved as false when owner mode is not `assigned_host`, settings audit diff, bulk create and
   replace, bulk audit template.

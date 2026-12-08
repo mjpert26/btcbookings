@@ -79,6 +79,8 @@ export type SfSettingsDto = {
   partnerEmailTo: string[];
   partnerEmailBcc: string[];
   partnerEmailReplyTo: string | null;
+  /** Change the Lead owner when an admin or team admin changes the host (spec 3.7). */
+  syncOwnerOnHostChange: boolean;
   updatedBy: string | null;
   updatedAt: string | null;
 };
@@ -117,6 +119,7 @@ function toDto(row: SfSettingsRow | null | undefined): SfSettingsDto | null {
     partnerEmailTo: row.partner_email_to ?? [],
     partnerEmailBcc: row.partner_email_bcc ?? [],
     partnerEmailReplyTo: row.partner_email_reply_to,
+    syncOwnerOnHostChange: row.sync_owner_on_host_change,
     updatedBy: row.updated_by,
     updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
   };
@@ -199,6 +202,11 @@ export const sfSettingsInputSchema = z
     partnerEmailTo: z.array(partnerEmail).max(PARTNER_EMAIL_MAX_TO).default([]),
     partnerEmailBcc: z.array(partnerEmail).max(PARTNER_EMAIL_MAX_BCC).default([]),
     partnerEmailReplyTo: partnerEmail.nullish().transform((v) => v ?? null),
+    /**
+     * "Change the Salesforce Lead owner when the host changes" (spec 3.7). Omitted: the stored
+     * value is kept (false for a new row). Saved as false unless ownerMode is assigned_host.
+     */
+    syncOwnerOnHostChange: z.boolean().optional(),
     /** Variants only: true uses the variant's own row, false inherits the parent's. */
     overrideParent: z.boolean().optional(),
   })
@@ -243,7 +251,9 @@ function normalizeInput(raw: SfSettingsInput) {
   if (input.logSkippedConverted && !input.isoAccountId && input.leadMode !== "create") {
     throw new SfSettingsValidationError("logSkippedConverted: set the Lead source (ISO) first");
   }
-  return { ...input, staticValues, ownerFixedId, partnerEmailTo, partnerEmailBcc };
+  // null keeps the stored value; leaving assigned_host always turns it off (spec 3.7).
+  const syncOwnerOnHostChange = input.ownerMode === "assigned_host" ? (input.syncOwnerOnHostChange ?? null) : false;
+  return { ...input, staticValues, ownerFixedId, partnerEmailTo, partnerEmailBcc, syncOwnerOnHostChange };
 }
 
 /**
@@ -274,6 +284,7 @@ function auditSnapshot(v: SfSettingsView): Record<string, unknown> {
     partnerEmailTo: own?.partnerEmailTo ?? null,
     partnerEmailBcc: own?.partnerEmailBcc ?? null,
     partnerEmailReplyTo: own?.partnerEmailReplyTo ?? null,
+    syncOwnerOnHostChange: own?.syncOwnerOnHostChange ?? null,
   };
 }
 
@@ -343,13 +354,14 @@ export async function saveSfSettings(actor: Actor, eventTypeId: string, raw: SfS
           (event_type_id, create_sf_lead, lead_mode, field_mapping, static_values, campaign_id, owner_mode, owner_fixed_id,
            create_task, create_note, set_meeting_booked_fields,
            log_skipped_converted, partner_notify_lead_created, partner_duplicate_check,
-           partner_email_to, partner_email_bcc, partner_email_reply_to, updated_by)
+           partner_email_to, partner_email_bcc, partner_email_reply_to, sync_owner_on_host_change, updated_by)
         values (${eventTypeId}, ${input.createSfLead}, coalesce(${leadMode}::app.sf_lead_mode, ${DEFAULT_SF_LEAD_MODE}::app.sf_lead_mode),
                 ${tx.json(input.fieldMapping)}, ${tx.json(input.staticValues as never)},
                 ${input.campaignId}, ${input.ownerMode}, ${input.ownerFixedId},
                 ${input.createTask}, ${input.createNote}, ${input.setMeetingBookedFields},
                 ${input.logSkippedConverted}, ${input.partnerNotifyLeadCreated}, ${input.partnerDuplicateCheck},
-                ${input.partnerEmailTo}::text[], ${input.partnerEmailBcc}::text[], ${input.partnerEmailReplyTo}::text, ${actor.id})
+                ${input.partnerEmailTo}::text[], ${input.partnerEmailBcc}::text[], ${input.partnerEmailReplyTo}::text,
+                coalesce(${input.syncOwnerOnHostChange}::boolean, false), ${actor.id})
         on conflict (event_type_id) do update set
           create_sf_lead = excluded.create_sf_lead,
           lead_mode = coalesce(${leadMode}::app.sf_lead_mode, s.lead_mode),
@@ -367,6 +379,7 @@ export async function saveSfSettings(actor: Actor, eventTypeId: string, raw: SfS
           partner_email_to = excluded.partner_email_to,
           partner_email_bcc = excluded.partner_email_bcc,
           partner_email_reply_to = excluded.partner_email_reply_to,
+          sync_owner_on_host_change = coalesce(${input.syncOwnerOnHostChange}::boolean, s.sync_owner_on_host_change),
           updated_by = excluded.updated_by
       `;
     }
@@ -752,14 +765,15 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
             (event_type_id, create_sf_lead, lead_mode, field_mapping, static_values, campaign_id, owner_mode, owner_fixed_id,
              create_task, create_note, set_meeting_booked_fields,
              log_skipped_converted, partner_notify_lead_created, partner_duplicate_check,
-             partner_email_to, partner_email_bcc, partner_email_reply_to, updated_by)
+             partner_email_to, partner_email_bcc, partner_email_reply_to, sync_owner_on_host_change, updated_by)
           select x.id, ${input.createSfLead}::boolean,
                  coalesce(${leadMode}::app.sf_lead_mode, ${DEFAULT_SF_LEAD_MODE}::app.sf_lead_mode),
                  ${tx.json(input.fieldMapping)}, ${tx.json(input.staticValues as never)}, ${input.campaignId}::text,
                  ${input.ownerMode}::app.sf_owner_mode, ${input.ownerFixedId}::text,
                  ${input.createTask}::boolean, ${input.createNote}::boolean, ${input.setMeetingBookedFields}::boolean,
                  ${input.logSkippedConverted}::boolean, ${input.partnerNotifyLeadCreated}::boolean, ${input.partnerDuplicateCheck}::boolean,
-                 ${input.partnerEmailTo}::text[], ${input.partnerEmailBcc}::text[], ${input.partnerEmailReplyTo}::text, ${actor.id}::uuid
+                 ${input.partnerEmailTo}::text[], ${input.partnerEmailBcc}::text[], ${input.partnerEmailReplyTo}::text,
+                 coalesce(${input.syncOwnerOnHostChange}::boolean, false), ${actor.id}::uuid
           from unnest(${createIds}::uuid[]) as x(id)
           on conflict (event_type_id) do nothing
           returning event_type_id
@@ -789,6 +803,7 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
             partner_email_to = case when ${templateEmails}::boolean then ${input.partnerEmailTo}::text[] else s.partner_email_to end,
             partner_email_bcc = case when ${templateEmails}::boolean then ${input.partnerEmailBcc}::text[] else s.partner_email_bcc end,
             partner_email_reply_to = case when ${templateEmails}::boolean then ${input.partnerEmailReplyTo}::text else s.partner_email_reply_to end,
+            sync_owner_on_host_change = coalesce(${input.syncOwnerOnHostChange}::boolean, s.sync_owner_on_host_change),
             updated_by = ${actor.id}::uuid
           from jsonb_to_recordset(${tx.json(
             replaceIds.map((id) => ({
@@ -862,6 +877,7 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
             partnerEmailTo: input.partnerEmailTo,
             partnerEmailBcc: input.partnerEmailBcc,
             partnerEmailReplyTo: input.partnerEmailReplyTo,
+            syncOwnerOnHostChange: input.syncOwnerOnHostChange,
           }),
           created: createdIds,
           replaced: replacedIds,

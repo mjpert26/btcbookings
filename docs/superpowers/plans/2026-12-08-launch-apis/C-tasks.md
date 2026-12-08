@@ -91,7 +91,7 @@ Decisions taken here (where the spec is silent):
   only" only when `canForce`, the notes; selection changes clear the result). Test: integration
   `swap-messages-booking-page.test.ts` rendering the booking page per role and state, and no
   Salesforce Ids or internal flags in a team admin's markup. Spec 2.7, amendment 5.
-- [ ] 12. e2e `tests/e2e/change-host.internal.spec.ts`: button per role, disabled while signed in as
+- [x] 12. e2e `tests/e2e/change-host.internal.spec.ts`: button per role, disabled while signed in as
   someone, dialog labels and keyboard use; with B's service: Assign anyway needs a reason, hidden for a
   team admin on "unavailable", swap updates the hosts card (titles tagged `@swap`). Spec 15 e2e.
 - [ ] 13. Final checks: `pnpm typecheck`, `pnpm lint`, `pnpm test:unit`, the integration files above;

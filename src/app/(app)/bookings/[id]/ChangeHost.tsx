@@ -56,7 +56,12 @@ function ChangeHostForm({ bookingId, hosts, candidates }: { bookingId: string; h
 
   function runCheck() {
     startCheck(async () => {
-      setCheck(await checkChangeHostAction({ bookingId, fromUserId, toUserId }));
+      try {
+        setCheck(await checkChangeHostAction({ bookingId, fromUserId, toUserId }));
+      } catch {
+        // An unexpected server error keeps the dialog usable instead of replacing the page.
+        setCheck({ status: "error", message: "Availability could not be checked. Try again." });
+      }
     });
   }
 

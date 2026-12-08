@@ -39,7 +39,7 @@ Integration tests run with
     (error `reason_required`, then success, via `mcp`); non-admin key 403 `admin_only`; before the
     start no reason needed.
 
-- [ ] **H4. Outlook delta ignores started meetings** (spec 6.8)
+- [x] **H4. Outlook delta ignores started meetings** (spec 6.8)
   - Files: `src/server/graph/delta.ts` (conflict candidates add `b.start_at > now`).
   - Tests `tests/integration/cancel-after-start-delta.test.ts`: deleting or moving a started
     meeting's event on `auto_cancel` and `flag` pages changes nothing (status, jobs, audit); the

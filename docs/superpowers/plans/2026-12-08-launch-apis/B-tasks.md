@@ -108,7 +108,7 @@ env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/btc_te
   forced swap then reschedule needs the host free; the new booking's primary (Lead owner) is the
   swapped host; bookings without a swapped host reschedule as before; REST reschedule pinned.
 
-- [ ] **B10. REST endpoints (spec 2.6; C8).** `src/server/api/services/hostSwap.ts`
+- [x] **B10. REST endpoints (spec 2.6; C8).** `src/server/api/services/hostSwap.ts`
   (`reassignBookingHost`, `hostAvailability`, `reassignSchema`, `hostAvailabilityQuerySchema`),
   `POST /api/v1/bookings/{id}/reassign`, `GET /api/v1/bookings/{id}/host-availability`;
   `SwapError` to `launchApiError`; writes in `inCallerContext` (via `api`).

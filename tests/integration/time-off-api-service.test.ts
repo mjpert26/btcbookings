@@ -6,7 +6,8 @@ import { makeBooking } from "../helpers/booking-fixtures";
 import type { Sql } from "@/server/db/client";
 import { loadActiveUser, type SessionUser } from "@/server/auth/session";
 import { ApiError, type Caller } from "@/server/api/context";
-import { listTimeOffApi } from "@/server/api/services/timeOff";
+import { createTimeOffApi, deleteTimeOffApi, listTimeOffApi } from "@/server/api/services/timeOff";
+import { TIME_OFF_MAX_FUTURE } from "@/lib/time-off";
 
 /**
  * The time off API service (spec 5) below the HTTP routes. The routes and MCP refuse every key
@@ -26,6 +27,10 @@ beforeEach(async () => {
 });
 
 const NY = "America/New_York";
+
+function nyDay(days: number): string {
+  return DateTime.now().setZone(NY).plus({ days }).toISODate()!;
+}
 
 async function sessionUser(userId: string): Promise<SessionUser> {
   const u = await loadActiveUser(sql, userId);
@@ -138,5 +143,152 @@ describe("listTimeOffApi", () => {
     expect(err.status).toBe(400);
     expect(err.code).toBe("invalid_request");
     expect(Object.keys((err.details as { fields: Record<string, string> }).fields).sort()).toEqual(["limit", "userId"]);
+  });
+});
+
+type AuditRow = { action: string; actor_user_id: string | null; entity_id: string | null; before: Record<string, unknown> | null; after: Record<string, unknown> | null; via: string };
+
+async function timeOffAudit(): Promise<AuditRow[]> {
+  return sql<AuditRow[]>`
+    select action, actor_user_id, entity_id, before, after, via from app.audit_log
+    where entity_type = 'time_off' order by created_at, action
+  `;
+}
+
+/** Jobs and webhook deliveries: what would reach Salesforce, Slack, email, Outlook or webhooks. */
+async function sideEffects(): Promise<{ jobs: number; deliveries: number }> {
+  const [r] = await sql<{ jobs: number; deliveries: number }[]>`
+    select (select count(*)::int from app.jobs) as jobs, (select count(*)::int from app.webhook_deliveries) as deliveries
+  `;
+  return r;
+}
+
+describe("createTimeOffApi", () => {
+  it("adds a block in the person's zone, lists the bookings inside it and audits it without the note", async () => {
+    const p = await people();
+    const before = await sideEffects();
+    const day = p.start.setZone(NY).toISODate()!;
+    const res = await createTimeOffApi(await callerOf(p.admin.id), { userId: p.host.id, allDay: true, startDate: day, note: "Dentist" });
+
+    expect(res.replayed).toBe(false);
+    expect(res.block).toMatchObject({ userId: p.host.id, allDay: true, timezone: NY, note: "Dentist", createdBy: p.admin.id });
+    expect(res.block.start).toBe(DateTime.fromISO(day, { zone: NY }).toUTC().toISO());
+    expect(res.block.end).toBe(DateTime.fromISO(day, { zone: NY }).plus({ days: 1 }).toUTC().toISO());
+    expect(res.overlappingBookings).toEqual([
+      { bookingId: p.bookingId, start: p.start.toISO(), end: p.start.plus({ minutes: 30 }).toISO(), inviteeName: "Jordan Merchant" },
+    ]);
+    // Privacy: no invitee contact details, no Salesforce Ids.
+    const text = JSON.stringify(res);
+    expect(text).not.toContain("jordan@merchant.example");
+    expect(text).not.toContain("+13055550100");
+    expect(text).not.toMatch(/00Q|005[A-Za-z0-9]{12}/);
+
+    const [row] = await sql<{ id: string; created_by: string; note: string }[]>`select id, created_by, note from app.time_off`;
+    expect(row).toEqual({ id: res.block.id, created_by: p.admin.id, note: "Dentist" });
+    const audit = await timeOffAudit();
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ action: "time_off.create", actor_user_id: p.admin.id, entity_id: res.block.id, via: "api" });
+    expect(Object.keys(audit[0].after!).sort()).toEqual(["all_day", "ends_at", "starts_at", "user_id"]);
+    expect(JSON.stringify(audit[0])).not.toContain("Dentist");
+    // Nothing reaches Salesforce, Slack, email, Outlook or webhooks.
+    expect(await sideEffects()).toEqual(before);
+  });
+
+  it("reads a time window in the person's zone and records via mcp", async () => {
+    const p = await people();
+    const la = await makeHost(sql, { timezone: "America/Los_Angeles" });
+    const day = nyDay(4);
+    const res = await createTimeOffApi(await callerOf(p.admin.id, "mcp"), {
+      userId: la.id,
+      allDay: false,
+      startDate: day,
+      startTime: "09:00",
+      endTime: "12:30",
+    });
+    expect(res.block.timezone).toBe("America/Los_Angeles");
+    expect(res.block.start).toBe(DateTime.fromISO(`${day}T09:00`, { zone: "America/Los_Angeles" }).toUTC().toISO());
+    expect(res.block.end).toBe(DateTime.fromISO(`${day}T12:30`, { zone: "America/Los_Angeles" }).toUTC().toISO());
+    expect(res.overlappingBookings).toEqual([]);
+    expect((await timeOffAudit()).map((a) => a.via)).toEqual(["mcp"]);
+  });
+
+  it("answers 400 with the fields for a bad body or bad dates", async () => {
+    const p = await people();
+    const caller = await callerOf(p.admin.id);
+    const strict = await apiError(createTimeOffApi(caller, { userId: p.host.id, allDay: true, startDate: nyDay(3), startsAt: "x" }));
+    expect(strict).toMatchObject({ status: 400, code: "invalid_request" });
+    const order = await apiError(createTimeOffApi(caller, { userId: p.host.id, allDay: false, startDate: nyDay(3), startTime: "12:00", endTime: "09:00" }));
+    expect(order).toMatchObject({ status: 400, code: "invalid_request", details: { fields: { endTime: expect.any(String) } } });
+    const ended = await apiError(createTimeOffApi(caller, { userId: p.host.id, allDay: true, startDate: nyDay(-3) }));
+    expect(ended).toMatchObject({ status: 400, code: "invalid_request", details: { fields: { endDate: expect.any(String) } } });
+    const missingTimes = await apiError(createTimeOffApi(caller, { userId: p.host.id, allDay: false, startDate: nyDay(3) }));
+    expect(Object.keys((missingTimes.details as { fields: Record<string, string> }).fields).sort()).toEqual(["endTime", "startTime"]);
+    expect(await sql`select id from app.time_off`).toHaveLength(0);
+  });
+
+  it("answers 404 for a missing or inactive person and 409 time_off_limit at 100 upcoming blocks", async () => {
+    const p = await people();
+    const caller = await callerOf(p.admin.id);
+    await sql`update app.users set is_active = false where id = ${p.agent.id}`;
+    for (const userId of ["7c1f0d3e-5a55-4b8a-9a43-6f3f3f0b8d44", p.agent.id]) {
+      const err = await apiError(createTimeOffApi(caller, { userId, allDay: true, startDate: nyDay(3) }));
+      expect(err).toMatchObject({ status: 404, code: "not_found" });
+    }
+    await sql`
+      insert into app.time_off (user_id, starts_at, ends_at, all_day, timezone, created_by)
+      select ${p.host.id}, now() + make_interval(days => 1, hours => g), now() + make_interval(days => 1, hours => g, mins => 30), false, ${NY}, ${p.admin.id}
+      from generate_series(1, ${TIME_OFF_MAX_FUTURE}) g
+    `;
+    const limit = await apiError(createTimeOffApi(caller, { userId: p.host.id, allDay: true, startDate: nyDay(40) }));
+    expect(limit).toMatchObject({ status: 409, code: "time_off_limit" });
+    expect(await timeOffAudit()).toEqual([]);
+  });
+
+  it("refuses managers, agents, team admins, active hosts and an admin signed in as an agent", async () => {
+    const p = await people();
+    const callers = [await callerOf(p.manager.id), await callerOf(p.agent.id), await callerOf(p.teamAdmin.id), await callerOf(p.host.id), p.asAgent];
+    for (const caller of callers) {
+      // Their own time off too: the API is for admins (spec 1); people use the Availability page.
+      for (const userId of [caller.user.id, p.host.id]) {
+        const err = await apiError(createTimeOffApi(caller, { userId, allDay: true, startDate: nyDay(3) }));
+        expect(err).toMatchObject({ status: 403, code: "forbidden" });
+      }
+    }
+    expect(await sql`select id from app.time_off`).toHaveLength(0);
+    expect(await timeOffAudit()).toEqual([]);
+  });
+});
+
+describe("deleteTimeOffApi", () => {
+  it("deletes any block, audits it without the note, and answers 404 once it is gone", async () => {
+    const p = await people();
+    const id = await block(p.host.id, p.host.id, 2, 3, "Private reason");
+    const before = await sideEffects();
+    const caller = await callerOf(p.admin.id, "mcp");
+    await expect(deleteTimeOffApi(caller, id)).resolves.toBeUndefined();
+    expect(await sql`select id from app.time_off`).toHaveLength(0);
+    const audit = await timeOffAudit();
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ action: "time_off.delete", actor_user_id: p.admin.id, entity_id: id, via: "mcp" });
+    expect(JSON.stringify(audit[0])).not.toContain("Private reason");
+    expect(await sideEffects()).toEqual(before);
+
+    for (const missing of [id, "not-a-uuid"]) {
+      const err = await apiError(deleteTimeOffApi(caller, missing));
+      expect(err).toMatchObject({ status: 404, code: "not_found" });
+    }
+  });
+
+  it("refuses managers, agents, team admins, active hosts and an admin signed in as an agent", async () => {
+    const p = await people();
+    const ids = [await block(p.agent.id, p.agent.id, 2, 3), await block(p.host.id, p.admin.id, 2, 3)];
+    const callers = [await callerOf(p.manager.id), await callerOf(p.agent.id), await callerOf(p.teamAdmin.id), await callerOf(p.host.id), p.asAgent];
+    for (const caller of callers) {
+      for (const id of ids) {
+        const err = await apiError(deleteTimeOffApi(caller, id));
+        expect(err).toMatchObject({ status: 403, code: "forbidden" });
+      }
+    }
+    expect(await sql`select id from app.time_off`).toHaveLength(2);
   });
 });

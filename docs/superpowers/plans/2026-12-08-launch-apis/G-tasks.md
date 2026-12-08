@@ -23,7 +23,7 @@ Integration database: `btc_test_wp_g`. One commit per task; each task is ticked 
   for callers with `time_off.manage_all` (as Admin > Time off). Files: `timeOff.ts`. Tests:
   `tests/integration/time-off-api-service.test.ts` (admin; manager without notes; agent, team admin and
   active host 403; an admin signed in as an agent has the agent's rights, 403; invalid query 400).
-- [ ] **4. `createTimeOffApi` and `deleteTimeOffApi`.** `time_off.manage_all`; 201 body
+- [x] **4. `createTimeOffApi` and `deleteTimeOffApi`.** `time_off.manage_all`; 201 body
   `{ block, overlappingBookings: [{ bookingId, start, end, inviteeName }], replayed: false }`; 400
   `invalid_request` with `details.fields` (schema and date rules); 404 `not_found` (user missing or
   inactive; unknown or malformed block id); 409 `time_off_limit`; audit `time_off.create` and

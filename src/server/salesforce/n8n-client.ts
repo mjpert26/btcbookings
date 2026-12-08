@@ -4,7 +4,8 @@ import { signRequest } from "@/server/crypto/hmac";
 import { integrationSettings } from "@/server/settings/integrations";
 import { PermanentJobError, RetryAfterError, type AttemptLog, type JobRow } from "@/server/jobs/types";
 import { n8nLeadActionUrl } from "@/server/salesforce/readiness";
-import { sfLeadRetryDelaySeconds } from "@/server/salesforce/retry";
+import { sfLeadMaxAttempts, sfLeadRetryDelaySeconds } from "@/server/salesforce/retry";
+import { isSalesforceJobKind, sfJobRetryBudget } from "@/server/salesforce/sf-jobs";
 import {
   leadActionErrorBodySchema,
   leadActionResponseSchemas,
@@ -175,12 +176,20 @@ export class N8nTransientError extends RetryAfterError {
   }
 }
 
-/** Throws the job error for a failed request: N8nTransientError or PermanentJobError. */
+/**
+ * Throws the job error for a failed request: N8nTransientError or PermanentJobError.
+ *
+ * Pass the handler's job row itself: when it carries its kind, the delay follows that kind's
+ * retry budget (sfJobRetryBudget: 12 attempts for rep_no_show_check, so the 12-hour step
+ * repeats for about 74 hours; the lead budget otherwise). Without a kind the lead budget
+ * applies.
+ */
 export function throwLeadActionFailure(
   outcome: LeadActionFailure,
   job: Pick<JobRow, "attempts" | "max_attempts">,
   result?: Record<string, unknown>,
 ): never {
   if (!outcome.transient) throw new PermanentJobError(outcome.message, result);
-  throw new N8nTransientError(outcome.message, outcome.retryAfterSeconds ?? sfLeadRetryDelaySeconds(job.attempts, job.max_attempts));
+  const budget = "kind" in job && isSalesforceJobKind(job.kind) ? sfJobRetryBudget(job.kind) : sfLeadMaxAttempts();
+  throw new N8nTransientError(outcome.message, outcome.retryAfterSeconds ?? sfLeadRetryDelaySeconds(job.attempts, job.max_attempts, budget));
 }

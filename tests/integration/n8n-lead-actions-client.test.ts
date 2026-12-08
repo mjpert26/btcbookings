@@ -4,7 +4,8 @@ import type { Sql } from "@/server/db/client";
 import { resetEnvCache } from "@/server/env";
 import { verifySignature } from "@/server/crypto/hmac";
 import { resetIntegrationSettingsCache } from "@/server/settings/integrations";
-import { PermanentJobError, RetryAfterError, type AttemptLog } from "@/server/jobs/types";
+import { PermanentJobError, RetryAfterError, type AttemptLog, type JobRow } from "@/server/jobs/types";
+import { REP_NO_SHOW_CHECK_MAX_ATTEMPTS } from "@/server/no-shows/job-enqueue";
 import { N8nTransientError, postLeadAction, throwLeadActionFailure, type LeadActionFailure } from "@/server/salesforce/n8n-client";
 import type { LeadStatusRequest } from "@/server/salesforce/lead-actions";
 
@@ -26,6 +27,7 @@ beforeEach(async () => {
   resetIntegrationSettingsCache();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   resetEnvCache();
   resetIntegrationSettingsCache();
@@ -201,6 +203,29 @@ describe("throwLeadActionFailure", () => {
     expect(() => throwLeadActionFailure({ ...base, retryAfterSeconds: 42 }, { attempts: 1, max_attempts: 8 })).toThrow(
       expect.objectContaining({ retryAfterSeconds: 42 }),
     );
+  });
+
+  it("uses the rep no-show check's 12-attempt budget: 60 s first, 12 h from attempt 7, about 74 h in all", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const delay = (attempts: number) => {
+      // The handler passes its job row; the kind selects the retry budget.
+      const job: Pick<JobRow, "kind" | "attempts" | "max_attempts"> = { kind: "rep_no_show_check", attempts, max_attempts: REP_NO_SHOW_CHECK_MAX_ATTEMPTS };
+      try {
+        throwLeadActionFailure(base, job);
+      } catch (err) {
+        return (err as RetryAfterError).retryAfterSeconds;
+      }
+      throw new Error("throwLeadActionFailure returned");
+    };
+    const delays = Array.from({ length: REP_NO_SHOW_CHECK_MAX_ATTEMPTS - 1 }, (_, i) => delay(i + 1));
+    expect(delays[0]).toBe(60);
+    expect(delays.slice(6)).toEqual([43_200, 43_200, 43_200, 43_200, 43_200]);
+    const hours = delays.reduce((a, b) => a + b, 0) / 3600;
+    expect(hours).toBeGreaterThan(74);
+    expect(hours).toBeLessThan(75);
+    // Other lane kinds keep the lead budget (8 attempts): the 8th attempt waits 12 hours.
+    const lead: Pick<JobRow, "kind" | "attempts" | "max_attempts"> = { kind: "sf_rep_no_show_task", attempts: 7, max_attempts: 8 };
+    expect(() => throwLeadActionFailure(base, lead)).toThrow(expect.objectContaining({ retryAfterSeconds: 43_200 }));
   });
 
   it("throws a PermanentJobError with the result for permanent failures", () => {

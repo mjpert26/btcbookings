@@ -64,6 +64,7 @@ export async function repWorld(sql: Sql, opts: { startH?: number; minutes?: numb
   const other = await makeUser(sql, { name: "Olga Other" });
   const { eventTypeId, teamId } = await makeTeamEventType(sql, { mode: "round_robin", name: "Intro Call" });
   await sql`insert into app.team_admins (team_id, user_id) values (${teamId}, ${teamAdmin.id})`;
+  await sql`insert into app.team_members (team_id, user_id, email, status, source) values (${teamId}, ${rep.id}, ${rep.email}, 'active', 'manual')`;
   const start = new Date(Date.now() + (opts.startH ?? -2) * HOUR);
   const end = new Date(start.getTime() + (opts.minutes ?? 30) * MINUTE);
   const bookingId = await makeBooking(sql, {

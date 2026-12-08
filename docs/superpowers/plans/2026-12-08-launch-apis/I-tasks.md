@@ -87,7 +87,7 @@ e2e: port 3109, database `btc_e2e_wp_i`, scripts in the scratchpad `launch-build
   `tests/integration/rep-no-show-api.test.ts` (200 `{ noShows }` without `sf_task_id`, 400, 404,
   409 `not_recorded`, non-admin key 403, audit `via` api and mcp, tool annotations, OpenAPI
   path).
-- [ ] **12. Booking page.** Loaders in `src/server/no-shows/rep-view.ts` (new),
+- [x] **12. Booking page.** Loaders in `src/server/no-shows/rep-view.ts` (new),
   `RepNoShowPanel.tsx` (notice, "Shadow record", dispute line, cleared line, admin Clear and Keep
   dialogs), `rep-no-show-actions.ts` (server actions), `RepNoShowCheckLines.tsx` (admin-only check
   outcome, evidence summary, Task status). Tests: `tests/unit/rep-no-show-view.test.ts` (evidence

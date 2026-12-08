@@ -10,6 +10,9 @@ export const SLACK_CHANNEL_ID_RE = /^[CG][A-Z0-9]{6,20}$/;
 /** An on/off switch value. Case is ignored. */
 export const ON_OFF_RE = /^(on|off)$/i;
 
+/** The rep no-show mode switch. Case is ignored. */
+export const REP_NO_SHOW_MODE_RE = /^(off|record|notify)$/i;
+
 export const DEFAULT_EMAIL_FROM = "BTC Scheduling <scheduling@bigthinkcapital.com>";
 
 /**
@@ -37,6 +40,11 @@ export const integrationValueRules = {
   N8N_LOOKUP_TOKEN: z.string().min(32),
   SF_SYNC_SIGNING_SECRET: z.string(),
   SF_QUEUE_PUSH_BEARER: z.string(),
+  REP_NO_SHOW_MODE: z.string().regex(REP_NO_SHOW_MODE_RE),
+  REP_NO_SHOW_SINCE: z.iso.datetime({ offset: true }),
+  REP_NO_SHOW_SF_TASK: z.string().regex(ON_OFF_RE),
+  SF_LEAD_OWNER_SYNC: z.string().regex(ON_OFF_RE),
+  SF_LEAD_ID_MATCH: z.string().regex(ON_OFF_RE),
 } as const;
 
 const rules = integrationValueRules;
@@ -118,6 +126,9 @@ const schema = z.object({
 
   N8N_BASE_URL: z.string().url().default("https://api.bigthinkcapital.com"),
   N8N_LEAD_WEBHOOK_PATH: z.string().default("/webhook/btc-scheduler/lead"),
+  // "BTC Scheduler - SF Lead Actions" (owner sync, rep no-show reads and Tasks). Same base URL
+  // and signing secret as the lead workflow.
+  N8N_LEAD_ACTION_WEBHOOK_PATH: z.string().default("/webhook/btc-scheduler/lead-action"),
   N8N_SIGNING_SECRET: rules.N8N_SIGNING_SECRET.optional(),
   // Account-manager lookup for the public home page (n8n workflow "BTC Scheduler - Account
   // Manager Lookup"). The app sends N8N_LOOKUP_TOKEN as a bearer token; without it the home
@@ -127,6 +138,13 @@ const schema = z.object({
   SF_SYNC_SIGNING_SECRET: rules.SF_SYNC_SIGNING_SECRET.optional(),
   SF_QUEUE_PUSH_BEARER: rules.SF_QUEUE_PUSH_BEARER.optional(),
   SF_LEAD_MAX_ATTEMPTS: z.coerce.number().int().positive().default(8),
+  // Launch switches (src/server/settings/switches.ts). Admin > Settings overrides these; unset
+  // means the deploy value: rep no-show mode off, Task on, owner sync off, Lead Id match off.
+  REP_NO_SHOW_MODE: z.preprocess(trimmedOrUndefined, rules.REP_NO_SHOW_MODE.optional()),
+  REP_NO_SHOW_SINCE: z.preprocess(trimmedOrUndefined, rules.REP_NO_SHOW_SINCE.optional()),
+  REP_NO_SHOW_SF_TASK: z.preprocess(trimmedOrUndefined, rules.REP_NO_SHOW_SF_TASK.optional()),
+  SF_LEAD_OWNER_SYNC: z.preprocess(trimmedOrUndefined, rules.SF_LEAD_OWNER_SYNC.optional()),
+  SF_LEAD_ID_MATCH: z.preprocess(trimmedOrUndefined, rules.SF_LEAD_ID_MATCH.optional()),
   QUEUE_POLL_STALE_MINUTES: z.coerce.number().int().positive().default(10),
 });
 

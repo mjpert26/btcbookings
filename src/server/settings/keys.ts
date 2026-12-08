@@ -6,11 +6,11 @@ import { integrationValueRules } from "@/server/env";
  * The integration keys that Admin > Settings manages, how they are grouped on the page, and
  * how a submitted value is validated. The list must match the check constraints of
  * app.integration_settings (migrations 20261112120000_integration_settings.sql,
- * 20261113120000_twilio_settings.sql, 20261116120000_home_routing.sql and
- * 20261202150000_slack_booking_notices.sql).
+ * 20261113120000_twilio_settings.sql, 20261116120000_home_routing.sql,
+ * 20261202150000_slack_booking_notices.sql and 20261209120700_launch_settings_keys.sql).
  *
  * URLs the app sends signed requests to (N8N_BASE_URL, N8N_LEAD_WEBHOOK_PATH,
- * N8N_LOOKUP_WEBHOOK_PATH) and bootstrap
+ * N8N_LEAD_ACTION_WEBHOOK_PATH, N8N_LOOKUP_WEBHOOK_PATH) and bootstrap
  * secrets are deliberately not managed here: they stay in the Vercel environment.
  */
 
@@ -39,6 +39,11 @@ export const PLAIN_KEYS = [
   "SLACK_BOOKINGS_CHANNEL",
   "SLACK_HOST_DMS",
   "TURNSTILE_SITE_KEY",
+  "REP_NO_SHOW_MODE",
+  "REP_NO_SHOW_SINCE",
+  "REP_NO_SHOW_SF_TASK",
+  "SF_LEAD_OWNER_SYNC",
+  "SF_LEAD_ID_MATCH",
 ] as const;
 
 export const MANAGED_KEYS = [...SECRET_KEYS, ...PLAIN_KEYS] as const;
@@ -163,9 +168,52 @@ export const KEY_INFO: Record<ManagedKey, KeyInfo> = {
     label: "Queue push bearer token",
     hint: "Verifies queue pushes from the Salesforce Flow (Authorization: Bearer). Must equal the Token parameter of the External Credential.",
   },
+  REP_NO_SHOW_MODE: {
+    label: "Rep no-show checks",
+    hint: "Off: no checks. Record: bookings are checked 30 minutes after the end and results are visible to admins and managers only; nothing is sent. Notify: rep no-shows are also messaged to the rep and the admin channel, written to Salesforce (when the Task switch is on) and sent to webhooks. Needs the start time below. Unset: off.",
+    invalid: "Choose Off, Record or Notify.",
+    options: [
+      { value: "off", label: "Off" },
+      { value: "record", label: "Record (admins and managers only)" },
+      { value: "notify", label: "Notify" },
+    ],
+  },
+  REP_NO_SHOW_SINCE: {
+    label: "Check meetings that end after",
+    hint: "ISO date and time, for example 2026-12-10T03:00:00Z. Meetings that ended before it are never checked. Required before the checks are turned on, and at most 24 hours in the past when saved.",
+    invalid: "Use an ISO date and time with a zone, for example 2026-12-10T03:00:00Z.",
+    placeholder: "2026-12-10T03:00:00Z",
+  },
+  REP_NO_SHOW_SF_TASK: {
+    label: "Salesforce Task for rep no-shows",
+    hint: "In Notify mode, whether a completed \"BTC Scheduler: Rep No-Show\" Task is added to the Lead. Unset: on.",
+    invalid: "Choose On or Off.",
+    options: [
+      { value: "on", label: "On" },
+      { value: "off", label: "Off" },
+    ],
+  },
+  SF_LEAD_OWNER_SYNC: {
+    label: "Salesforce owner sync on host changes",
+    hint: "On: when an admin or team admin changes the host of a meeting on a page with \"Change the Salesforce Lead owner when the host changes\" turned on, the new host becomes the Lead owner. Off stops these changes; Lead Create still sets the owner on later lead jobs. Unset: off.",
+    invalid: "Choose On or Off.",
+    options: [
+      { value: "on", label: "On" },
+      { value: "off", label: "Off" },
+    ],
+  },
+  SF_LEAD_ID_MATCH: {
+    label: "Match API bookings by Salesforce Lead Id",
+    hint: "On: an API booking with a Salesforce Lead Id is sent to Lead Create with that Id, which updates that Lead only. Turn on only after the updated Lead Create workflow passed its tests, and off before Lead Create is restored from a backup. Unset: off.",
+    invalid: "Choose On or Off.",
+    options: [
+      { value: "on", label: "On" },
+      { value: "off", label: "Off" },
+    ],
+  },
 };
 
-export type SettingGroupId = "email" | "twilio" | "sms" | "slack" | "turnstile" | "salesforce";
+export type SettingGroupId = "email" | "twilio" | "sms" | "slack" | "turnstile" | "salesforce" | "launch";
 
 export type SettingGroup = { id: SettingGroupId; title: string; description: string; keys: readonly ManagedKey[] };
 
@@ -201,6 +249,12 @@ export const SETTING_GROUPS: readonly SettingGroup[] = [
     description: "Shared secrets for requests between the app, n8n and Salesforce. The n8n URLs stay in Vercel.",
     keys: ["N8N_SIGNING_SECRET", "N8N_LOOKUP_TOKEN", "SF_SYNC_SIGNING_SECRET", "SF_QUEUE_PUSH_BEARER"],
   },
+  {
+    id: "launch",
+    title: "Salesforce owner sync and no-shows",
+    description: "Switches for features that write to Salesforce or judge reps. Each can be turned off at any time without a deploy.",
+    keys: ["SF_LEAD_OWNER_SYNC", "SF_LEAD_ID_MATCH", "REP_NO_SHOW_MODE", "REP_NO_SHOW_SINCE", "REP_NO_SHOW_SF_TASK"],
+  },
 ];
 
 /** Longest value the panel accepts. */
@@ -224,15 +278,23 @@ export type ParsedValue = { ok: true; value: string } | { ok: false; error: stri
  */
 const TURNSTILE_TEST_KEY = /^[1-3]x0+[A-F]{2}$/;
 
+/** How far in the past REP_NO_SHOW_SINCE may be when it is saved. */
+export const REP_NO_SHOW_SINCE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+export const REP_NO_SHOW_SINCE_TOO_OLD_MESSAGE =
+  "Use a time no more than 24 hours in the past, so turning the checks on never judges older meetings.";
+
 export const TURNSTILE_TEST_KEY_MESSAGE =
   "This is a Cloudflare Turnstile test key. Test keys either let every request pass or block every booking, so they are not accepted in production. Use the keys of your Turnstile widget.";
 
 /**
  * Validates a submitted value: trimmed, not empty, at most MAX_VALUE_LENGTH characters, no
  * control characters, and accepted by the same rule env.ts applies to the variable. In
- * production, Cloudflare's Turnstile test keys are refused as well.
+ * production, Cloudflare's Turnstile test keys are refused as well. REP_NO_SHOW_SINCE may be at
+ * most 24 hours in the past (`now`, default the current time). Switch values are stored in
+ * lower case.
  */
-export function parseSettingValue(key: ManagedKey, raw: unknown, opts: { production?: boolean } = {}): ParsedValue {
+export function parseSettingValue(key: ManagedKey, raw: unknown, opts: { production?: boolean; now?: Date } = {}): ParsedValue {
   const base = baseValue.safeParse(raw);
   if (!base.success) return { ok: false, error: base.error.issues[0]?.message ?? "Enter a value." };
   const rule = integrationValueRules[key].safeParse(base.data);
@@ -240,6 +302,13 @@ export function parseSettingValue(key: ManagedKey, raw: unknown, opts: { product
   const production = opts.production ?? process.env.NODE_ENV === "production";
   if (production && (key === "TURNSTILE_SECRET_KEY" || key === "TURNSTILE_SITE_KEY") && TURNSTILE_TEST_KEY.test(base.data)) {
     return { ok: false, error: TURNSTILE_TEST_KEY_MESSAGE };
+  }
+  if (key === "REP_NO_SHOW_SINCE") {
+    const now = (opts.now ?? new Date()).getTime();
+    if (Date.parse(base.data) < now - REP_NO_SHOW_SINCE_MAX_AGE_MS) return { ok: false, error: REP_NO_SHOW_SINCE_TOO_OLD_MESSAGE };
+  }
+  if (key === "REP_NO_SHOW_MODE" || key === "REP_NO_SHOW_SF_TASK" || key === "SF_LEAD_OWNER_SYNC" || key === "SF_LEAD_ID_MATCH") {
+    return { ok: true, value: base.data.toLowerCase() };
   }
   return { ok: true, value: base.data };
 }
@@ -263,6 +332,7 @@ export const BOOTSTRAP_KEYS: readonly { name: string; required: boolean }[] = [
   { name: "ALLOWED_EMAIL_DOMAINS", required: false },
   { name: "N8N_BASE_URL", required: false },
   { name: "N8N_LEAD_WEBHOOK_PATH", required: false },
+  { name: "N8N_LEAD_ACTION_WEBHOOK_PATH", required: false },
   { name: "N8N_LOOKUP_WEBHOOK_PATH", required: false },
 ];
 

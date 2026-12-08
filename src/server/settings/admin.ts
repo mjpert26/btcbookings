@@ -5,6 +5,7 @@ import { encryptSecret } from "@/server/crypto/aes";
 import type { SessionUser } from "@/server/auth/session";
 import { environmentState, invalidateIntegrationSettings, panelReadStatus, type SettingSource } from "@/server/settings/integrations";
 import { isManagedKey, isSecretKey, KEY_INFO, last4, parseSettingValue, settingAad, type ManagedKey, MANAGED_KEYS } from "@/server/settings/keys";
+import { launchSwitchProblem, launchSwitchValuesIn } from "@/server/settings/switches";
 
 /**
  * Admin > Settings: set, replace and remove integration keys. Every function runs as the
@@ -67,6 +68,16 @@ export type SettingAuditView = { key: ManagedKey; source: SettingSource; last4: 
 async function requireAdmin(tx: Tx): Promise<void> {
   const [row] = await tx<{ ok: boolean }[]>`select app.is_admin() as ok`;
   if (!row?.ok) throw new SettingsError("forbidden", "Admin access required.");
+}
+
+/**
+ * Refuses a change of REP_NO_SHOW_MODE or REP_NO_SHOW_SINCE that would leave rep no-show checks
+ * on without a start time. `next` is the value the key would have after the change.
+ */
+async function checkLaunchSwitches(tx: Tx, key: ManagedKey, next: string | null | undefined): Promise<void> {
+  if (key !== "REP_NO_SHOW_MODE" && key !== "REP_NO_SHOW_SINCE") return;
+  const problem = launchSwitchProblem({ ...(await launchSwitchValuesIn(tx)), [key]: next });
+  if (problem) throw new SettingsError("invalid", problem);
 }
 
 function parseKey(key: unknown): ManagedKey {
@@ -149,6 +160,7 @@ export async function setIntegrationSetting(user: SessionUser, keyInput: unknown
   try {
     await withUser(user.id, async (tx) => {
       await requireAdmin(tx);
+      await checkLaunchSwitches(tx, key, value);
       const [existing] = await tx<{ last4: string | null }[]>`
         select last4 from app.integration_settings where key = ${key} for update
       `;
@@ -193,6 +205,7 @@ export async function removeIntegrationSetting(user: SessionUser, keyInput: unkn
   try {
     await withUser(user.id, async (tx) => {
       await requireAdmin(tx);
+      await checkLaunchSwitches(tx, key, environmentState(key).value);
       const [existing] = await tx<{ last4: string | null }[]>`
         delete from app.integration_settings where key = ${key} returning last4
       `;

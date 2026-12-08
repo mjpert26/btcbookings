@@ -38,6 +38,11 @@ export type IntegrationConfig = {
   N8N_LOOKUP_TOKEN: string | undefined;
   SF_SYNC_SIGNING_SECRET: string | undefined;
   SF_QUEUE_PUSH_BEARER: string | undefined;
+  REP_NO_SHOW_MODE: string | undefined;
+  REP_NO_SHOW_SINCE: string | undefined;
+  REP_NO_SHOW_SF_TASK: string | undefined;
+  SF_LEAD_OWNER_SYNC: string | undefined;
+  SF_LEAD_ID_MATCH: string | undefined;
   /**
    * Keys whose Admin > Settings value could not be determined on this instance: the table
    * could not be read and no earlier read had succeeded, or the stored secret does not
@@ -254,6 +259,11 @@ export async function integrationSettings(opts: { fresh?: boolean } = {}): Promi
     N8N_LOOKUP_TOKEN: p.N8N_LOOKUP_TOKEN ?? e.N8N_LOOKUP_TOKEN,
     SF_SYNC_SIGNING_SECRET: p.SF_SYNC_SIGNING_SECRET ?? e.SF_SYNC_SIGNING_SECRET,
     SF_QUEUE_PUSH_BEARER: p.SF_QUEUE_PUSH_BEARER ?? e.SF_QUEUE_PUSH_BEARER,
+    REP_NO_SHOW_MODE: p.REP_NO_SHOW_MODE ?? e.REP_NO_SHOW_MODE,
+    REP_NO_SHOW_SINCE: p.REP_NO_SHOW_SINCE ?? e.REP_NO_SHOW_SINCE,
+    REP_NO_SHOW_SF_TASK: p.REP_NO_SHOW_SF_TASK ?? e.REP_NO_SHOW_SF_TASK,
+    SF_LEAD_OWNER_SYNC: p.SF_LEAD_OWNER_SYNC ?? e.SF_LEAD_OWNER_SYNC,
+    SF_LEAD_ID_MATCH: p.SF_LEAD_ID_MATCH ?? e.SF_LEAD_ID_MATCH,
     unavailable: panel.known ? panel.unreadable : MANAGED_KEYS,
   };
 }

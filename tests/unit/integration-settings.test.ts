@@ -69,6 +69,11 @@ describe("integration settings catalog", () => {
         "SLACK_BOOKINGS_CHANNEL",
         "SLACK_HOST_DMS",
         "TURNSTILE_SITE_KEY",
+        "REP_NO_SHOW_MODE",
+        "REP_NO_SHOW_SINCE",
+        "REP_NO_SHOW_SF_TASK",
+        "SF_LEAD_OWNER_SYNC",
+        "SF_LEAD_ID_MATCH",
       ].sort(),
     );
     for (const k of SECRET_KEYS) expect(isSecretKey(k)).toBe(true);
@@ -76,7 +81,7 @@ describe("integration settings catalog", () => {
   });
 
   it("never manages bootstrap secrets or the URLs the app sends signed requests to", () => {
-    for (const name of ["DATABASE_URL", "TOKEN_ENCRYPTION_KEYS", "TOKEN_ENCRYPTION_ACTIVE_KID", "ENTRA_CLIENT_SECRET", "CRON_SECRET", "IP_HASH_SALT", "APP_BASE_URL", "MCP_BASE_URL", "ADMIN_EMAILS", "ALLOWED_EMAIL_DOMAINS", "N8N_BASE_URL", "N8N_LEAD_WEBHOOK_PATH", "N8N_LOOKUP_WEBHOOK_PATH"]) {
+    for (const name of ["DATABASE_URL", "TOKEN_ENCRYPTION_KEYS", "TOKEN_ENCRYPTION_ACTIVE_KID", "ENTRA_CLIENT_SECRET", "CRON_SECRET", "IP_HASH_SALT", "APP_BASE_URL", "MCP_BASE_URL", "ADMIN_EMAILS", "ALLOWED_EMAIL_DOMAINS", "N8N_BASE_URL", "N8N_LEAD_WEBHOOK_PATH", "N8N_LEAD_ACTION_WEBHOOK_PATH", "N8N_LOOKUP_WEBHOOK_PATH"]) {
       expect(isManagedKey(name)).toBe(false);
     }
     const managed = new Set<string>(MANAGED_KEYS);
@@ -100,6 +105,7 @@ describe("integration settings catalog", () => {
       "Slack",
       "Bot protection (Turnstile)",
       "Salesforce and n8n",
+      "Salesforce owner sync and no-shows",
     ]);
   });
 });
@@ -208,5 +214,39 @@ describe("secret storage helpers", () => {
     expect(status.find((s) => s.name === "CRON_SECRET")?.set).toBe(false);
     expect(status.find((s) => s.name === "MCP_BASE_URL")).toEqual({ name: "MCP_BASE_URL", required: false, set: false });
     expect(JSON.stringify(status)).not.toContain("postgres://");
+  });
+});
+
+describe("launch switch values", () => {
+  const now = new Date("2026-12-10T12:00:00Z");
+
+  it("accepts the switch choices in any case and stores them in lower case", () => {
+    expect(parseSettingValue("REP_NO_SHOW_MODE", " Record ", { now })).toEqual({ ok: true, value: "record" });
+    expect(parseSettingValue("REP_NO_SHOW_MODE", "NOTIFY", { now })).toEqual({ ok: true, value: "notify" });
+    expect(parseSettingValue("SF_LEAD_OWNER_SYNC", "On", { now })).toEqual({ ok: true, value: "on" });
+    expect(parseSettingValue("SF_LEAD_ID_MATCH", "off", { now })).toEqual({ ok: true, value: "off" });
+    expect(parseSettingValue("REP_NO_SHOW_SF_TASK", "OFF", { now })).toEqual({ ok: true, value: "off" });
+  });
+
+  it("refuses other values with the key's message", () => {
+    expect(parseSettingValue("REP_NO_SHOW_MODE", "shadow", { now })).toEqual({ ok: false, error: "Choose Off, Record or Notify." });
+    expect(parseSettingValue("SF_LEAD_OWNER_SYNC", "yes", { now })).toEqual({ ok: false, error: "Choose On or Off." });
+  });
+
+  it("accepts REP_NO_SHOW_SINCE up to 24 hours in the past and in the future", () => {
+    expect(parseSettingValue("REP_NO_SHOW_SINCE", "2026-12-10T03:00:00Z", { now })).toEqual({ ok: true, value: "2026-12-10T03:00:00Z" });
+    expect(parseSettingValue("REP_NO_SHOW_SINCE", "2026-12-09T12:00:00Z", { now })).toMatchObject({ ok: true });
+    expect(parseSettingValue("REP_NO_SHOW_SINCE", "2026-12-11T09:00:00-05:00", { now })).toMatchObject({ ok: true });
+  });
+
+  it("refuses REP_NO_SHOW_SINCE older than 24 hours or without a zone", () => {
+    expect(parseSettingValue("REP_NO_SHOW_SINCE", "2026-12-09T11:59:59Z", { now })).toEqual({
+      ok: false,
+      error: "Use a time no more than 24 hours in the past, so turning the checks on never judges older meetings.",
+    });
+    expect(parseSettingValue("REP_NO_SHOW_SINCE", "2026-12-10 03:00", { now })).toEqual({
+      ok: false,
+      error: "Use an ISO date and time with a zone, for example 2026-12-10T03:00:00Z.",
+    });
   });
 });

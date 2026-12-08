@@ -71,17 +71,19 @@ async function claimNext(sql: Sql, kinds: string[]): Promise<ClaimedJob | null> 
  * deadline is checked before each job: no job starts after deadlineMs, so a caller with a
  * hard time limit sets deadlineMs to that limit minus JOB_HEADROOM_MS. Because jobs are
  * claimed one at a time, none is left claimed but not started when the deadline passes.
+ * `maxJobs` stops after that many claims (the Salesforce lane re-reads its circuit breakers
+ * between jobs).
  */
 export async function runJobs(
   handlers: Record<string, JobHandler>,
-  opts: { deadlineMs?: number; kinds?: string[]; sql?: Sql } = {},
+  opts: { deadlineMs?: number; kinds?: string[]; sql?: Sql; maxJobs?: number } = {},
 ): Promise<WorkerReport> {
   const sql = opts.sql ?? service();
   const deadline = Date.now() + (opts.deadlineMs ?? 45_000);
   const report: WorkerReport = { claimed: 0, succeeded: 0, retried: 0, dead: 0, unknownKind: 0 };
   const kinds = opts.kinds ?? Object.keys(handlers);
 
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && report.claimed < (opts.maxJobs ?? Number.POSITIVE_INFINITY)) {
     const claimed = await claimNext(sql, kinds);
     if (!claimed) break;
     report.claimed++;

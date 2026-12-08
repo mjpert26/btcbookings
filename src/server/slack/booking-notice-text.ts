@@ -48,6 +48,8 @@ export type BookingNoticeData = {
   /** "invitee", "host" or "system" for cancelled bookings. */
   cancelledBy: string | null;
   bookingUrl: string;
+  /** The host most recently removed from the booking (reassigned notices show "previously"). */
+  previousHostName?: string | null;
 };
 
 /** Escapes a person-provided value for Slack mrkdwn and keeps it on one line. */
@@ -122,6 +124,7 @@ export function bookingNoticeText(event: BookingNoticeEvent, d: BookingNoticeDat
   const lines = [
     `${HEADERS[event]} ${title(d)}*`,
     hostLine(d),
+    ...(event === "reassigned" && d.previousHostName?.trim() ? [`*Previously:* ${slackText(d.previousHostName)}`] : []),
     `*When:* ${formatNoticeTime(d.start, d.timezone)}`,
     ...(event === "rescheduled" && d.previousStart ? [`*Was:* ${formatNoticeTime(d.previousStart, d.timezone)}`] : []),
     inviteeLine(d),

@@ -200,9 +200,13 @@ export async function loadBookingNoticeData(
   }
   const info = await eventInfo(db, b.event_type_id);
   const partnerName = await partnerNameForEventType(db, b.event_type_id);
-  const [extra] = await db<{ cancelled_by: string | null; previous_start: Date | null; company: string | null }[]>`
+  const [extra] = await db<{ cancelled_by: string | null; previous_start: Date | null; company: string | null; previous_host: string | null }[]>`
     select b.cancelled_by,
            (select p.start_at from app.bookings p where p.id = b.rescheduled_from_id) as previous_start,
+           -- The host most recently removed (manual swap or automatic reassignment), for "previously".
+           (select u.name from app.booking_hosts r join app.users u on u.id = r.user_id
+             where r.booking_id = b.id and r.reassigned_at is not null
+             order by r.reassigned_at desc, u.name limit 1) as previous_host,
            (select a.value from app.booking_answers a
              where a.booking_id = b.id and lower(a.question_key) = any(${COMPANY_QUESTION_KEYS}::text[]) and btrim(a.value) <> ''
              order by array_position(${COMPANY_QUESTION_KEYS}::text[], lower(a.question_key)) limit 1) as company
@@ -220,6 +224,7 @@ export async function loadBookingNoticeData(
     location: describeLocation(b),
     cancelledBy: extra?.cancelled_by ?? null,
     bookingUrl: `${env().APP_BASE_URL}/bookings/${b.id}`,
+    previousHostName: extra?.previous_host ?? null,
   };
 }
 

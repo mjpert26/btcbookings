@@ -22,7 +22,7 @@ Decisions taken here (where the spec is silent):
 
 ## Tasks
 
-- [ ] 1. Slack "previously" line. `BookingNoticeData.previousHostName`; `bookingNoticeText("reassigned")`
+- [x] 1. Slack "previously" line. `BookingNoticeData.previousHostName`; `bookingNoticeText("reassigned")`
   adds `*Previously:* <name>` (escaped); `loadBookingNoticeData` reads the latest reassigned host.
   Files: `src/server/slack/booking-notice-text.ts`, `src/server/slack/booking-notices.ts`.
   Tests: unit `swap-messages-notice-text.test.ts` (line only for reassigned, escaped, absent without a

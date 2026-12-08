@@ -25,7 +25,7 @@ Each task is one test-first cycle and one commit. Tests run against `btc_test_wp
   result; disputed option only for admins and managers; filter kept in pagination and tab links;
   cleared and undone rows never match. Spec 6.6, 6.1, A16, 1.
 
-- [ ] **3. "No-show" badge next to the status.** Active rows visible under RLS (merchant, rep
+- [x] **3. "No-show" badge next to the status.** Active rows visible under RLS (merchant, rep
   notify; rep record for managers and admins only, labelled as a shadow record); accessible name
   says which kind. Files: `src/app/(app)/bookings/page.tsx`. Tests in
   `bookings-no-show-list.test.ts`: badge per kind and role; no badge for undone or cleared rows; the

@@ -252,3 +252,55 @@ describe("noShow filter", () => {
     expect(invitees(await bookingsAs(w.admin.id, past("everything")))).toEqual(ALL_PAST);
   });
 });
+
+describe("No-show badge", () => {
+  const status = (html: string, invitee: string) => rowCells(html, invitee)[4];
+
+  it("marks merchant, notify and shadow rows for admins and managers, and nothing undone or cleared", async () => {
+    const w = await noShowWorld();
+    for (const viewer of [w.admin.id, w.mara.id]) {
+      const html = await bookingsAs(viewer, past());
+      expect(status(html, "Mia Merchant")).toBe("Confirmed No-show : Merchant no-show");
+      expect(status(html, "Nora Notify")).toBe("Confirmed No-show : Rep no-show");
+      expect(status(html, "Rita Record")).toBe("Confirmed No-show : Rep no-show (shadow record)");
+      expect(status(html, "Otto Owner")).toBe("Confirmed No-show : Rep no-show (shadow record)");
+      for (const name of ["Carl Clean", "Cleo Cleared", "Una Undone"]) expect(status(html, name)).toBe("Confirmed");
+    }
+  });
+
+  it("names both kinds when a booking has a merchant mark and a rep record", async () => {
+    const w = await noShowWorld();
+    const [nora] = await sql<{ id: string }[]>`select id from app.bookings where invitee_name = 'Nora Notify'`;
+    await sql`insert into app.booking_no_shows (booking_id, kind, marked_by, marked_by_role, source) values (${nora.id}, 'merchant', ${w.ana.id}, 'host', 'web')`;
+    expect(status(await bookingsAs(w.admin.id, past()), "Nora Notify")).toBe("Confirmed No-show : Merchant no-show, Rep no-show");
+    expect(status(await bookingsAs(w.ana.id, past()), "Nora Notify")).toBe("Confirmed No-show : Merchant no-show, Rep no-show");
+  });
+
+  it("never shows a record-mode row to the charged host, the team admin or the page owner", async () => {
+    const w = await noShowWorld();
+    const host = await bookingsAs(w.ana.id, past());
+    expect(status(host, "Rita Record")).toBe("Confirmed");
+    expect(status(host, "Nora Notify")).toBe("Confirmed No-show : Rep no-show");
+    expect(status(host, "Mia Merchant")).toBe("Confirmed No-show : Merchant no-show");
+    const teamAdmin = await bookingsAs(w.tia.id, past());
+    expect(status(teamAdmin, "Rita Record")).toBe("Confirmed");
+    expect(status(teamAdmin, "Nora Notify")).toBe("Confirmed No-show : Rep no-show");
+    const owner = await bookingsAs(w.olivia.id, past());
+    expect(status(owner, "Otto Owner")).toBe("Confirmed");
+    expect(status(owner, "Pia Paged")).toBe("Confirmed No-show : Rep no-show");
+    for (const html of [host, teamAdmin, owner, await bookingsAsImpersonated(w.admin.id, w.ana.id, past())]) {
+      expect(text(html)).not.toMatch(/shadow/i);
+      expect(html).not.toContain("shadow record");
+      expect(html).not.toContain("Rep no-show disputed");
+    }
+  });
+
+  it("only reads: rendering the list enqueues no job and writes no audit entry", async () => {
+    const w = await noShowWorld();
+    for (const viewer of [w.admin.id, w.mara.id, w.ana.id, w.tia.id]) {
+      for (const f of [undefined, "merchant", "rep", "any", "none"]) await bookingsAs(viewer, past(f));
+    }
+    expect(await sql`select id from app.jobs`).toEqual([]);
+    expect(await sql`select id from app.audit_log where action not like 'user.impersonate%'`).toEqual([]);
+  });
+});

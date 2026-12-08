@@ -8,7 +8,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { LinkTabs } from "@/components/ui/Tabs";
 import { Card } from "@/components/ui/Card";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/Table";
-import { StatusBadge } from "@/components/ui/Badge";
+import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Input, Select } from "@/components/ui/Field";
 import { Button, ButtonLink } from "@/components/ui/Button";
@@ -55,7 +55,29 @@ type Row = {
   event_type_name: string;
   language: string;
   hosts: string | null;
+  /** Active no-show rows the viewer can read: "merchant", "rep:notify" or "rep:record". */
+  no_shows: string[];
 };
+
+const NO_SHOW_LABELS: Record<string, string> = {
+  merchant: "Merchant no-show",
+  "rep:notify": "Rep no-show",
+  "rep:record": "Rep no-show (shadow record)",
+};
+
+/**
+ * The No-show badge next to the status. Rows come from the list query under row-level security,
+ * so a record-mode rep row (shown as a shadow record) appears only for managers and admins.
+ */
+function NoShowBadge({ kinds }: { kinds: string[] }) {
+  const labels = kinds.map((k) => NO_SHOW_LABELS[k]).filter(Boolean);
+  if (!labels.length) return null;
+  return (
+    <Badge tone="danger" title={labels.join(", ")}>
+      No-show<span className="sr-only">: {labels.join(", ")}</span>
+    </Badge>
+  );
+}
 
 export default async function BookingsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireUser();
@@ -85,7 +107,11 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
              et.name as event_type_name,
              (select string_agg(u.name, ', ' order by bh.role, u.name)
                 from app.booking_hosts bh join app.users u on u.id = bh.user_id
-                where bh.booking_id = b.id and bh.reassigned_at is null) as hosts
+                where bh.booking_id = b.id and bh.reassigned_at is null) as hosts,
+             array(select ns.kind || coalesce(':' || ns.mode, '')
+                     from app.booking_no_shows ns
+                    where ns.booking_id = b.id and ns.undone_at is null
+                    order by ns.kind) as no_shows
       from app.bookings b
       join app.event_types et on et.id = b.event_type_id
       ${where}
@@ -204,7 +230,10 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
                   </TD>
                   <TD>{b.hosts ?? "—"}</TD>
                   <TD>
-                    <StatusBadge status={b.status} />
+                    <span className="flex flex-wrap items-center gap-1">
+                      <StatusBadge status={b.status} />
+                      <NoShowBadge kinds={b.no_shows} />
+                    </span>
                   </TD>
                 </TR>
               ))}

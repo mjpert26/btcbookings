@@ -62,7 +62,7 @@ then `pnpm typecheck` and `pnpm lint`. No integration database or e2e run is nee
   queries with the escaped email, no Email gives 0 and 0 without count queries, Salesforce failures
   give codes only (never the email), output is `{ openLeads, contacts, error, retryable }` only. Spec
   8.1.
-- [ ] **D5. `lead_status`.** Nodes: Read Lead Status (queryAll), Read Lead History, Find Rep Users,
+- [x] **D5. `lead_status`.** Nodes: Read Lead Status (queryAll), Read Lead History, Find Rep Users,
   Count Other Records?, Build Count Input, Count Other Records, Lead Status Result. Tests: exact SOQL
   strings; an `ok` answer with all nine Lead fields (null when unset), times in UTC `Z` form,
   `changes`, `truncated`, `otherRecords` (sub-workflow run through the harness); Owner `Text` rows

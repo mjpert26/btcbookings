@@ -438,6 +438,206 @@
     },
     {
       "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/queryAll?q={{ encodeURIComponent($('Verify Signature').first().json.soql.lead) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "88d71b9c-2668-5f9e-b802-8057fe61671a",
+      "name": "Read Lead Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2420,
+        600
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.history) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "f7ac5f82-2576-535d-97bd-4b14f826cf04",
+      "name": "Read Lead History",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2640,
+        600
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.rep) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "fbaf1029-1ff3-5f3a-90a7-4ff19c00a64c",
+      "name": "Find Rep Users",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2860,
+        600
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bbf67720-a78b-5977-80d2-e2ec4797f620",
+              "leftValue": "={{ (() => { const r = $('Read Lead Status').first().json; const s = Number(r && r.statusCode); return !!r && !r.error && s >= 200 && s < 300 && !!r.body && Array.isArray(r.body.records) && r.body.records.length > 0; })() }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "8a5a175f-0923-580b-b546-5e6f5fc08126",
+      "name": "Count Other Records?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3080,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Input of \"BTC Scheduler - SF Lead Contact Count\": the Lead and the broker's token. The\n// sub-workflow reads the merchant's email and returns counts only.\nreturn [{ json: {\n  leadId: $('Verify Signature').first().json.leadId,\n  token: $('Get SF Token').first().json.access_token\n} }];\n"
+      },
+      "id": "a36589df-cc32-510a-a3ed-4a5bfc28e012",
+      "name": "Build Count Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_SF_LEAD_CONTACT_COUNT_ID",
+          "mode": "id",
+          "cachedResultName": "BTC Scheduler - SF Lead Contact Count"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {}
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "410ad9a6-0dea-5b81-89a1-f390987eef5a",
+      "name": "Count Other Records",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        3520,
+        500
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// lead_status (spec 8.4, amendment 4). Read-only; Ids, picklist values, UTC times and counts\n// only. A value Salesforce answered in an unexpected form is passed on unchanged (the app reads\n// it as malformed), and the history is marked truncated with the field named in problems, so\n// a doubtful answer is never read as \"no activity\".\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst v = $('Verify Signature').first().json;\n// The n8n integration user and the Merchant Portal Integration Admin user.\nconst INTEGRATION_USER_IDS = ['005Vy00000TpHNtIAN', '005Vy00000a8wLRIAY'];\nconst SF_DATETIME = /^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?)(Z|[+-]\\d{2}:?\\d{2})$/;\nconst OWNER_ID = /^00[5G][A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nconst USER_ID = /^005[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nconst ran = n => { try { return $(n).first().json; } catch (e) { return null; } };\nconst fail = f => [{ json: { response: { status: 'error', error: f.error, retryable: f.retryable }, store: false } }];\n\nconst lead = queryRows(ran('Read Lead Status'), 'Lead read failed');\nif (lead.fail) return fail(lead.fail);\nconst rec = lead.rows[0];\nif (!rec) {\n  return [{ json: { response: {\n    status: 'not_found', leadId: v.leadId, lead: null, rep: { resolved: false, userIds: [] }, owner: { atStart: null, now: null },\n    otherRecords: null, changes: [], truncated: false\n  }, store: false } }];\n}\nconst hist = queryRows(ran('Read Lead History'), 'Lead history read failed');\nif (hist.fail) return fail(hist.fail);\nconst reps = queryRows(ran('Find Rep Users'), 'Rep lookup failed');\nif (reps.fail) return fail(reps.fail);\nconst counts = ran('Count Other Records');\nlet otherRecords;\nif (counts && Number.isInteger(counts.openLeads) && Number.isInteger(counts.contacts) && counts.openLeads >= 0 && counts.contacts >= 0) {\n  otherRecords = { openLeads: counts.openLeads, contacts: counts.contacts };\n} else if (counts && typeof counts.error === 'string' && typeof counts.retryable === 'boolean') {\n  // The sub-workflow's own answer: error codes only.\n  return fail({ error: counts.error, retryable: counts.retryable });\n} else {\n  return fail({ error: 'Contact count sub-workflow failed', retryable: true });\n}\n\nconst malformed = new Set();\nconst time = (value, field) => {\n  if (value === null || value === undefined) return null;\n  const m = typeof value === 'string' ? SF_DATETIME.exec(value) : null;\n  const ms = m ? Date.parse(m[1] + (m[2] === 'Z' ? 'Z' : m[2].replace(/^([+-]\\d{2}):?(\\d{2})$/, '$1:$2'))) : NaN;\n  if (!Number.isFinite(ms)) { malformed.add(field); return value; }\n  return new Date(ms).toISOString().replace(/\\.\\d{3}Z$/, 'Z');\n};\nconst flag = (value, field) => {\n  if (typeof value === 'boolean') return value;\n  malformed.add(field);\n  return value === undefined ? null : value;\n};\nconst text = value => (typeof value === 'string' ? value : null);\nconst historyValue = value => (['string', 'boolean', 'number'].includes(typeof value) ? value : null);\nconst ownerId = value => (typeof value === 'string' && OWNER_ID.test(value) ? value : null);\n\nconst changes = [];\nlet atStart;\nfor (const h of hist.rows) {\n  // Owner changes come as two rows: Ids (EntityId) and names (Text). Only the Ids are kept.\n  if (h.Field === 'Owner' && h.DataType !== 'EntityId') continue;\n  const userType = h.CreatedBy && typeof h.CreatedBy === 'object' ? h.CreatedBy.UserType : undefined;\n  const integration = INTEGRATION_USER_IDS.some(id => sameId(id, h.CreatedById)) || userType === 'AutomatedProcess';\n  if (h.Field === 'Owner' && atStart === undefined) atStart = ownerId(h.OldValue);\n  changes.push({\n    field: String(h.Field),\n    at: time(h.CreatedDate, 'changes'),\n    actor: integration ? 'integration' : 'user',\n    oldValue: historyValue(h.OldValue),\n    newValue: historyValue(h.NewValue)\n  });\n}\n\nconst isDeleted = flag(rec.IsDeleted, 'lead.isDeleted');\nconst leadOut = {\n  isDeleted,\n  merged: isDeleted === true && typeof rec.MasterRecordId === 'string' && rec.MasterRecordId.length > 0,\n  isConverted: flag(rec.IsConverted, 'lead.isConverted'),\n  status: text(rec.Status),\n  statusDetail: text(rec.csbs__Status_Detail__c),\n  meetingBookedTime: time(rec.Meeting_booked_time__c, 'lead.meetingBookedTime'),\n  noShowStampedAt: time(rec.Meeting_No_Show_Date_Time__c, 'lead.noShowStampedAt'),\n  lastStatusChangeAt: time(rec.Last_Status_Change_Date_Time__c, 'lead.lastStatusChangeAt'),\n  lastStatusDetailChangeAt: time(rec.Last_Status_Detail_Change__c, 'lead.lastStatusDetailChangeAt')\n};\n\nconst problems = [];\nconst overflow = hist.rows.length >= 200 || !hist.done;\nif (overflow) problems.push('LeadHistory has more rows than one answer holds');\nif (malformed.size) problems.push('Salesforce answered malformed values: ' + [...malformed].join(', '));\nconst userIds = [...new Set(reps.rows.map(r => r.Id).filter(id => typeof id === 'string' && USER_ID.test(id)))];\n\nreturn [{ json: { response: {\n  status: 'ok',\n  leadId: typeof rec.Id === 'string' ? rec.Id : v.leadId,\n  lead: leadOut,\n  rep: { resolved: userIds.length > 0, userIds },\n  // The owner just before the first owner change since the start, else the current owner.\n  owner: { atStart: atStart === undefined ? ownerId(rec.OwnerId) : atStart, now: ownerId(rec.OwnerId) },\n  otherRecords,\n  changes,\n  truncated: overflow || malformed.size > 0,\n  problems\n}, store: false } }];\n"
+      },
+      "id": "2f572f8a-2bff-53d0-b640-15fd09ce5a1e",
+      "name": "Lead Status Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        600
+      ]
+    },
+    {
+      "parameters": {
         "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.task) }}",
         "sendHeaders": true,
         "headerParameters": {
@@ -938,11 +1138,101 @@
     "Action": {
       "main": [
         [],
-        [],
+        [
+          {
+            "node": "Read Lead Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [],
         [
           {
             "node": "Read Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Lead Status": {
+      "main": [
+        [
+          {
+            "node": "Read Lead History",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Lead History": {
+      "main": [
+        [
+          {
+            "node": "Find Rep Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Rep Users": {
+      "main": [
+        [
+          {
+            "node": "Count Other Records?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count Other Records?": {
+      "main": [
+        [
+          {
+            "node": "Build Count Input",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Lead Status Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Count Input": {
+      "main": [
+        [
+          {
+            "node": "Count Other Records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count Other Records": {
+      "main": [
+        [
+          {
+            "node": "Lead Status Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead Status Result": {
+      "main": [
+        [
+          {
+            "node": "Outcome",
             "type": "main",
             "index": 0
           }

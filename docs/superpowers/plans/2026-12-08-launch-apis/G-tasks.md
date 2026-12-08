@@ -43,7 +43,7 @@ Integration database: `btc_test_wp_g`. One commit per task; each task is ticked 
   `tests/integration/time-off-api-rest.test.ts` (statuses and bodies: `{ data, page }`, 201, replay 200,
   204, error shapes; keys of agents, team admins, active hosts and managers 403 `admin_only`; no key
   401; slots disappear on create and return on delete; answer keys exactly as spec 5).
-- [ ] **7. MCP tools.** `list_time_off` (READ, `time_off.read_all`), `add_time_off` (WRITE,
+- [x] **7. MCP tools.** `list_time_off` (READ, `time_off.read_all`), `add_time_off` (WRITE,
   `time_off.manage_all`), `remove_time_off` (DESTRUCTIVE, `time_off.manage_all`). Files:
   `src/server/mcp/tools-time-off.ts`. Tests: `tests/unit/time-off-api-tools.test.ts` (names,
   annotations, capabilities, input schemas); `tests/integration/time-off-api-mcp.test.ts` (admin token

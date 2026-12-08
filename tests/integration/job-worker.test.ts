@@ -132,10 +132,13 @@ describe("stale running jobs", () => {
 });
 
 describe("worker kinds and attempts", () => {
-  it("keeps graph_delta_sync out of the main worker", () => {
+  it("keeps graph_delta_sync and the Salesforce lane kinds out of the main worker", () => {
     expect(DELTA_JOB_KINDS).toEqual(["graph_delta_sync"]);
     expect(mainWorkerKinds).not.toContain("graph_delta_sync");
-    for (const kind of ["graph_event_upsert", "graph_event_delete", "graph_subscription_ensure", "email_send", "sf_lead_create", "webhook_deliver"]) {
+    for (const kind of ["sf_lead_create", "sf_lead_owner_sync", "rep_no_show_check", "rep_no_show_followup", "sf_rep_no_show_task"]) {
+      expect(mainWorkerKinds).not.toContain(kind);
+    }
+    for (const kind of ["graph_event_upsert", "graph_event_delete", "graph_subscription_ensure", "email_send", "webhook_deliver"]) {
       expect(mainWorkerKinds).toContain(kind);
     }
   });

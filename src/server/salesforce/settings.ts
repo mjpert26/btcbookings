@@ -39,6 +39,11 @@ export type SfSettingsRow = {
   partner_email_bcc: string[];
   /** Reply-To of partner emails; null uses EMAIL_FROM. */
   partner_email_reply_to: string | null;
+  /**
+   * "Change the Salesforce Lead owner when the host changes" (spec 3.7). Only effective with
+   * owner mode assigned_host and SF_LEAD_OWNER_SYNC on.
+   */
+  sync_owner_on_host_change: boolean;
   updated_by: string | null;
   updated_at: Date;
 };
@@ -77,6 +82,7 @@ export const SF_SETTINGS_COLUMNS = [
   "partner_email_to",
   "partner_email_bcc",
   "partner_email_reply_to",
+  "sync_owner_on_host_change",
   "updated_by",
   "updated_at",
 ] as const;

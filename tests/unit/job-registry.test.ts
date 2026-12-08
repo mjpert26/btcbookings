@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { jobHandlers } from "@/server/jobs/registry";
-import { REMINDER_JOB_KINDS, type JobKind } from "@/server/jobs/kinds";
+import { jobHandlers, mainWorkerKinds } from "@/server/jobs/registry";
+import { DELTA_JOB_KINDS, REMINDER_JOB_KINDS, SALESFORCE_JOB_KINDS, type JobKind } from "@/server/jobs/kinds";
 import { SF_LEAD_JOB_KIND } from "@/server/salesforce/jobs";
 
 /**
@@ -32,6 +32,10 @@ const KINDS = {
   slack_admin_alert: true,
   outlook_reconnect_email: true,
   partner_email: true,
+  sf_lead_owner_sync: true,
+  rep_no_show_check: true,
+  rep_no_show_followup: true,
+  sf_rep_no_show_task: true,
 } as const satisfies Record<JobKind, true>;
 
 const ALL_KINDS = Object.keys(KINDS).sort();
@@ -77,6 +81,18 @@ describe("job registry", () => {
   it("has exactly one handler function for every job kind", () => {
     expect(Object.keys(jobHandlers).sort()).toEqual(ALL_KINDS);
     for (const kind of ALL_KINDS) expect(typeof jobHandlers[kind], kind).toBe("function");
+  });
+
+  it("runs the Salesforce kinds only on the Salesforce lane", () => {
+    expect([...SALESFORCE_JOB_KINDS].sort()).toEqual(
+      ["sf_lead_create", "sf_lead_owner_sync", "rep_no_show_check", "rep_no_show_followup", "sf_rep_no_show_task"].sort(),
+    );
+    for (const kind of SALESFORCE_JOB_KINDS) {
+      expect(jobHandlers[kind], kind).toBeTypeOf("function");
+      expect(mainWorkerKinds, kind).not.toContain(kind);
+    }
+    for (const kind of DELTA_JOB_KINDS) expect(mainWorkerKinds).not.toContain(kind);
+    expect([...mainWorkerKinds, ...SALESFORCE_JOB_KINDS, ...DELTA_JOB_KINDS].sort()).toEqual(ALL_KINDS);
   });
 
   it("handles the kinds the reminders cron limits itself to", () => {

@@ -26,7 +26,7 @@ e2e: port 3109, database `btc_e2e_wp_i`, scripts in the scratchpad `launch-build
   `due + 24 h`, `no_lead`, `lead_pending`), `flagCategory(reason)`, `firstLateAction(changes, due)`
   (spec 6.7). Tests: `tests/unit/rep-no-show-precheck.test.ts`, one case per reason and the
   boundaries (created-at tolerance, 2-hour boundary, null `assigned_at`, defer limit).
-- [ ] **3. n8n payload builders.** `src/server/no-shows/lead-action-payloads.ts`:
+- [x] **3. n8n payload builders.** `src/server/no-shows/lead-action-payloads.ts`:
   `leadStatusRequest` (check and follow-up keys, `since` floored to the second, rep email and
   override Id), `createTaskRequest`, `clearTaskRequest`. Tests:
   `tests/unit/rep-no-show-payloads.test.ts` (every request passes `leadActionRequestSchema`,

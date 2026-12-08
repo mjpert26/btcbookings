@@ -73,7 +73,7 @@ e2e: port 3109, database `btc_e2e_wp_i`, scripts in the scratchpad `launch-build
   `tests/integration/rep-no-show-task.test.ts` (created, existing, converted, cleared, switch off,
   failures, create then clear and clear then create, `retry_sf_job` refuses a create for a cleared
   row).
-- [ ] **10. Clear and keep.** `clearRepNoShow()` and `keepRepNoShow()` in
+- [x] **10. Clear and keep.** `clearRepNoShow()` and `keepRepNoShow()` in
   `src/server/no-shows/rep-actions.ts` (spec 6.5): caller's row-level security, SQL functions,
   audit by mode in the same transaction, typed errors from the SQLSTATEs. Tests:
   `tests/integration/rep-no-show-actions.test.ts` (admin allowed; manager, team admin, active host

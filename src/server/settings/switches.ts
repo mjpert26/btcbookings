@@ -1,7 +1,7 @@
 import "server-only";
 import type { Db } from "@/server/db/client";
 import { env } from "@/server/env";
-import { integrationSettings } from "@/server/settings/integrations";
+import { IntegrationSettingUnavailableError, integrationSettings } from "@/server/settings/integrations";
 
 /**
  * Launch switches (spec section 12), set in Admin > Settings (group "Salesforce owner sync and
@@ -9,7 +9,9 @@ import { integrationSettings } from "@/server/settings/integrations";
  * no-show Task on, owner sync off, Lead Id match off.
  *
  * - launchSwitches(): through integrationSettings() (30-second cache). Use it in job handlers,
- *   cron routes and pages.
+ *   cron routes and pages. It throws IntegrationSettingUnavailableError while the switch values
+ *   in Admin > Settings cannot be read on this instance, so a job retries instead of acting on
+ *   a Vercel value or default that the panel may override.
  * - launchSwitchesIn(db): reads the plain values on `db` directly. Use it inside an open
  *   transaction (for example the swap transaction), so queuing never waits for a second pooled
  *   connection, the same reason bookingNotifyConfig() reads on its caller's connection. `db`
@@ -93,9 +95,19 @@ export function launchSwitchProblem(values: LaunchSwitchValues): string | null {
   return null;
 }
 
-/** The switches as integrationSettings() resolves them (Admin > Settings, else Vercel). */
+/**
+ * The switches as integrationSettings() resolves them (Admin > Settings, else Vercel).
+ *
+ * Throws IntegrationSettingUnavailableError (not a PermanentJobError, so jobs retry) when a
+ * switch is in IntegrationConfig.unavailable: no read of Admin > Settings has succeeded on
+ * this instance yet. A panel value wins over Vercel's, so neither the Vercel value nor the
+ * default is a reliable answer then, even when Vercel sets one. A page that only shows the
+ * switches can catch the error.
+ */
 export async function launchSwitches(opts: { fresh?: boolean } = {}): Promise<LaunchSwitches> {
   const cfg = await integrationSettings(opts);
+  const unavailable = LAUNCH_SWITCH_KEYS.find((key) => cfg.unavailable.includes(key));
+  if (unavailable) throw new IntegrationSettingUnavailableError(unavailable);
   return parseLaunchSwitches({
     REP_NO_SHOW_MODE: cfg.REP_NO_SHOW_MODE,
     REP_NO_SHOW_SINCE: cfg.REP_NO_SHOW_SINCE,

@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectTestDb, makeUser, truncateAll } from "../helpers/db";
-import { serviceTx, withUser, type Sql } from "@/server/db/client";
+import { serviceTx, setServiceClient, withUser, type Sql } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { resetEnvCache } from "@/server/env";
-import { resetIntegrationSettingsCache } from "@/server/settings/integrations";
+import { IntegrationSettingUnavailableError, resetIntegrationSettingsCache } from "@/server/settings/integrations";
 import { removeIntegrationSetting, setIntegrationSetting, SettingsError } from "@/server/settings/admin";
 import { launchSwitches, launchSwitchesIn } from "@/server/settings/switches";
 
@@ -31,6 +31,12 @@ async function adminSession(): Promise<SessionUser> {
 }
 
 const recent = () => new Date(Date.now() - 60 * 60 * 1000).toISOString();
+
+/** A service client whose connections are refused. */
+function refusingClient(): Sql {
+  const refuse = () => Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }));
+  return Object.assign(refuse, { begin: refuse }) as unknown as Sql;
+}
 
 describe("launch switches in Admin > Settings", () => {
   it("reads the deploy values when nothing is set", async () => {
@@ -93,6 +99,22 @@ describe("launch switches in Admin > Settings", () => {
     const inTx = await serviceTx((tx) => launchSwitchesIn(tx));
     expect(inTx).toMatchObject({ sfLeadOwnerSync: true, sfLeadIdMatch: true, repNoShowSfTask: false, repNoShowMode: "off" });
     expect(await launchSwitches({ fresh: true })).toEqual(inTx);
+  });
+
+  it("throws instead of falling back to Vercel while Admin > Settings cannot be read on a cold instance", async () => {
+    vi.stubEnv("SF_LEAD_OWNER_SYNC", "off");
+    resetEnvCache();
+    await sql`insert into app.integration_settings (key, is_secret, value_plain) values ('SF_LEAD_OWNER_SYNC', false, 'on')`;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    setServiceClient(refusingClient());
+    try {
+      await expect(launchSwitches()).rejects.toBeInstanceOf(IntegrationSettingUnavailableError);
+    } finally {
+      setServiceClient(sql);
+      warn.mockRestore();
+    }
+    // Once a read succeeds, the panel value wins over Vercel's.
+    expect((await launchSwitches({ fresh: true })).sfLeadOwnerSync).toBe(true);
   });
 
   it("refuses a non-admin's transaction, where the panel values cannot be read", async () => {

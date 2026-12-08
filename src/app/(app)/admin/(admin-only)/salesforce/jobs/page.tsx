@@ -158,11 +158,10 @@ export default async function SfJobsPage({ searchParams }: { searchParams: Promi
         <EmptyState title="No Salesforce jobs" description="Jobs appear when bookings are made on booking pages that send bookings to Salesforce, and when hosts change on pages that sync the Lead owner." />
       ) : (
         <Card>
-          <Table caption="Salesforce jobs" stickyActions>
+          <Table caption="Salesforce lead jobs" stickyActions>
             <THead>
               <TR>
                 <TH>Created</TH>
-                <TH>Kind</TH>
                 <TH>Booking</TH>
                 <TH>Status</TH>
                 <TH className="text-right">Attempts</TH>
@@ -216,8 +215,10 @@ function JobRow({ job: j, zone, invitee, eventType }: { job: SfJobView; zone: st
   const resultLines = laneJobResultLines(j.kind, j.result);
   return (
     <TR>
-      <TD className="whitespace-nowrap">{formatDateTime(new Date(j.createdAt), zone)}</TD>
-      <TD className="whitespace-nowrap">{SF_JOB_KIND_LABELS[j.kind]}</TD>
+      <TD className="whitespace-nowrap">
+        {formatDateTime(new Date(j.createdAt), zone)}
+        <div className="text-xs font-semibold text-navy">{SF_JOB_KIND_LABELS[j.kind]}</div>
+      </TD>
       <TD>
         {j.bookingId ? (
           <Link href={`/bookings/${j.bookingId}`} className="font-medium text-primary hover:underline">

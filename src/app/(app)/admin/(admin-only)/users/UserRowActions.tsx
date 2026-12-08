@@ -14,8 +14,8 @@ const ROLE_ORDER: Role[] = ["user", "manager", "admin"];
 
 /**
  * The actions of one Admin > Users row: one visible action (Sign in as for eligible users,
- * Reactivate for inactive users) and a More actions menu with Add time off, Salesforce user…
- * (the override dialog), the role changes (none for the last admin) and Deactivate…, which opens
+ * Reactivate for inactive users) and a More actions menu with Add time off, the role changes
+ * (none for the last admin), Salesforce user… (the override dialog) and Deactivate…, which opens
  * the confirmation dialog. The dialogs are rendered next to the menu, not inside its panel, so
  * closing the menu does not unmount them. The server actions check everything again
  * (requireAdmin(), last-admin lock, self-deactivation).
@@ -58,7 +58,6 @@ export function UserRowActions({
         panelClassName="w-56"
       >
         {user.isActive ? <MenuLink href={`/admin/time-off?user=${user.id}`}>Add time off</MenuLink> : null}
-        <MenuItem onSelect={() => setSfOpen(true)}>Salesforce user…</MenuItem>
         {lastAdmin
           ? null
           : ROLE_ORDER.filter((r) => r !== user.role).map((r) => (
@@ -66,6 +65,7 @@ export function UserRowActions({
                 Make {ROLE_LABEL[r].toLowerCase()}
               </MenuActionItem>
             ))}
+        <MenuItem onSelect={() => setSfOpen(true)}>Salesforce user…</MenuItem>
         {canDeactivate ? (
           <>
             <MenuSeparator />

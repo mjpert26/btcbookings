@@ -130,7 +130,7 @@ Contracts kept unchanged: `createOwnerSyncHandlers(deps?: OwnerSyncDeps)`, `owne
   "Salesforce jobs paused until <time>" (breakers read on the service connection), kind labels.
   Tests: `tests/integration/owner-sync-overview.test.ts`.
 
-- [ ] **F14. Internal e2e and final checks.**
+- [x] **F14. Internal e2e and final checks.**
   Files: `tests/e2e/owner-sync.internal.spec.ts` (new): per-page checkbox appears only for
   Assigned host; Salesforce user dialog sets and clears an override; the Salesforce jobs page
   filters by kind. Run `pnpm typecheck`, `pnpm lint`, `pnpm test:unit` and the integration files

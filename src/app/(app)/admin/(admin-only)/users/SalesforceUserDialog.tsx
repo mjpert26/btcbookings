@@ -42,18 +42,25 @@ export function SalesforceUserDialog({
           autoComplete="off"
           hint="Starts with 005; 15 or 18 characters. Saved as 18 characters."
         />
+        <input type="hidden" name="intent" value="save" />
         <div className="flex flex-wrap justify-end gap-2">
           <DialogCloseButton>Cancel</DialogCloseButton>
-          {sfUserId ? (
-            <SubmitButton name="intent" value="clear" variant="secondary" pendingLabel="Clearing…">
-              Clear override
-            </SubmitButton>
-          ) : null}
-          <SubmitButton name="intent" value="save" pendingLabel="Saving…">
-            Save
-          </SubmitButton>
+          <SubmitButton pendingLabel="Saving…">Save</SubmitButton>
         </div>
       </ActionForm>
+      {/* A form of its own, so that Enter in the field above always saves. */}
+      {sfUserId ? (
+        <ActionForm action={setSalesforceUserLinkAction} className="mt-4 flex flex-col gap-2 border-t border-border pt-4">
+          <input type="hidden" name="userId" value={userId} />
+          <input type="hidden" name="intent" value="clear" />
+          <p className="text-sm text-muted">Clearing the override makes BTC Scheduler look up this person&apos;s Salesforce user by email again.</p>
+          <div className="flex justify-end">
+            <SubmitButton variant="secondary" pendingLabel="Clearing…">
+              Clear override
+            </SubmitButton>
+          </div>
+        </ActionForm>
+      ) : null}
     </Dialog>
   );
 }

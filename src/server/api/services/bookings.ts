@@ -3,15 +3,16 @@ import { z } from "zod";
 import { service } from "@/server/db/client";
 import { loadBookingHistory, type BookingHistoryEntry } from "@/server/audit-log";
 import { decryptSecret } from "@/server/crypto/aes";
-import { sha256Hex } from "@/server/crypto/random";
 import { createBooking } from "@/server/booking/create";
 import { rescheduleByInvitee } from "@/server/booking/manage";
-import { cancelBookingAsHost } from "@/server/booking/host-actions";
 import { bookingOptions } from "@/server/booking/providers";
 import { loadEventTypeById } from "@/server/booking/load";
 import { BookingError, BookingNotFoundError, BookingValidationError, SlotTakenError } from "@/server/booking/types";
 import { ApiError, asCaller, inCallerContext, invalid, notFound, type Caller } from "@/server/api/context";
+import { apiIdempotencyKey } from "@/server/api/idempotency";
+import { EMPTY_NO_SHOW_INFO, loadBookingNoShows, noShowFilterSchema, noShowFilterSql, type BookingNoShowInfo } from "@/server/no-shows/summary";
 import { can } from "@/lib/permissions";
+import { salesforceIdSchema } from "@/lib/salesforce-id";
 
 const iso = z.iso.datetime({ offset: true });
 const uuid = z.string().uuid();
@@ -25,6 +26,13 @@ export const listBookingsSchema = z.object({
   eventTypeId: uuid.optional(),
   /** Only bookings where the caller is a host, even for managers and admins. */
   mine: z.boolean().optional(),
+  /**
+   * Bookings whose confirmed or requested Salesforce Lead is this one (15 or 18 characters).
+   * Any status unless `status` is given.
+   */
+  salesforceLeadId: salesforceIdSchema("00Q").optional(),
+  /** Bookings with an active merchant or rep no-show (rep rows in record mode: managers and admins only). */
+  noShow: noShowFilterSchema.optional(),
   limit: z.number().int().min(1).max(200).default(50),
   offset: z.number().int().min(0).max(10000).default(0),
 });
@@ -42,7 +50,10 @@ export type BookingSummary = {
   createdVia: string;
   importedFrom: string | null;
   createdAt: string;
-};
+  flaggedReason: string | null;
+  /** Admin-only (the API is admin-only). Never on public pages, manage pages, invitee emails or webhooks. */
+  salesforce: { leadId: string | null; requestedLeadId: string | null; leadStatus: string | null; matchedBy: string | null };
+} & BookingNoShowInfo;
 
 type Row = {
   id: string;
@@ -63,10 +74,15 @@ type Row = {
   created_via: string;
   import_source: string | null;
   created_at: Date;
+  flagged_reason: string | null;
+  sf_lead_id: string | null;
+  sf_lead_id_requested: string | null;
+  sf_lead_status: string | null;
+  sf_lead_matched_by: string | null;
   hosts: BookingSummary["hosts"];
 };
 
-function toSummary(r: Row): BookingSummary {
+function toSummary(r: Row, info: BookingNoShowInfo = EMPTY_NO_SHOW_INFO): BookingSummary {
   return {
     id: r.id,
     status: r.status,
@@ -80,8 +96,18 @@ function toSummary(r: Row): BookingSummary {
     createdVia: r.created_via,
     importedFrom: r.import_source,
     createdAt: r.created_at.toISOString(),
+    flaggedReason: r.flagged_reason,
+    salesforce: { leadId: r.sf_lead_id, requestedLeadId: r.sf_lead_id_requested, leadStatus: r.sf_lead_status, matchedBy: r.sf_lead_matched_by },
+    noShows: info.noShows,
+    repNoShowCheck: info.repNoShowCheck,
   };
 }
+
+/** Booking columns every summary query selects (alias b for app.bookings, et, t). */
+const SUMMARY_COLUMNS = `b.id, b.status::text as status, b.start_at, b.end_at, b.language, b.event_type_id, et.name as event_type_name,
+  t.name as team_name, b.invitee_name, b.invitee_email::text as invitee_email, b.invitee_phone, b.invitee_timezone,
+  b.location_type::text as location_type, b.location_detail, b.online_meeting_url, b.created_via, b.import_source, b.created_at,
+  b.flagged_reason, b.sf_lead_id, b.sf_lead_id_requested, b.sf_lead_status, b.sf_lead_matched_by`;
 
 /** Bookings the caller may see (agents: their own; managers and admins: all), soonest first. */
 export async function listBookings(caller: Caller, raw: z.input<typeof listBookingsSchema>): Promise<BookingSummary[]> {
@@ -91,9 +117,7 @@ export async function listBookings(caller: Caller, raw: z.input<typeof listBooki
   const mineOnly = q.mine || !can(caller.user.role, "bookings.read_all");
   return asCaller(caller, async (tx) => {
     const rows = await tx<Row[]>`
-      select b.id, b.status::text as status, b.start_at, b.end_at, b.language, b.event_type_id, et.name as event_type_name,
-             t.name as team_name, b.invitee_name, b.invitee_email::text as invitee_email, b.invitee_phone, b.invitee_timezone,
-             b.location_type::text as location_type, b.location_detail, b.online_meeting_url, b.created_via, b.import_source, b.created_at,
+      select ${tx.unsafe(SUMMARY_COLUMNS)},
              coalesce((
                select json_agg(json_build_object('userId', u.id, 'name', u.name, 'email', u.email, 'role', bh.role, 'active', bh.active) order by bh.role, u.name)
                from app.booking_hosts bh join app.users u on u.id = bh.user_id
@@ -107,11 +131,14 @@ export async function listBookings(caller: Caller, raw: z.input<typeof listBooki
         ${q.to ? tx`and b.start_at < ${q.to}` : tx``}
         ${q.status ? tx`and b.status = ${q.status}` : tx``}
         ${q.eventTypeId ? tx`and b.event_type_id = ${q.eventTypeId}` : tx``}
+        ${q.salesforceLeadId ? tx`and (b.sf_lead_id = ${q.salesforceLeadId} or b.sf_lead_id_requested = ${q.salesforceLeadId})` : tx``}
+        ${noShowFilterSql(tx, q.noShow)}
         ${mineOnly ? tx`and exists (select 1 from app.booking_hosts mh where mh.booking_id = b.id and mh.user_id = ${caller.user.id} and mh.reassigned_at is null)` : tx``}
       order by b.start_at, b.id
       limit ${q.limit} offset ${q.offset}
     `;
-    return rows.map(toSummary);
+    const info = await loadBookingNoShows(tx, rows.map((r) => r.id));
+    return rows.map((r) => toSummary(r, info.get(r.id)));
   });
 }
 
@@ -128,9 +155,7 @@ export async function getBooking(caller: Caller, id: string): Promise<BookingDet
   if (!uuid.safeParse(id).success) throw notFound("Booking");
   const detail = await asCaller(caller, async (tx) => {
     const [row] = await tx<(Row & { cancel_reason: string | null; cancelled_by: string | null; rescheduled_from_id: string | null })[]>`
-      select b.id, b.status::text as status, b.start_at, b.end_at, b.language, b.event_type_id, et.name as event_type_name,
-             t.name as team_name, b.invitee_name, b.invitee_email::text as invitee_email, b.invitee_phone, b.invitee_timezone,
-             b.location_type::text as location_type, b.location_detail, b.online_meeting_url, b.created_via, b.import_source, b.created_at,
+      select ${tx.unsafe(SUMMARY_COLUMNS)},
              b.cancel_reason, b.cancelled_by, b.rescheduled_from_id,
              coalesce((
                select json_agg(json_build_object('userId', u.id, 'name', u.name, 'email', u.email, 'role', bh.role, 'active', bh.active) order by bh.role, u.name)
@@ -150,12 +175,13 @@ export async function getBooking(caller: Caller, id: string): Promise<BookingDet
       order by q.position nulls last, a.question_key
     `;
     const history = await loadBookingHistory(tx, id);
-    return { row, answers, history };
+    const info = (await loadBookingNoShows(tx, [id])).get(id);
+    return { row, answers, history, info };
   });
   if (!detail) throw notFound("Booking");
-  const { row, answers, history } = detail;
+  const { row, answers, history, info } = detail;
   return {
-    ...toSummary(row),
+    ...toSummary(row, info),
     answers: answers.map((a) => ({ key: a.key, label: a.label ? (a.label[row.language] ?? a.label.en ?? Object.values(a.label)[0] ?? null) : null, value: a.value })),
     cancelReason: row.cancel_reason,
     cancelledBy: row.cancelled_by,
@@ -185,15 +211,6 @@ export const scheduleSchema = z.object({
   answers: z.record(z.string(), z.unknown()).optional(),
   idempotencyKey: z.string().min(8).max(100).optional(),
 });
-
-/**
- * Scopes a caller's idempotency key to that caller. The booking engine accepts only
- * [A-Za-z0-9_-]{8,100}, while API callers may send any 8-100 character string, so the
- * scoped key is a hash: "api_" plus the hex SHA-256 of "<user id>:<key>".
- */
-function apiIdempotencyKey(caller: Caller, key: string | undefined): string | null {
-  return key ? `api_${sha256Hex(`${caller.user.id}:${key}`)}` : null;
-}
 
 function mapBookingError(err: unknown): never {
   if (err instanceof BookingValidationError) throw new ApiError(400, "invalid_request", "The booking request is invalid.", { fields: err.fieldErrors });
@@ -230,7 +247,7 @@ export async function scheduleBooking(caller: Caller, raw: unknown): Promise<Boo
           smsConsent: v.invitee.smsConsent === true,
           timezone: v.invitee.timezone,
           answers: v.answers,
-          idempotencyKey: apiIdempotencyKey(caller, v.idempotencyKey),
+          idempotencyKey: apiIdempotencyKey(caller.user.id, v.idempotencyKey),
         },
         // The engine writes the booking.create audit entry in its own transaction.
         { ...bookingOptions(), createdVia: caller.via === "mcp" ? "mcp" : "api", actorUserId: caller.user.id },
@@ -252,10 +269,9 @@ async function getBookingAsService(caller: Caller, id: string): Promise<BookingD
     return await getBooking(caller, id);
   } catch (err) {
     if (!(err instanceof ApiError) || err.status !== 404) throw err;
-    const [row] = await service()<Row[]>`
-      select b.id, b.status::text as status, b.start_at, b.end_at, b.language, b.event_type_id, et.name as event_type_name,
-             t.name as team_name, b.invitee_name, b.invitee_email::text as invitee_email, b.invitee_phone, b.invitee_timezone,
-             b.location_type::text as location_type, b.location_detail, b.online_meeting_url, b.created_via, b.import_source, b.created_at,
+    const sql = service();
+    const [row] = await sql<Row[]>`
+      select ${sql.unsafe(SUMMARY_COLUMNS)},
              '[]'::json as hosts
       from app.bookings b join app.event_types et on et.id = b.event_type_id left join app.teams t on t.id = et.team_id
       where b.id = ${id}
@@ -263,18 +279,6 @@ async function getBookingAsService(caller: Caller, id: string): Promise<BookingD
     if (!row) throw notFound("Booking");
     return { ...toSummary(row), answers: [], cancelReason: null, cancelledBy: null, rescheduledFromId: null, history: [] };
   }
-}
-
-export async function cancelBooking(caller: Caller, id: string, reason: string | null): Promise<BookingDetail> {
-  if (!uuid.safeParse(id).success) throw notFound("Booking");
-  const r = (reason ?? "").trim().slice(0, 500) || null;
-  const res = await inCallerContext(caller, () => cancelBookingAsHost(caller.user.id, id, r));
-  if (!res.ok) {
-    if (res.reason === "not_found") throw notFound("Booking");
-    if (res.reason === "imported") throw new ApiError(409, "imported", "This booking was imported from Calendly. Cancel or reschedule it in Calendly.");
-    throw new ApiError(409, "not_cancellable", "This booking can no longer be cancelled.");
-  }
-  return getBooking(caller, id);
 }
 
 /**

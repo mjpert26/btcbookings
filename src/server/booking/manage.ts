@@ -229,6 +229,7 @@ export async function rescheduleByInvitee(
               rescheduledFromId: old.id,
               sfLeadId: old.sf_lead_id,
               sfLeadStatus: old.sf_lead_status,
+              sfLeadIdRequested: old.sf_lead_id_requested,
             });
             await insertBookingHosts(sp, bookingId, hosts, range);
             await sp`

@@ -1,5 +1,5 @@
 import { apiRoute, readJsonBody } from "@/server/api/http";
-import { cancelBooking } from "@/server/api/services/bookings";
+import { cancelBooking } from "@/server/api/services/booking-cancel";
 
 export const dynamic = "force-dynamic";
 

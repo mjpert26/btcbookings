@@ -234,6 +234,8 @@ export async function insertBooking(
     rescheduledFromId?: string | null;
     sfLeadId?: string | null;
     sfLeadStatus?: string | null;
+    /** The Lead Id an admin's API booking supplied (18 characters); copied on reschedule. */
+    sfLeadIdRequested?: string | null;
     createdVia?: "public" | "api" | "mcp" | "reschedule";
   },
 ): Promise<void> {
@@ -243,13 +245,13 @@ export async function insertBooking(
       id, event_type_id, language, status, start_at, end_at, invitee_name, invitee_email,
       invitee_phone, invitee_timezone, location_type, location_detail, manage_token_hash,
       manage_token_enc, idempotency_key, rescheduled_from_id, sf_lead_id, sf_lead_status, created_via,
-      sms_consent_at
+      sms_consent_at, sf_lead_id_requested
     ) values (
       ${b.id}, ${et.id}, ${et.language}, 'confirmed', ${new Date(b.startMs)}, ${new Date(b.endMs)},
       ${b.name}, ${b.email}, ${b.phone}, ${b.timezone}, ${et.location_type}, ${et.location_detail},
       ${b.tokenHash}, ${b.tokenEnc}, ${b.idempotencyKey}, ${b.rescheduledFromId ?? null},
       ${b.sfLeadId ?? null}, ${b.sfLeadStatus ?? null}, ${b.createdVia ?? (b.rescheduledFromId ? "reschedule" : "public")},
-      ${b.smsConsentAt ?? null}
+      ${b.smsConsentAt ?? null}, ${b.sfLeadIdRequested ?? null}
     )
   `;
 }

@@ -4,33 +4,13 @@ import { env } from "@/server/env";
 import { listBookingsSchema, scheduleSchema } from "@/server/api/services/bookings";
 import { createEventTypeSchema, listEventTypesSchema, slotsQuerySchema, updateEventTypeSchema } from "@/server/api/services/eventTypes";
 import { createUserSchema, listAuditSchema, listUsersSchema, updateUserSchema } from "@/server/api/services/directory";
+import { errors, idParam, json, ok, queryParams, schema } from "@/server/api/openapi-helpers";
+import { hostSwapPaths } from "@/server/api/openapi-host-swap";
+import { timeOffPaths } from "@/server/api/openapi-time-off";
+import { merchantNoShowPaths } from "@/server/api/openapi-merchant-no-show";
+import { repNoShowPaths } from "@/server/api/openapi-rep-no-show";
 
 /** OpenAPI 3.1 description of /api/v1, generated from the same zod schemas the endpoints validate with. */
-
-function schema(s: z.ZodType): Record<string, unknown> {
-  const out = z.toJSONSchema(s, { io: "input", unrepresentable: "any" }) as Record<string, unknown>;
-  delete out.$schema;
-  return out;
-}
-
-function queryParams(s: z.ZodObject): Record<string, unknown>[] {
-  return Object.entries(s.shape).map(([name, field]) => ({ name, in: "query", required: false, schema: schema(field as z.ZodType) }));
-}
-
-const idParam = (name: string, what: string) => ({ name, in: "path", required: true, description: `${what} id`, schema: { type: "string", format: "uuid" } });
-const json = (s: z.ZodType) => ({ required: true, content: { "application/json": { schema: schema(s) } } });
-const ok = (description: string) => ({
-  description,
-  content: { "application/json": { schema: { type: "object", properties: { data: {} } } } },
-});
-const errors = {
-  "400": { $ref: "#/components/responses/Error" },
-  "401": { $ref: "#/components/responses/Error" },
-  "403": { $ref: "#/components/responses/Error" },
-  "404": { $ref: "#/components/responses/Error" },
-  "409": { $ref: "#/components/responses/Error" },
-  "429": { $ref: "#/components/responses/Error" },
-};
 
 export function openApiDocument() {
   const question = schema(
@@ -152,6 +132,11 @@ export function openApiDocument() {
           responses: { "200": ok("Import report"), "413": { $ref: "#/components/responses/Error" }, ...errors },
         },
       },
+      // Launch APIs: one module per work package, so packages never edit this file.
+      ...hostSwapPaths(),
+      ...timeOffPaths(),
+      ...merchantNoShowPaths(),
+      ...repNoShowPaths(),
     },
   };
 }

@@ -1,8 +1,14 @@
 import "server-only";
 import { z } from "zod";
-import { can, type Capability } from "@/lib/permissions";
+import { can } from "@/lib/permissions";
 import type { Caller } from "@/server/api/context";
-import { cancelBooking, getBooking, listBookings, listBookingsSchema, rescheduleBooking, scheduleBooking, scheduleSchema } from "@/server/api/services/bookings";
+import { DESTRUCTIVE, id, READ, tool, WRITE, type ToolDef } from "@/server/mcp/tool-def";
+import { HOST_SWAP_TOOLS } from "@/server/mcp/tools-host-swap";
+import { TIME_OFF_TOOLS } from "@/server/mcp/tools-time-off";
+import { MERCHANT_NO_SHOW_TOOLS } from "@/server/mcp/tools-merchant-no-show";
+import { REP_NO_SHOW_TOOLS } from "@/server/mcp/tools-rep-no-show";
+import { getBooking, listBookings, listBookingsSchema, rescheduleBooking, scheduleBooking, scheduleSchema } from "@/server/api/services/bookings";
+import { cancelBooking } from "@/server/api/services/booking-cancel";
 import {
   availableSlots,
   changeQuestions,
@@ -38,17 +44,8 @@ import {
  * capability the caller's role lacks are not listed and are refused if called.
  */
 
-export type ToolDef = {
-  name: string;
-  title: string;
-  description: string;
-  input: z.ZodType;
-  capability?: Capability;
-  annotations: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
-  run: (caller: Caller, args: never) => Promise<unknown>;
-};
+export type { ToolDef };
 
-const id = (what: string) => z.string().uuid().describe(`${what} id (UUID)`);
 const questionSchema = z.object({
   key: z.string().describe("Lowercase key, letters, numbers and underscores, starting with a letter"),
   type: z.enum(["text", "textarea", "phone", "email", "dropdown", "checkbox"]),
@@ -56,14 +53,6 @@ const questionSchema = z.object({
   required: z.boolean().optional(),
   options: z.array(z.object({ value: z.string(), label: z.object({ en: z.string().optional(), es: z.string().optional() }) })).optional().describe("Dropdown options"),
 });
-
-function tool<S extends z.ZodType>(def: Omit<ToolDef, "input" | "run"> & { input: S; run: (caller: Caller, args: z.output<S>) => Promise<unknown> }): ToolDef {
-  return def as unknown as ToolDef;
-}
-
-const READ = { readOnlyHint: true, openWorldHint: false };
-const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
-const DESTRUCTIVE = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
 
 export const TOOLS: ToolDef[] = [
   tool({
@@ -277,6 +266,11 @@ export const TOOLS: ToolDef[] = [
     annotations: READ,
     run: (caller, args) => listAudit(caller, args),
   }),
+  // Launch APIs: one module per work package, so packages never edit this list.
+  ...HOST_SWAP_TOOLS,
+  ...TIME_OFF_TOOLS,
+  ...MERCHANT_NO_SHOW_TOOLS,
+  ...REP_NO_SHOW_TOOLS,
 ];
 
 export function toolsFor(caller: Caller): ToolDef[] {

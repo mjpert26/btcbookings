@@ -42,6 +42,9 @@ const filterSchema = z.object({
   eventType: z.string().uuid().optional().catch(undefined),
   status: z.enum(STATUSES).optional().catch(undefined),
   noShow: noShowFilterSchema.optional().catch(undefined),
+  /** The current primary host (links from /admin/no-shows). */
+  host: z.string().uuid().optional().catch(undefined),
+  team: z.string().uuid().optional().catch(undefined),
   page: z.coerce.number().int().min(1).max(1000).catch(1),
 });
 
@@ -93,7 +96,7 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
   const noShowOptions = NO_SHOW_OPTIONS.filter((o) => readAllBookings || !o.readAllOnly);
   const noShow = noShowOptions.some((o) => o.value === f.noShow) ? f.noShow : undefined;
 
-  const { rows, eventTypes, total } = await withSessionUser(user, async (tx) => {
+  const { rows, eventTypes, total, hostName, teamName } = await withSessionUser(user, async (tx) => {
     const where = tx`
       where ${upcoming ? tx`b.end_at >= now()` : tx`b.end_at < now()`}
         ${fromAt ? tx`and b.start_at >= ${fromAt}` : tx``}
@@ -101,6 +104,15 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
         ${f.eventType ? tx`and b.event_type_id = ${f.eventType}` : tx``}
         ${f.status ? tx`and b.status = ${f.status}` : tx``}
         ${noShowFilterSql(tx, noShow)}
+        ${
+          f.host
+            ? tx`and exists (
+                select 1 from app.booking_hosts hf
+                where hf.booking_id = b.id and hf.user_id = ${f.host} and hf.role = 'primary' and hf.reassigned_at is null
+              )`
+            : tx``
+        }
+        ${f.team ? tx`and exists (select 1 from app.event_types tf where tf.id = b.event_type_id and tf.team_id = ${f.team})` : tx``}
     `;
     const rows = await tx<Row[]>`
       select b.id, b.start_at, b.end_at, b.status, b.invitee_name, b.invitee_email, b.language,
@@ -144,16 +156,23 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
       }
       order by et.name, et.language
     `;
-    return { rows, eventTypes, total: n };
+    // Names for the filter chips. Users and teams are readable by every signed-in user.
+    const [hostName] = f.host ? await tx<{ name: string }[]>`select name from app.users where id = ${f.host}` : [];
+    const [teamName] = f.team ? await tx<{ name: string }[]>`select name from app.teams where id = ${f.team}` : [];
+    return { rows, eventTypes, total: n, hostName: hostName?.name ?? null, teamName: teamName?.name ?? null };
   });
 
   const qs = (over: Record<string, string | undefined>) => {
     const p = new URLSearchParams();
-    const merged = { tab: f.tab, from: f.from, to: f.to, eventType: f.eventType, status: f.status, noShow, ...over };
+    const merged = { tab: f.tab, from: f.from, to: f.to, eventType: f.eventType, status: f.status, noShow, host: f.host, team: f.team, ...over };
     for (const [k, v] of Object.entries(merged)) if (v) p.set(k, v);
     return `/bookings?${p.toString()}`;
   };
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const chips = [
+    f.host ? { key: "host", label: "Primary host", value: hostName ?? "Unknown user", removeHref: qs({ host: undefined, page: undefined }) } : null,
+    f.team ? { key: "team", label: "Team", value: teamName ?? "Unknown team", removeHref: qs({ team: undefined, page: undefined }) } : null,
+  ].filter((c) => c !== null);
 
   return (
     <>
@@ -168,6 +187,8 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
 
       <form method="get" action="/bookings" className="mb-4 grid grid-cols-1 gap-3 rounded-brand border border-border bg-surface p-4 sm:grid-cols-2 lg:grid-cols-3 lg:items-end 2xl:grid-cols-6" aria-label="Filter bookings">
         <input type="hidden" name="tab" value={f.tab} />
+        {f.host ? <input type="hidden" name="host" value={f.host} /> : null}
+        {f.team ? <input type="hidden" name="team" value={f.team} /> : null}
         <Input label="From" type="date" name="from" defaultValue={f.from} />
         <Input label="To" type="date" name="to" defaultValue={f.to} />
         <Select
@@ -194,6 +215,21 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
           </ButtonLink>
         </div>
       </form>
+
+      {chips.length ? (
+        <ul aria-label="More filters" className="mb-4 flex flex-wrap gap-2">
+          {chips.map((c) => (
+            <li key={c.key} className="inline-flex items-center gap-2 rounded-full bg-surface px-3 py-1 text-sm text-ink ring-1 ring-inset ring-border">
+              <span>
+                {c.label}: <span className="font-semibold text-navy">{c.value}</span>
+              </span>
+              <Link href={c.removeHref} className="font-semibold text-primary hover:underline">
+                Remove<span className="sr-only"> filter {c.label}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : null}
 
       {rows.length === 0 ? (
         <EmptyState title={upcoming ? "No upcoming bookings" : "No past bookings"} description="Try changing the filters, or share your booking page." />

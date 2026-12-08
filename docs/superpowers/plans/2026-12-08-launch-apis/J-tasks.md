@@ -32,7 +32,7 @@ Each task is one test-first cycle and one commit. Tests run against `btc_test_wp
   host's and team admin's HTML never mentions a record-mode row; rendering enqueues no job and
   writes no audit entry. Spec 6.6, A16.
 
-- [ ] **4. Primary host and team filters on the bookings list.** `host` (primary host, current
+- [x] **4. Primary host and team filters on the bookings list.** `host` (primary host, current
   row) and `team` query parameters so the report rows can link to the filtered list; shown as
   removable chips and kept by the filter form, `qs()` and pagination. RLS still limits the rows.
   Files: `src/app/(app)/bookings/page.tsx`. Tests in `bookings-no-show-list.test.ts`: host filter

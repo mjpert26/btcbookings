@@ -304,3 +304,57 @@ describe("No-show badge", () => {
     expect(await sql`select id from app.audit_log where action not like 'user.impersonate%'`).toEqual([]);
   });
 });
+
+describe("Primary host and team filters", () => {
+  it("lists the bookings whose current primary host is the given user, not co-hosted or reassigned-away ones", async () => {
+    const w = await noShowWorld();
+    const start = new Date(Date.now() - 2 * DAY);
+    const end = new Date(start.getTime() + HOUR / 2);
+    await makeBooking(sql, {
+      eventTypeId: w.teamPage.id,
+      hosts: [{ userId: w.tia.id }, { userId: w.ana.id, role: "collective" }],
+      start,
+      end,
+      inviteeName: "Cora Cohost",
+    });
+    const later = new Date(start.getTime() + 2 * HOUR);
+    const moved = await makeBooking(sql, { eventTypeId: w.teamPage.id, hosts: [{ userId: w.ana.id }], start: later, end: new Date(later.getTime() + HOUR / 2), inviteeName: "Rex Reassigned" });
+    await sql`update app.booking_hosts set reassigned_at = now(), active = false where booking_id = ${moved}`;
+    await sql`insert into app.booking_hosts (booking_id, user_id, role, blocked_range, active) values (${moved}, ${w.tia.id}, 'primary', tstzrange(${later}, ${new Date(later.getTime() + HOUR / 2)}), true)`;
+
+    expect(invitees(await bookingsAs(w.admin.id, { tab: "past", host: w.ana.id }))).toEqual(TEAM_PAST);
+    expect(invitees(await bookingsAs(w.admin.id, { tab: "past", host: w.tia.id }))).toEqual(["Cora Cohost", "Rex Reassigned"]);
+    expect(invitees(await bookingsAs(w.mara.id, { tab: "past", host: w.ana.id, noShow: "rep" }))).toEqual(["Nora Notify", "Rita Record"]);
+    expect(invitees(await bookingsAs(w.admin.id, { tab: "past", team: w.team.id }))).toEqual([...TEAM_PAST, "Cora Cohost", "Rex Reassigned"].sort());
+    expect(invitees(await bookingsAs(w.admin.id, { tab: "past", team: w.team.id, host: w.olivia.id }))).toEqual([]);
+  });
+
+  it("still applies row-level security: other people's bookings stay hidden", async () => {
+    const w = await noShowWorld();
+    expect(invitees(await bookingsAs(w.olivia.id, { tab: "past", host: w.ana.id }))).toEqual([]);
+    expect(invitees(await bookingsAs(w.olivia.id, { tab: "past", team: w.team.id }))).toEqual([]);
+    expect(invitees(await bookingsAs(w.ana.id, { tab: "past", host: w.olivia.id }))).toEqual([]);
+    expect(invitees(await bookingsAs(w.uma.id, { tab: "past", host: w.ana.id }))).toEqual([]);
+  });
+
+  it("shows each filter as a chip with a link that removes it, and keeps it in the form and links", async () => {
+    const w = await noShowWorld();
+    const html = await bookingsAs(w.admin.id, { tab: "past", host: w.ana.id, team: w.team.id, noShow: "rep" });
+    const chips = html.match(/<ul[^>]*aria-label="More filters"[^>]*>([\s\S]*?)<\/ul>/);
+    expect(chips).not.toBeNull();
+    expect(text(chips![1])).toBe("Primary host: Ana Lopez Remove filter Primary host Team: Funding Advisors Remove filter Team");
+    expect(chips![1]).toContain(`href="/bookings?tab=past&amp;noShow=rep&amp;team=${w.team.id}"`);
+    expect(chips![1]).toContain(`href="/bookings?tab=past&amp;noShow=rep&amp;host=${w.ana.id}"`);
+    expect(html).toContain(`<input type="hidden" name="host" value="${w.ana.id}"/>`);
+    expect(html).toContain(`<input type="hidden" name="team" value="${w.team.id}"/>`);
+    expect(html).toContain(`href="/bookings?tab=upcoming&amp;noShow=rep&amp;host=${w.ana.id}&amp;team=${w.team.id}"`);
+  });
+
+  it("ignores values that are not ids, and shows no chips without these filters", async () => {
+    const w = await noShowWorld();
+    const html = await bookingsAs(w.admin.id, { tab: "past", host: "ana", team: "1; drop table x" });
+    expect(invitees(html)).toEqual(ALL_PAST);
+    expect(html).not.toContain('aria-label="More filters"');
+    expect(html).not.toContain('name="host"');
+  });
+});

@@ -1,5 +1,5 @@
 import "server-only";
-import { service, type Sql } from "@/server/db/client";
+import { service, type Db, type Sql } from "@/server/db/client";
 import { DeferJobError, PermanentJobError, type JobContext, type JobHandler, type JobRow } from "@/server/jobs/types";
 import { writeBookingAudit } from "@/server/booking/audit";
 import type { LeadActionDeps } from "@/server/salesforce/n8n-client";
@@ -7,7 +7,8 @@ import type { OwnerSyncJobResult } from "@/server/salesforce/lane-results";
 import { OWNER_SYNC_JOB_KIND, ownerSyncPayloadSchema } from "@/server/salesforce/owner-sync-jobs";
 import { ownerSyncAuditAfter, skippedOwnerSync, type OwnerSyncContext } from "@/server/salesforce/owner-sync-payload";
 import { getEffectiveSfSettings } from "@/server/salesforce/settings";
-import { SF_LEAD_JOB_KIND } from "@/server/salesforce/jobs";
+import { chainProtectedLeadId, predecessorChain, SF_LEAD_JOB_KIND, type ChainEntry } from "@/server/salesforce/jobs";
+import { normalizeSalesforceId } from "@/lib/salesforce-id";
 import { launchSwitchesIn } from "@/server/settings/switches";
 
 /**
@@ -23,6 +24,7 @@ import { launchSwitchesIn } from "@/server/settings/switches";
  *   4. an sf_lead_create job of the booking is open             DeferJobError, 5 minutes
  *   5. no sf_lead_id                                            skipped: no_lead
  *   6. owner mode / per-page setting                            skipped: owner_mode / page_setting_off
+ *   7. partner protection of the Lead (protectedLeadIdFor)      skipped: partner_protected
  *
  * "Open" means pending, failed (waiting to retry) or running. Every final outcome is stored as
  * the job result and, in the same transaction, as one system booking.salesforce_owner entry
@@ -75,6 +77,39 @@ async function leadJobOpen(sql: Sql, bookingId: string): Promise<boolean> {
     limit 1
   `;
   return rows.length > 0;
+}
+
+/**
+ * The Lead whose owner the partner duplicate check protected for this booking (spec 3.3 step 7):
+ * the booking's own latest first-booking sf_lead_create job, when its result protected a Lead
+ * (status updated, partnerCheck.kind lead_recent on that same Lead); otherwise the Lead the
+ * first booking of its reschedule chain protected (chainProtectedLeadId). Evaluated when the
+ * owner sync runs, after the lead job has finished (step 4).
+ */
+export async function protectedLeadIdFor(sql: Db, bookingId: string): Promise<string | null> {
+  const [own] = await sql<ChainEntry[]>`
+    select b.id as booking_id, 0 as depth, b.sf_lead_id, b.sf_lead_status,
+           j.id as job_id, j.status::text as job_status, j.payload as job_payload, j.result as job_result
+    from app.bookings b
+    join lateral (
+      select x.id, x.status, x.payload, x.result from app.jobs x
+      where x.kind = ${SF_LEAD_JOB_KIND} and x.booking_id = b.id
+        and x.payload -> 'isReschedule' is distinct from 'true'::jsonb
+      order by x.created_at desc, x.id desc
+      limit 1
+    ) j on true
+    where b.id = ${bookingId}
+  `;
+  const ownLead = own ? chainProtectedLeadId([own]) : null;
+  if (ownLead) return ownLead;
+  return chainProtectedLeadId(await predecessorChain(sql, bookingId));
+}
+
+/** Two Lead Ids name the same Lead (15 or 18 characters). */
+function sameLead(a: string, b: string): boolean {
+  const x = normalizeSalesforceId(a, "00Q");
+  const y = normalizeSalesforceId(b, "00Q");
+  return x !== null && y !== null ? x === y : a === b;
 }
 
 /**
@@ -144,6 +179,10 @@ export function createOwnerSyncHandlers(deps: OwnerSyncDeps = {}): Record<string
     if (!settings) return skip("page_setting_off");
     if (settings.owner_mode !== "assigned_host") return skip("owner_mode");
     if (!settings.sync_owner_on_host_change) return skip("page_setting_off");
+
+    // 7. Partner protection, re-evaluated now that the lead job has finished.
+    const protectedLead = await protectedLeadIdFor(sql, p.bookingId);
+    if (protectedLead && sameLead(protectedLead, booking.sf_lead_id)) return skip("partner_protected");
 
     throw new DeferJobError("The change_owner request is not available in this build", 3600);
   };

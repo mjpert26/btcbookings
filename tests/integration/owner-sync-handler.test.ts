@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { connectTestDb, truncateAll } from "../helpers/db";
+import { makeBooking } from "../helpers/booking-fixtures";
 import {
   jobState,
+  LEAD,
   leadJob,
   noFetch,
   ownerAuditEntries,
@@ -171,5 +173,60 @@ describe("owner sync handler before n8n", () => {
     const { handlers: h } = handlers();
     expect(await runJob(sql, h, j.id)).toBe("dead");
     expect((await jobState(sql, j.id)).last_error).toMatch(/Invalid sf_lead_owner_sync payload/);
+  });
+});
+
+const protects = (leadId: string) => ({ status: "updated", leadId, partnerCheck: { kind: "lead_recent", recordType: "lead", recordId: leadId } });
+
+/** A booking rescheduled from an earlier one, both on the same page and host. */
+async function rescheduledPair(firstResult: Record<string, unknown>) {
+  const f = await ownerSyncBooking(sql);
+  await sql`update app.bookings set status = 'rescheduled' where id = ${f.bookingId}`;
+  await sql`update app.booking_hosts set active = false where booking_id = ${f.bookingId}`;
+  await leadJob(sql, f.bookingId, "succeeded", { result: firstResult, createdAt: new Date(Date.now() - 60_000) });
+  const start = new Date(Date.now() + 2 * 86_400_000);
+  const next = await makeBooking(sql, { eventTypeId: f.eventTypeId, hosts: [{ userId: f.host.id }], start, end: new Date(start.getTime() + 1_800_000) });
+  await sql`update app.bookings set rescheduled_from_id = ${f.bookingId}, sf_lead_id = ${LEAD}, sf_lead_status = 'updated' where id = ${next}`;
+  await leadJob(sql, next, "succeeded", {
+    payload: { bookingId: next, isReschedule: true },
+    result: { status: "updated", leadId: LEAD, isReschedule: true },
+  });
+  return { first: f.bookingId, next };
+}
+
+describe("owner sync handler: partner protection at run time", () => {
+  it("keeps the owner of the Lead the booking's own lead job protected", async () => {
+    const f = await ownerSyncBooking(sql);
+    await leadJob(sql, f.bookingId, "succeeded", { result: protects(LEAD) });
+    const jobId = await ownerSyncJob(sql, f.bookingId);
+    await expectSkipped(jobId, f.bookingId, "partner_protected");
+  });
+
+  it("compares 15- and 18-character Lead Ids", async () => {
+    const f = await ownerSyncBooking(sql, { sfLeadId: LEAD.slice(0, 15) });
+    await leadJob(sql, f.bookingId, "succeeded", { result: protects(LEAD) });
+    const jobId = await ownerSyncJob(sql, f.bookingId);
+    await expectSkipped(jobId, f.bookingId, "partner_protected");
+  });
+
+  it("uses the protection of the first booking for a rescheduled booking", async () => {
+    const { next } = await rescheduledPair(protects(LEAD));
+    const jobId = await ownerSyncJob(sql, next);
+    await expectSkipped(jobId, next, "partner_protected");
+  });
+
+  it("waits for a pending lead job, then honours the protection it records", async () => {
+    const f = await ownerSyncBooking(sql, { sfLeadId: null });
+    const lead = await leadJob(sql, f.bookingId, "pending");
+    // The swap happens while the lead job is still pending.
+    const jobId = await ownerSyncJob(sql, f.bookingId);
+    const { n, handlers: h } = handlers();
+    expect(await runJob(sql, h, jobId)).toBe("retried");
+    expect(n.calls).toBe(0);
+    // The lead job matches the partner's recent Lead and keeps its owner.
+    await sql`update app.jobs set status = 'succeeded', result = ${sql.json(protects(LEAD))} where id = ${lead}`;
+    await sql`update app.bookings set sf_lead_id = ${LEAD}, sf_lead_status = 'updated' where id = ${f.bookingId}`;
+    await sql`update app.jobs set run_at = now() where id = ${jobId}`;
+    await expectSkipped(jobId, f.bookingId, "partner_protected");
   });
 });

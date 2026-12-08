@@ -9,7 +9,9 @@ import { makeBooking, makeIndividualEventType, makeTeamEventType } from "./booki
 /** Fixtures of the owner sync tests (work package F). */
 
 export const LEAD = "00Q5e00000AbCdEEAV";
-export const OTHER_LEAD = "00Q5e00000ZyXwVEAX";
+export const OTHER_LEAD = "00Q5e00000ZyXwVEAV";
+export const NEW_OWNER_SF = "005Vy00000TpHNtIAN";
+export const OLD_OWNER_SF = "005Vy00000TpHNuIAN";
 
 export async function ownerSyncSwitch(sql: Sql, value: "on" | "off" = "on"): Promise<void> {
   await sql`
@@ -152,4 +154,45 @@ export function noFetch(): { fetch: typeof fetch; calls: number } {
     throw new Error("n8n must not be called");
   }) as unknown as typeof fetch;
   return state;
+}
+
+export type N8nCall = { url: string; headers: Record<string, string>; body: Record<string, unknown>; raw: string };
+
+/**
+ * A fake n8n Lead Actions endpoint. `answer` gets each request body and returns the HTTP status
+ * and body to send (an Error is thrown as a network failure).
+ */
+export function fakeN8n(answer: (body: Record<string, unknown>, n: number) => { status?: number; body: unknown } | Error) {
+  const calls: N8nCall[] = [];
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    const raw = String(init.body);
+    const body = JSON.parse(raw) as Record<string, unknown>;
+    calls.push({ url, headers: init.headers as Record<string, string>, body, raw });
+    const out = answer(body, calls.length);
+    if (out instanceof Error) throw out;
+    return new Response(typeof out.body === "string" ? out.body : JSON.stringify(out.body), {
+      status: out.status ?? 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+  return { fetch: fetchImpl, calls };
+}
+
+/** A change_owner answer. */
+export function changeOwnerAnswer(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    status: "updated",
+    action: "change_owner",
+    leadId: LEAD,
+    reason: null,
+    error: null,
+    previousOwnerId: OLD_OWNER_SF,
+    ownerId: NEW_OWNER_SF,
+    ownerApplied: true,
+    taskMoved: 1,
+    retryable: false,
+    problems: [],
+    replayed: false,
+    ...over,
+  };
 }

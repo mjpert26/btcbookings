@@ -30,7 +30,7 @@ Contracts kept unchanged: `createOwnerSyncHandlers(deps?: OwnerSyncDeps)`, `owne
   Tests: `tests/integration/owner-sync-handler.test.ts` (each reason; fetch never called; audit
   entry fields, via `system`, no Salesforce Ids; switch off at run time).
 
-- [ ] **F3. Handler: partner protection at run time.**
+- [x] **F3. Handler: partner protection at run time.**
   Files: `src/server/salesforce/owner-sync.ts` (`protectedLeadIdFor(sql, bookingId)`, reusing
   `predecessorChain` and `chainProtectedLeadId`). `partner_protected` from the booking's own latest
   first-booking lead job and, failing that, from the predecessor chain; a swap made while the lead

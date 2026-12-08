@@ -97,7 +97,7 @@ env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/btc_te
   Files: `src/server/booking/swap.ts`.
   Tests: `tests/integration/host-swap-idempotency.test.ts`.
 
-- [ ] **B9. Pinned hosts on reschedule (spec 2.8; A22).** When an active host has `assignment`,
+- [x] **B9. Pinned hosts on reschedule (spec 2.8; A22).** When an active host has `assignment`,
   `rescheduleSlots` and `rescheduleByInvitee` (and so REST and MCP reschedules) build the pool from
   the booking's active hosts with `loadPoolHost` (own schedule, time off, Outlook, BTC holds), keep
   their roles, skip `chooseHosts`, copy `assigned_at` and set `assignment = 'swap'` on swapped

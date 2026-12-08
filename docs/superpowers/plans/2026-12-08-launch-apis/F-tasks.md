@@ -124,7 +124,7 @@ Contracts kept unchanged: `createOwnerSyncHandlers(deps?: OwnerSyncDeps)`, `owne
   Tests: `tests/integration/owner-sync-admin-jobs.test.ts` (actions: retry refused for a booking
   that is not live, bulk counts and audit, non-admin refused; rendered page).
 
-- [ ] **F13. Admin overview for the new kinds.**
+- [x] **F13. Admin overview for the new kinds.**
   Files: `src/server/ui/overview.ts`, `src/app/(app)/admin/(admin-only)/page.tsx`. Dead and failed
   Salesforce jobs of every lane kind, "Salesforce owner changes not applied, last 7 days",
   "Salesforce jobs paused until <time>" (breakers read on the service connection), kind labels.

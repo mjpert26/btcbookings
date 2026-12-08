@@ -9,8 +9,19 @@ import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/Table";
 import StatCard from "@/components/reactbits/StatCard";
 import { ButtonLink } from "@/components/ui/Button";
 import { ActionButton } from "@/components/app/ActionButton";
-import { DEAD_JOB_DAYS, listRetryableDeadJobs, loadAdminCounts, loadDeadJobCounts, type RetryableDeadJob } from "@/server/ui/overview";
-import { formatRelative } from "@/lib/format";
+import {
+  DEAD_JOB_DAYS,
+  listRetryableDeadJobs,
+  loadAdminCounts,
+  loadDeadJobCounts,
+  loadSalesforceLaneCounts,
+  salesforceLanePauses,
+  type RetryableDeadJob,
+} from "@/server/ui/overview";
+import { OWNER_NOT_APPLIED_DAYS } from "@/server/salesforce/admin";
+import { SF_JOB_KIND_LABELS } from "@/server/salesforce/job-result";
+import { Notice } from "@/components/ui/Toast";
+import { formatDateTime, formatRelative } from "@/lib/format";
 import { retryDeadJobAction } from "../_actions/jobs";
 
 /** Readable names for the job kinds an admin is most likely to see dead. */
@@ -26,6 +37,10 @@ const KIND_LABELS: Record<string, string> = {
   outlook_reconnect_email: "Reconnect email",
   sf_lead_create: "Salesforce lead",
   partner_email: "Partner email",
+  sf_lead_owner_sync: SF_JOB_KIND_LABELS.sf_lead_owner_sync,
+  rep_no_show_check: SF_JOB_KIND_LABELS.rep_no_show_check,
+  rep_no_show_followup: SF_JOB_KIND_LABELS.rep_no_show_followup,
+  sf_rep_no_show_task: SF_JOB_KIND_LABELS.sf_rep_no_show_task,
 };
 
 function jobLabel(j: Pick<RetryableDeadJob, "kind" | "template">): string {
@@ -39,6 +54,7 @@ export default async function AdminPage() {
   const user = await requireAdmin();
   const data = await withSessionUser(user, async (tx) => {
     const c = await loadAdminCounts(tx);
+    const lane = await loadSalesforceLaneCounts(tx);
     const teams = await tx<{ id: string; name: string; membership_source: string; last_synced_at: Date | null; sync_health: string; queues: number; channels: number; open_alerts: number; members: number }[]>`
       select t.id, t.name, t.membership_source, t.last_synced_at, t.sync_health,
              (select count(*)::int from app.team_sf_queues q where q.team_id = t.id) as queues,
@@ -56,15 +72,25 @@ export default async function AdminPage() {
     `;
     const deadCounts = await loadDeadJobCounts(tx);
     const deadJobs = await listRetryableDeadJobs(tx);
-    return { c, teams, broken, deadCounts, deadJobs };
+    return { c, lane, teams, broken, deadCounts, deadJobs };
   });
-  const { c } = data;
+  // Circuit breakers of the Salesforce lane (spec section 7); read on the service connection.
+  const pauses = await salesforceLanePauses();
+  const { c, lane } = data;
   const deadTotal = data.deadCounts.reduce((n, k) => n + k.dead, 0);
 
   return (
     <>
       <PageHeader title="Admin" description="Health of integrations and team syncs." />
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+      {pauses.map((p) => (
+        <Notice key={p.name} tone="warning" title={`Salesforce jobs paused until ${formatDateTime(p.openUntil, user.timezone)}`} className="mb-4">
+          {`${p.label} are paused after five n8n failures in a row. They wait without using attempts and run again after the pause.`}{" "}
+          <Link href="/admin/salesforce/jobs" className="font-semibold text-primary underline">
+            Salesforce jobs
+          </Link>
+        </Notice>
+      ))}
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3">
         <StatCard index={0} label="Open sync alerts" value={c.openSyncAlerts} tone={c.openSyncAlerts ? "warning" : "default"} hint="Queue sync safety rail and staleness" />
         <StatCard
           index={1}
@@ -74,15 +100,31 @@ export default async function AdminPage() {
           href="/admin/salesforce/jobs?status=dead"
           hint={c.failedSfLeadJobs ? `Need a manual retry. ${c.failedSfLeadJobs} more failed and retrying.` : "Need a manual retry"}
         />
-        <StatCard index={2} label="Slack channel issues" value={c.slackChannelIssues} tone={c.slackChannelIssues ? "warning" : "default"} hint="Health not ok: unchecked, bot missing or errors" />
-        <StatCard index={3} label="Broken Outlook connections" value={c.brokenOutlookConnections} tone={c.brokenOutlookConnections ? "warning" : "default"} hint="Revoked or expired; users must reconnect" />
+        <StatCard
+          index={2}
+          label="Dead owner sync and no-show jobs"
+          value={lane.deadLaneJobs}
+          tone={lane.deadLaneJobs ? "warning" : "default"}
+          href="/admin/salesforce/jobs?status=dead"
+          hint={lane.failedLaneJobs ? `Salesforce jobs that need a manual retry. ${lane.failedLaneJobs} more failed and retrying.` : "Salesforce jobs that need a manual retry"}
+        />
+        <StatCard
+          index={3}
+          label={`Salesforce owner changes not applied, last ${OWNER_NOT_APPLIED_DAYS} days`}
+          value={lane.ownerNotApplied}
+          tone={lane.ownerNotApplied ? "warning" : "default"}
+          href="/admin/salesforce/jobs?kind=sf_lead_owner_sync"
+          hint="Skipped by Salesforce rules, for example the Lead was moved elsewhere or no Salesforce user matches"
+        />
+        <StatCard index={4} label="Slack channel issues" value={c.slackChannelIssues} tone={c.slackChannelIssues ? "warning" : "default"} hint="Health not ok: unchecked, bot missing or errors" />
+        <StatCard index={5} label="Broken Outlook connections" value={c.brokenOutlookConnections} tone={c.brokenOutlookConnections ? "warning" : "default"} hint="Revoked or expired; users must reconnect" />
       </div>
 
       <Card className="mt-6" aria-labelledby="dead-h">
         <CardHeader
           id="dead-h"
           title={`Dead jobs, last ${DEAD_JOB_DAYS} days`}
-          description="Background work that ran out of retries. Reminders cancelled with their booking are not counted. Outlook event and email jobs can be retried here; Salesforce lead jobs have their own page."
+          description="Background work that ran out of retries. Reminders cancelled with their booking are not counted. Outlook event and email jobs can be retried here; Salesforce jobs have their own page."
         />
         {deadTotal === 0 ? (
           <p className="px-5 py-4 text-sm text-muted">No jobs went dead in the last {DEAD_JOB_DAYS} days.</p>

@@ -1,6 +1,7 @@
 import "server-only";
 import { service, type Db } from "@/server/db/client";
 import { breakerStates, type BreakerName } from "@/server/salesforce/circuit-breaker";
+import { ownerChangesNotApplied } from "@/server/salesforce/admin";
 import { notCancelledReminder, RETRYABLE_DEAD_KINDS } from "@/server/alerts/rules";
 
 export type AdminCounts = {
@@ -114,4 +115,25 @@ export async function salesforceLanePauses(db: Db = service()): Promise<LanePaus
   return (await breakerStates(db))
     .filter((b) => b.openUntil && b.openUntil.getTime() > now)
     .map((b) => ({ name: b.name, label: BREAKER_LABELS[b.name], openUntil: b.openUntil! }));
+}
+
+export type SalesforceLaneCounts = {
+  /** Dead jobs of the Salesforce lane kinds other than sf_lead_create (owner sync, rep no-show check, follow-up and Task). */
+  deadLaneJobs: number;
+  /** Jobs of those kinds that failed and will retry. */
+  failedLaneJobs: number;
+  /** "Salesforce owner changes not applied, last 7 days" (spec 3.3; ownerChangesNotApplied). */
+  ownerNotApplied: number;
+};
+
+/**
+ * Counts of the new Salesforce lane kinds for the admin overview. Lead create jobs keep their
+ * own card (loadAdminCounts). Run as an admin under withUser: app.sf_jobs follows the jobs' RLS.
+ */
+export async function loadSalesforceLaneCounts(db: Db): Promise<SalesforceLaneCounts> {
+  const [c] = await db<{ dead: number; failed: number }[]>`
+    select count(*) filter (where status = 'dead')::int as dead, count(*) filter (where status = 'failed')::int as failed
+    from app.sf_jobs where kind <> 'sf_lead_create' and status in ('dead', 'failed')
+  `;
+  return { deadLaneJobs: c.dead, failedLaneJobs: c.failed, ownerNotApplied: (await ownerChangesNotApplied(db)).total };
 }

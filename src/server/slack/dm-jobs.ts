@@ -9,6 +9,8 @@ import type { SlackClient } from "@/server/slack/client";
 import { agentReminderSlackText } from "@/server/slack/dm";
 import { deliverSlackDm, skipped, slackClientOrNull } from "@/server/slack/deliver";
 import { handleBookingNoticeDm, handleSlackChannelPost, hostDmReminderText, noticeDmSchema } from "@/server/slack/booking-notices";
+import { bookingRemovedDmSchema, handleBookingRemovedDm } from "@/server/slack/dm-booking-removed";
+import { handleRepNoShowDm, repNoShowDmSchema } from "@/server/slack/dm-rep-no-show";
 
 const reminderSchema = z.object({
   template: z.literal("booking_reminder"),
@@ -17,7 +19,7 @@ const reminderSchema = z.object({
   offsetMin: z.number().int().positive(),
 });
 
-const payloadSchema = z.discriminatedUnion("template", [reminderSchema, noticeDmSchema]);
+const payloadSchema = z.discriminatedUnion("template", [reminderSchema, noticeDmSchema, bookingRemovedDmSchema, repNoShowDmSchema]);
 
 export type SlackDmDeps = { client?: () => SlackClient | Promise<SlackClient>; sql?: Sql; now?: number };
 
@@ -31,12 +33,16 @@ export type SlackDmDeps = { client?: () => SlackClient | Promise<SlackClient>; s
  *   message offset while SLACK_HOST_DMS is on (src/server/slack/booking-notices.ts).
  * - booking_notice: a booking was created, rescheduled, cancelled or reassigned
  *   (booking-notices.ts).
+ * - booking_removed: the host a manual swap removed (dm-booking-removed.ts).
+ * - rep_no_show: a notify-mode rep no-show, to the rep (dm-rep-no-show.ts).
  */
 export async function handleSlackDm(job: Pick<JobRow, "id" | "payload">, ctx: Pick<JobContext, "log">, deps: SlackDmDeps = {}): Promise<JobResult> {
   const parsed = payloadSchema.safeParse(job.payload);
   if (!parsed.success) throw new PermanentJobError("Invalid slack_dm_send payload");
   const p = parsed.data;
   if (p.template === "booking_notice") return handleBookingNoticeDm(job, p, ctx, deps);
+  if (p.template === "booking_removed") return handleBookingRemovedDm(job, p, ctx, deps);
+  if (p.template === "rep_no_show") return handleRepNoShowDm(job, p, ctx, deps);
 
   const sql = deps.sql ?? service();
   const booking = await bookingById(sql, p.bookingId);

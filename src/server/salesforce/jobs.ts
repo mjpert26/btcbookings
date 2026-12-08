@@ -197,8 +197,11 @@ export type ChainEntry = {
   job_result: Record<string, unknown> | null;
 };
 
-/** The bookings this booking was rescheduled from, nearest first, with their lead jobs. */
-async function predecessorChain(db: Db, bookingId: string): Promise<ChainEntry[]> {
+/**
+ * The bookings this booking was rescheduled from, nearest first, with their lead jobs. Also used
+ * by the owner sync (src/server/salesforce/owner-sync.ts) for the chain's partner protection.
+ */
+export async function predecessorChain(db: Db, bookingId: string): Promise<ChainEntry[]> {
   return db<ChainEntry[]>`
     with recursive chain(id, depth) as (
       select rescheduled_from_id, 1 from app.bookings where id = ${bookingId} and rescheduled_from_id is not null

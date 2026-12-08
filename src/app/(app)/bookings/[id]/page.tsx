@@ -15,7 +15,12 @@ import { AuditChanges } from "@/components/app/AuditChanges";
 import { actionLabel, viaLabel } from "@/lib/audit-diff";
 import { ActionButton } from "@/components/app/ActionButton";
 import { retryDeadJobAction } from "../../admin/_actions/jobs";
-import { CancelBooking } from "./CancelBooking";
+import { CancelBookingSlot } from "./CancelBookingSlot";
+import { ChangeHostSlot } from "./ChangeHostSlot";
+import { MerchantNoShowPanel } from "./MerchantNoShowPanel";
+import { RepNoShowPanel } from "./RepNoShowPanel";
+import { SalesforceCard } from "./SalesforceCard";
+import type { BookingSlotProps } from "./slot-types";
 
 export const metadata: Metadata = { title: "Booking" };
 
@@ -29,7 +34,7 @@ type Booking = {
   event_type_id: string;
   event_type_name: string;
   language: string;
-  status: string;
+  status: BookingSlotProps["booking"]["status"];
   start_at: Date;
   end_at: Date;
   invitee_name: string;
@@ -115,7 +120,21 @@ export default async function BookingDetailPage({ params }: { params: Promise<{ 
   };
   const zone = user.timezone;
   const imported = b.import_source === "calendly";
-  const cancellable = !imported && (b.status === "confirmed" || b.status === "flagged") && new Date(b.end_at) > new Date();
+  // Each slot belongs to one work package and loads what else it needs (slot-types.ts).
+  const slot: BookingSlotProps = {
+    booking: {
+      id: b.id,
+      eventTypeId: b.event_type_id,
+      status: b.status,
+      startAt: new Date(b.start_at),
+      endAt: new Date(b.end_at),
+      inviteeName: b.invitee_name,
+      importSource: b.import_source,
+      sfLeadId: b.sf_lead_id,
+      sfLeadStatus: b.sf_lead_status,
+    },
+    user,
+  };
 
   return (
     <>
@@ -131,7 +150,8 @@ export default async function BookingDetailPage({ params }: { params: Promise<{ 
                 From Calendly
               </Badge>
             ) : null}
-            {cancellable ? <CancelBooking bookingId={b.id} inviteeName={b.invitee_name} /> : null}
+            <ChangeHostSlot {...slot} />
+            <CancelBookingSlot {...slot} />
           </>
         }
       />
@@ -147,6 +167,8 @@ export default async function BookingDetailPage({ params }: { params: Promise<{ 
           {b.cancelled_at ? ` on ${formatDateTime(b.cancelled_at, zone)}` : ""}.{b.cancel_reason ? ` Reason: ${b.cancel_reason}` : ""}
         </Notice>
       ) : null}
+      <MerchantNoShowPanel {...slot} />
+      <RepNoShowPanel {...slot} />
 
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2" aria-labelledby="details-h">
@@ -219,17 +241,7 @@ export default async function BookingDetailPage({ params }: { params: Promise<{ 
             </CardBody>
           </Card>
 
-          {isAdmin ? (
-            <Card aria-labelledby="sf-h">
-              <CardHeader id="sf-h" title="Salesforce lead" description="Visible to admins only" />
-              <CardBody className="space-y-1 text-sm">
-                <p className="flex items-center gap-2">
-                  Status: {b.sf_lead_status ? <StatusBadge status={b.sf_lead_status} /> : <span className="text-muted">Not requested</span>}
-                </p>
-                {b.sf_lead_id ? <p className="font-mono text-xs text-muted">Lead {b.sf_lead_id}</p> : null}
-              </CardBody>
-            </Card>
-          ) : null}
+          <SalesforceCard {...slot} />
         </div>
 
         <Card className="lg:col-span-2" aria-labelledby="answers-h">

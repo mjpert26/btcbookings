@@ -7,7 +7,7 @@ import { service, type Sql, type Tx } from "@/server/db/client";
 import { decryptSecret } from "@/server/crypto/aes";
 import { enqueue } from "@/server/jobs/queue";
 import { PermanentJobError, RetryAfterError, type JobContext, type JobHandler, type JobResult, type JobRow } from "@/server/jobs/types";
-import { buildBookingEventBody, isWebhookEvent, type WebhookEvent } from "@/server/webhooks/payload";
+import { buildBookingEventBody, isNoShowWebhookEvent, isWebhookEvent, type WebhookEvent } from "@/server/webhooks/payload";
 import { signatureHeader, SIGNATURE_HEADER } from "@/server/webhooks/sign";
 import { resolvePublicUrl, type LookupFn } from "@/server/webhooks/url";
 
@@ -97,6 +97,9 @@ export async function handleWebhookDispatch(job: Pick<JobRow, "payload">, deps: 
   const parsed = dispatchSchema.safeParse(job.payload);
   if (!parsed.success) throw new PermanentJobError("Invalid webhook_dispatch payload");
   const p = { ...parsed.data, event: parsed.data.event as WebhookEvent };
+  // No-show events are sent only with their slim body (work package H). Until it exists they
+  // are never delivered, so the full booking body never goes out for them.
+  if (isNoShowWebhookEvent(p.event)) return { result: { skipped: "no_show_body_unavailable" } };
   const sql = deps.sql ?? service();
   const endpoints = await sql<{ id: string }[]>`
     select e.id from app.webhook_endpoints e

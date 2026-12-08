@@ -2,7 +2,16 @@ import "server-only";
 import type { Db } from "@/server/db/client";
 import { partnerDisplayName } from "@/server/email/partner";
 
-export const WEBHOOK_EVENTS = ["booking.created", "booking.rescheduled", "booking.cancelled", "booking.reassigned"] as const;
+export const WEBHOOK_EVENTS = [
+  "booking.created",
+  "booking.rescheduled",
+  "booking.cancelled",
+  "booking.reassigned",
+  "booking.no_show",
+  "booking.no_show_removed",
+  "booking.rep_no_show",
+  "booking.rep_no_show_cleared",
+] as const;
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
 
 export const WEBHOOK_EVENT_LABELS: Record<WebhookEvent, string> = {
@@ -10,11 +19,62 @@ export const WEBHOOK_EVENT_LABELS: Record<WebhookEvent, string> = {
   "booking.rescheduled": "Booking rescheduled (the new booking)",
   "booking.cancelled": "Booking cancelled",
   "booking.reassigned": "Booking reassigned to another host",
+  "booking.no_show": "Merchant marked as a no-show",
+  "booking.no_show_removed": "Merchant no-show removed",
+  "booking.rep_no_show": "Rep no-show recorded (endpoints for all bookings only)",
+  "booking.rep_no_show_cleared": "Rep no-show cleared (endpoints for all bookings only)",
 };
 
 export function isWebhookEvent(v: string): v is WebhookEvent {
   return (WEBHOOK_EVENTS as readonly string[]).includes(v);
 }
+
+/**
+ * The no-show events (spec section 10). They are sent with a slim body built from the
+ * booking_no_shows row (payload noShowId), never with buildBookingEventBody(), so no invitee
+ * contact details, answers, notes or reasons leave the app.
+ */
+export const NO_SHOW_WEBHOOK_EVENTS = ["booking.no_show", "booking.no_show_removed", "booking.rep_no_show", "booking.rep_no_show_cleared"] as const;
+export type NoShowWebhookEvent = (typeof NO_SHOW_WEBHOOK_EVENTS)[number];
+
+/** Rep no-show events: internal performance data, for endpoints not limited to a team only. */
+export const REP_NO_SHOW_WEBHOOK_EVENTS = ["booking.rep_no_show", "booking.rep_no_show_cleared"] as const;
+
+export function isNoShowWebhookEvent(v: string): v is NoShowWebhookEvent {
+  return (NO_SHOW_WEBHOOK_EVENTS as readonly string[]).includes(v);
+}
+
+export function isRepNoShowWebhookEvent(v: string): boolean {
+  return (REP_NO_SHOW_WEBHOOK_EVENTS as readonly string[]).includes(v);
+}
+
+/** The slim body of the no-show events (built by src/server/webhooks/no-show-body.ts, work package H). */
+export type NoShowWebhookBody = {
+  id: string;
+  type: NoShowWebhookEvent;
+  createdAt: string;
+  data: {
+    booking: {
+      id: string;
+      status: string;
+      start: string;
+      end: string;
+      eventType: { id: string; name: string; slug: string };
+      team: { id: string; name: string; slug: string; partnerName: string } | null;
+      hosts: { name: string; role: string; active: boolean }[];
+    };
+    noShow: {
+      id: string;
+      kind: "merchant" | "rep";
+      markedAt: string;
+      markedBy: "host" | "admin" | "system";
+      removedAt: string | null;
+      removedBy: "host" | "admin" | "system" | null;
+      /** Rep events only. */
+      userId: string | null;
+    };
+  };
+};
 
 type BookingRow = {
   id: string;

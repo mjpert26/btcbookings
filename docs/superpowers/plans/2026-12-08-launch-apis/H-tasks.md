@@ -84,7 +84,7 @@ Integration tests run with
     the route with an admin key; replay `created: false`; non-admin key 403; audit via `api`; the
     OpenAPI document lists both operations.
 
-- [ ] **H8. MCP tools** (spec 6.2, C9)
+- [x] **H8. MCP tools** (spec 6.2, C9)
   - Files: `src/server/mcp/tools-merchant-no-show.ts`.
   - `mark_merchant_no_show` and `undo_merchant_no_show`, WRITE, over the API service.
   - Tests `tests/unit/merchant-no-show-mcp.test.ts` (names, annotations, input schemas, listed in

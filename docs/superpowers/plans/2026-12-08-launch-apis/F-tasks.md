@@ -85,7 +85,7 @@ Contracts kept unchanged: `createOwnerSyncHandlers(deps?: OwnerSyncDeps)`, `owne
   Tests: `tests/integration/owner-sync-settings-ui.test.ts` (rendered settings page with and
   without the checkbox; action stores the value; Lead routing column and warning).
 
-- [ ] **F9. Re-sync Salesforce owner (server).**
+- [x] **F9. Re-sync Salesforce owner (server).**
   Files: `src/server/salesforce/owner-resync.ts` (new). `ownerSyncOverview(actor, bookingId)`
   (last outcome, open job, whether re-sync and the override are offered, and why not) and
   `resyncSalesforceOwner(actor, { bookingId, override, reason })`: admins only (checked under the

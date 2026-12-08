@@ -24,10 +24,11 @@ env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/btc_te
   Tests: `tests/unit/host-swap-explain.test.ts` (each conflict and hard block, buffers, DST day,
   all-day out of office in the host's zone, free host, never a subject).
 
-- [ ] **B2. Caller view rules (A3, A4, A26).** Pure helpers: collapse `time_off` and
+- [x] **B2. Caller view rules (A3, A4, A26).** Pure helpers: collapse `time_off` and
   `out_of_office` into one `unavailable` without times for non-managers; `canForce` false on MCP,
   with hard blocks, and for team admins when a conflict is time off or out of office; the order
-  of hard blocks; force reason rules (3 to 500 characters); `repNoShowCheckExempt`.
+  of hard blocks; force reason rules (3 to 500 characters). (`repNoShowCheckExempt` uses
+  `swapExemptFromRepNoShowCheck` from `src/lib/no-show-rules.ts`.)
   Files: new `src/server/booking/swap-rules.ts`.
   Tests: `tests/unit/host-swap-rules.test.ts`.
 

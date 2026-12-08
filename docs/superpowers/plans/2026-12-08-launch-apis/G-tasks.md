@@ -18,7 +18,7 @@ Integration database: `btc_test_wp_g`. One commit per task; each task is ticked 
   `idempotencyKey` 8..200), `type TimeOffBlock` (`id, userId, userName, start, end, allDay, timezone,
   note, createdBy, createdAt`, ISO UTC). Files: `src/server/api/services/timeOff.ts`. Tests:
   `tests/unit/time-off-api-schemas.test.ts`. Spec 5.
-- [ ] **3. `listTimeOffApi`.** `time_off.read_all`, runs as the caller under RLS (`asCaller`), blocks
+- [x] **3. `listTimeOffApi`.** `time_off.read_all`, runs as the caller under RLS (`asCaller`), blocks
   that have not ended, soonest first, `page: { limit, offset, hasMore }`, `userId` filter, notes only
   for callers with `time_off.manage_all` (as Admin > Time off). Files: `timeOff.ts`. Tests:
   `tests/integration/time-off-api-service.test.ts` (admin; manager without notes; agent, team admin and

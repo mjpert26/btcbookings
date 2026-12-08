@@ -1,7 +1,9 @@
 import "server-only";
 import { z } from "zod";
+import { can } from "@/lib/permissions";
 import { TIME_OFF_NOTE_MAX } from "@/lib/time-off";
-import type { OverlappingBooking, TimeOffBlock as StoredTimeOffBlock } from "@/server/time-off";
+import { asCaller, invalid, requireCapability, type Caller } from "@/server/api/context";
+import { listTimeOff, type OverlappingBooking, type TimeOffBlock as StoredTimeOffBlock } from "@/server/time-off";
 
 /**
  * Time off API (spec 5), shared by the REST routes (/api/v1/time-off) and the MCP tools. Same
@@ -67,4 +69,26 @@ export function toApiBlock(b: StoredTimeOffBlock, opts: { showNote: boolean }): 
 
 export function toApiOverlap(o: OverlappingBooking): TimeOffOverlap {
   return { bookingId: o.bookingId, start: o.startAt.toISOString(), end: o.endAt.toISOString(), inviteeName: o.inviteeName };
+}
+
+/** Notes are for the person and admins only (Admin > Time off shows managers the times). */
+function showsNotes(caller: Caller): boolean {
+  return can(caller.user.role, "time_off.manage_all");
+}
+
+export type TimeOffPage = { data: TimeOffBlock[]; page: { limit: number; offset: number; hasMore: boolean } };
+
+/** GET /time-off and list_time_off: blocks that have not ended, soonest first. */
+export async function listTimeOffApi(caller: Caller, raw: z.input<typeof listTimeOffSchema>): Promise<TimeOffPage> {
+  requireCapability(caller, "time_off.read_all");
+  const parsed = listTimeOffSchema.safeParse(raw);
+  if (!parsed.success) throw invalid(parsed.error);
+  const q = parsed.data;
+  // One extra row tells whether another page follows.
+  const rows = await asCaller(caller, (tx) => listTimeOff(tx, { userId: q.userId ?? null, limit: q.limit + 1, offset: q.offset }));
+  const showNote = showsNotes(caller);
+  return {
+    data: rows.slice(0, q.limit).map((b) => toApiBlock(b, { showNote })),
+    page: { limit: q.limit, offset: q.offset, hasMore: rows.length > q.limit },
+  };
 }

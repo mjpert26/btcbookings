@@ -72,7 +72,7 @@ then `pnpm typecheck` and `pnpm lint`. No integration database or e2e run is nee
   `not_found`; deleted and merged Leads; query or sub-workflow failures (503 or 422); no Redis node
   and no write; every answer parses with `leadStatusResponseSchema` (a complete answer keeps
   `truncated: false` and no problems). Spec 8.4, amendment 4.
-- [ ] **D6. `change_owner`.** Nodes: Find New Owner, Find Acceptable Owners, Read Lead For Owner,
+- [x] **D6. `change_owner`.** Nodes: Find New Owner, Find Acceptable Owners, Read Lead For Owner,
   Decide Owner Change, Owner Patch Needed?, Patch Lead Owner, Check Owner Patch, Continue Owner
   Change?, Move Meeting Task?, Find Meeting Tasks, Build Task Moves, Tasks To Move?, Move Meeting
   Tasks, Read Owner Back, Change Owner Result. Tests: `updated` (OwnerId-only PATCH, Sforce-Auto-Assign

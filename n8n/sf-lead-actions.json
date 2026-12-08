@@ -438,6 +438,473 @@
     },
     {
       "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.newOwner) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "22250636-15d7-5d92-84b0-00ed2c15900b",
+      "name": "Find New Owner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2420,
+        0
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.acceptable) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "e6ee3915-105e-5685-8bd7-bb112a474f35",
+      "name": "Find Acceptable Owners",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2640,
+        0
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/queryAll?q={{ encodeURIComponent($('Verify Signature').first().json.soql.lead) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "713079d7-ab76-5781-9f92-1f08c2663f36",
+      "name": "Read Lead For Owner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2860,
+        0
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// change_owner (spec 3.2, 3.4, 3.6 and 8.3), checks in the spec's order: the new owner\n// (strict mapping), the parking owner, the acceptable owners (broad mapping), the Lead (deleted,\n// merged, converted, Hot Lead) and the owner guard. next: 'patch' (change the owner), 'tasks'\n// (already the new owner: only the Task move and the read-back) or 'done' (skip or error).\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst v = $('Verify Signature').first().json;\nconst p = v.payload;\n// A parking owner two Salesforce flows re-route from: never set as owner.\nconst PARKING_OWNER_ID = '005Hp00000j5OGEIA2';\n// The n8n integration user: a Lead it owns may change owner.\nconst INTEGRATION_OWNER_ID = '005Vy00000TpHNtIAN';\nconst USER_ID = /^005[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nconst OWNER_ID = /^00[5G][A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nconst ownerId = value => (typeof value === 'string' && OWNER_ID.test(value) ? value : null);\nconst done = (response, store = false, extra = {}) => [{ json: { next: 'done', response: {\n  previousOwnerId: null, ownerId: null, ownerApplied: null, taskMoved: 0, ...extra, ...response\n}, store } }];\nconst fail = f => done({ status: 'error', error: f.error, retryable: f.retryable });\nconst skip = (reason, store = false, extra = {}) => done({ status: 'skipped', reason }, store, extra);\n\n// 1. The new owner: one active Standard user by Username or Email (or the override Id).\nconst found = queryRows($('Find New Owner').first().json, 'New owner lookup failed');\nif (found.fail) return fail(found.fail);\nlet candidates = found.rows.filter(r => typeof r.Id === 'string' && USER_ID.test(r.Id));\nif (candidates.length > 1) {\n  const email = p.newOwner.email.toLowerCase();\n  candidates = candidates.filter(r => typeof r.Username === 'string' && r.Username.toLowerCase() === email);\n  if (candidates.length !== 1) return skip('owner_ambiguous');\n}\nif (candidates.length === 0) return skip('owner_not_found');\nconst newOwnerId = candidates[0].Id;\nif (sameId(newOwnerId, PARKING_OWNER_ID)) return skip('parking_owner');\n\n// 2. Everyone who has been a host of the booking (any user with a host's email, active or not,\n// plus override Ids), and the new owner.\nconst acceptable = queryRows($('Find Acceptable Owners').first().json, 'Acceptable owner lookup failed');\nif (acceptable.fail) return fail(acceptable.fail);\nconst acceptableIds = acceptable.rows.map(r => r.Id).filter(id => typeof id === 'string' && USER_ID.test(id));\n\n// 3. The Lead, deleted ones included (queryAll).\nconst read = queryRows($('Read Lead For Owner').first().json, 'Lead read failed');\nif (read.fail) return fail(read.fail);\nconst rec = read.rows[0];\nif (!rec || rec.IsDeleted === true) {\n  const merged = !!rec && typeof rec.MasterRecordId === 'string' && rec.MasterRecordId.length > 0;\n  return skip(merged ? 'lead_merged' : 'lead_not_found', true);\n}\nconst current = ownerId(rec.OwnerId);\nconst owners = { previousOwnerId: current, ownerId: current };\nif (rec.IsConverted === true) return skip('converted_lead', true, owners);\n// A swap never moves a Hot Lead between reps (spec 3.4).\nif (rec.Status === 'Hot Lead') return skip('hot_lead', false, owners);\n\n// 4. The guard (A9): the current owner is an earlier host, a queue or the integration user.\n// overrideOwnerGuard (an admin re-sync, spec 3.6) skips this check and nothing else.\nconst known = id => acceptableIds.some(a => sameId(a, id)) || sameId(id, newOwnerId);\nconst guardOk = !!current && (known(current) || current.startsWith('00G') || sameId(current, INTEGRATION_OWNER_ID));\nif (!guardOk && p.overrideOwnerGuard !== true) return skip('owner_changed_elsewhere', false, owners);\n\n// 5. The open \"Meeting Booked\" Tasks of this meeting owned by an acceptable owner (with the\n// override, also the Lead's current owner) move to the new owner.\nconst taskOwners = [];\nfor (const id of acceptableIds.concat(p.overrideOwnerGuard === true && current && USER_ID.test(current) ? [current] : [])) {\n  if (!sameId(id, newOwnerId) && !taskOwners.some(t => sameId(t, id))) taskOwners.push(id);\n}\nconst moveTask = p.moveMeetingTask === true && taskOwners.length > 0;\nconst taskSoql = moveTask\n  ? `SELECT Id, OwnerId FROM Task WHERE WhoId = '${rec.Id}' AND Subject = 'Meeting Booked' AND IsClosed = false `\n    + `AND rcsfl__call_start_time__c = ${p.meeting.startUtc} AND OwnerId IN (${taskOwners.map(id => `'${id}'`).join(', ')}) `\n    + `AND OwnerId != '${newOwnerId}' LIMIT 200`\n  : null;\n\nreturn [{ json: {\n  next: sameId(current, newOwnerId) ? 'tasks' : 'patch',\n  leadId: rec.Id,\n  newOwnerId,\n  previousOwnerId: current,\n  moveTask,\n  taskSoql\n} }];\n"
+      },
+      "id": "09694b2e-b734-5c46-bb32-c48d9fff82a5",
+      "name": "Decide Owner Change",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "995833bc-3348-5735-bbab-c4d48aee421c",
+              "leftValue": "={{ $json.next === 'patch' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "454f7881-db9e-529a-a3db-198412a92c77",
+      "name": "Owner Patch Needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/sobjects/Lead/{{ $('Decide Owner Change').first().json.leadId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Sforce-Auto-Assign",
+              "value": "FALSE"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ OwnerId: $('Decide Owner Change').first().json.newOwnerId }) }}"
+      },
+      "id": "3b702e12-c6bb-5bcc-b888-a0f534640be1",
+      "name": "Patch Lead Owner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        3520,
+        -100
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The owner PATCH. A Lead converted or deleted since the read is skipped like one found so;\n// any other failure is an error, and nothing else is written.\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst d = $('Decide Owner Change').first().json;\nconst e = sfError($('Patch Lead Owner').first().json, 'Owner change failed');\nconst owners = { previousOwnerId: d.previousOwnerId, ownerId: d.previousOwnerId, ownerApplied: null, taskMoved: 0 };\nif (e && e.code === 'CANNOT_UPDATE_CONVERTED_LEAD') return [{ json: { next: 'done', response: { status: 'skipped', reason: 'converted_lead', ...owners }, store: true } }];\nif (e && e.code === 'ENTITY_IS_DELETED') return [{ json: { next: 'done', response: { status: 'skipped', reason: 'lead_not_found', ...owners }, store: true } }];\nif (e) return [{ json: { next: 'done', response: { status: 'error', error: e.error, retryable: e.retryable, ...owners }, store: false } }];\nreturn [{ json: { next: 'tasks' } }];\n"
+      },
+      "id": "50782300-5adc-5646-ba7d-d870249ab9bd",
+      "name": "Check Owner Patch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "037ff323-2d1e-5922-82d2-01045411d6f0",
+              "leftValue": "={{ $json.next === 'tasks' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "ba56aa02-16d5-50e7-9c8c-febfc946efc4",
+      "name": "Continue Owner Change?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8d928e2b-b089-555f-9f17-2488247c8e69",
+              "leftValue": "={{ $('Decide Owner Change').first().json.moveTask === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "a3a61cd7-bda6-543c-98ed-77b59ab974ca",
+      "name": "Move Meeting Task?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4180,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Decide Owner Change').first().json.taskSoql) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "fdfbf122-3b32-509a-a095-f6016ef11a8c",
+      "name": "Find Meeting Tasks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        4400,
+        -100
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The Task updates for the sObject Collections PATCH (up to 200 records, allOrNone false).\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst d = $('Decide Owner Change').first().json;\nconst found = queryRows($('Find Meeting Tasks').first().json, 'Meeting Booked Task lookup failed');\nif (found.fail) return [{ json: { problem: found.fail.error, records: [] } }];\nconst records = found.rows\n  .filter(t => typeof t.Id === 'string' && /^00T[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/.test(t.Id))\n  .map(t => ({ attributes: { type: 'Task' }, id: t.Id, OwnerId: d.newOwnerId }));\nreturn [{ json: { problem: null, records } }];\n"
+      },
+      "id": "3fda999c-8948-5dd3-82f5-606588740bfd",
+      "name": "Build Task Moves",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4620,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b7285939-2ec4-5457-baa9-b19506be6c42",
+              "leftValue": "={{ $json.records.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "6002a31e-2804-5802-b43d-01cfde8edd47",
+      "name": "Tasks To Move?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4840,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/composite/sobjects",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Sforce-Auto-Assign",
+              "value": "FALSE"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ allOrNone: false, records: $('Build Task Moves').first().json.records }) }}"
+      },
+      "id": "22a95395-5017-5f74-8fab-891582de5f9a",
+      "name": "Move Meeting Tasks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        5060,
+        -200
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.ownerBack) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "fe8691c4-ece1-543f-a684-92c410458d2e",
+      "name": "Read Owner Back",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        5060,
+        0
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The change_owner result. updated and unchanged are stored as final outcomes only when the\n// Task move and the read-back worked: otherwise a retry with the same key completes them\n// (the Lead is then already with the new owner: unchanged, and the Task moves).\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst d = $('Decide Owner Change').first().json;\nconst ran = n => { try { return $(n).first().json; } catch (e) { return null; } };\nconst OWNER_ID = /^00[5G][A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nif (d.next === 'done') return [{ json: { response: d.response, store: d.store === true } }];\nconst checked = ran('Check Owner Patch');\nif (d.next === 'patch' && checked && checked.next === 'done') return [{ json: { response: checked.response, store: checked.store === true } }];\n\nconst problems = [];\nlet taskMoved = 0;\nconst moves = ran('Build Task Moves');\nif (moves && moves.problem) problems.push(moves.problem);\nelse if (moves && moves.records.length) {\n  const r = ran('Move Meeting Tasks');\n  const e = sfError(r, 'Meeting Booked Task move failed');\n  if (e) problems.push(e.error);\n  else if (!Array.isArray(r.body)) problems.push('Meeting Booked Task move failed: MALFORMED');\n  else {\n    taskMoved = r.body.filter(x => x && x.success === true).length;\n    const failed = r.body.find(x => !x || x.success !== true);\n    if (failed || r.body.length < moves.records.length) {\n      const code = failed && Array.isArray(failed.errors) && failed.errors[0] && /^[A-Z_]{1,80}$/.test(String(failed.errors[0].statusCode))\n        ? failed.errors[0].statusCode : 'UNKNOWN';\n      problems.push('Meeting Booked Task move failed: ' + code);\n    }\n  }\n}\n\nlet ownerId = null;\nlet ownerApplied = null;\nconst back = queryRows(ran('Read Owner Back'), 'Owner read-back failed');\nif (back.fail) problems.push(back.fail.error);\nelse if (!back.rows[0]) problems.push('Owner read-back failed: NOT_FOUND');\nelse {\n  ownerId = typeof back.rows[0].OwnerId === 'string' && OWNER_ID.test(back.rows[0].OwnerId) ? back.rows[0].OwnerId : null;\n  // false: a Salesforce flow re-routed the Lead after the update.\n  ownerApplied = sameId(ownerId, d.newOwnerId);\n}\nreturn [{ json: { response: {\n  status: d.next === 'patch' ? 'updated' : 'unchanged',\n  leadId: d.leadId,\n  previousOwnerId: d.previousOwnerId,\n  ownerId,\n  ownerApplied,\n  taskMoved,\n  problems\n}, store: problems.length === 0 } }];\n"
+      },
+      "id": "3fbaaf7d-b6a9-5756-b8a9-ad3d601c42a3",
+      "name": "Change Owner Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5060,
+        200
+      ]
+    },
+    {
+      "parameters": {
         "url": "={{ $('Verify Signature').first().json.sf_base }}/queryAll?q={{ encodeURIComponent($('Verify Signature').first().json.soql.lead) }}",
         "sendHeaders": true,
         "headerParameters": {
@@ -1137,7 +1604,13 @@
     },
     "Action": {
       "main": [
-        [],
+        [
+          {
+            "node": "Find New Owner",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "Read Lead Status",
@@ -1149,6 +1622,199 @@
         [
           {
             "node": "Read Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find New Owner": {
+      "main": [
+        [
+          {
+            "node": "Find Acceptable Owners",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Acceptable Owners": {
+      "main": [
+        [
+          {
+            "node": "Read Lead For Owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Lead For Owner": {
+      "main": [
+        [
+          {
+            "node": "Decide Owner Change",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide Owner Change": {
+      "main": [
+        [
+          {
+            "node": "Owner Patch Needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Owner Patch Needed?": {
+      "main": [
+        [
+          {
+            "node": "Patch Lead Owner",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Continue Owner Change?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Patch Lead Owner": {
+      "main": [
+        [
+          {
+            "node": "Check Owner Patch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Owner Patch": {
+      "main": [
+        [
+          {
+            "node": "Continue Owner Change?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue Owner Change?": {
+      "main": [
+        [
+          {
+            "node": "Move Meeting Task?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Change Owner Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move Meeting Task?": {
+      "main": [
+        [
+          {
+            "node": "Find Meeting Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read Owner Back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Meeting Tasks": {
+      "main": [
+        [
+          {
+            "node": "Build Task Moves",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Task Moves": {
+      "main": [
+        [
+          {
+            "node": "Tasks To Move?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tasks To Move?": {
+      "main": [
+        [
+          {
+            "node": "Move Meeting Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read Owner Back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move Meeting Tasks": {
+      "main": [
+        [
+          {
+            "node": "Read Owner Back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Owner Back": {
+      "main": [
+        [
+          {
+            "node": "Change Owner Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Change Owner Result": {
+      "main": [
+        [
+          {
+            "node": "Outcome",
             "type": "main",
             "index": 0
           }

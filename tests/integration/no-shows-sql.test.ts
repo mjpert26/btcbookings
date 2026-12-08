@@ -230,6 +230,19 @@ describe("app.clear_rep_no_show and app.keep_rep_no_show", () => {
     expect(k).toEqual({ no_show_id: repId, mode: "record" });
     const [kept] = await sql`select undone_at, dispute_closed_by from app.booking_no_shows where id = ${repId}`;
     expect(kept).toEqual({ undone_at: null, dispute_closed_by: w.admin.id });
+
+    // Clearing a disputed record also closes its dispute.
+    const c = await world();
+    const clearedId = await repRow(c.bookingId, c.host.id, "record");
+    await withUser(c.host.id, mark(c.bookingId));
+    const [open] = await sql`select disputed_at is not null as disputed, dispute_closed_at from app.booking_no_shows where id = ${clearedId}`;
+    expect(open).toEqual({ disputed: true, dispute_closed_at: null });
+    await withUser(c.admin.id, clear(c.bookingId, "Rep was on the call"));
+    const [cleared] = await sql`
+      select undone_at is not null as undone, dispute_closed_at is not null as closed, dispute_closed_by
+      from app.booking_no_shows where id = ${clearedId}
+    `;
+    expect(cleared).toEqual({ undone: true, closed: true, dispute_closed_by: c.admin.id });
   });
 });
 

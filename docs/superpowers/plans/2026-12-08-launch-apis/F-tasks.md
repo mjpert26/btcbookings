@@ -60,7 +60,7 @@ Contracts kept unchanged: `createOwnerSyncHandlers(deps?: OwnerSyncDeps)`, `owne
   refused; admin signed in as an agent refused; signed in as another admin recorded as
   impersonator; RLS: non-admins read nothing; normalization; audit content). Spec 3.2, A20.
 
-- [ ] **F6. Admin > Users: "Salesforce user…" dialog.**
+- [x] **F6. Admin > Users: "Salesforce user…" dialog.**
   Files: `src/app/(app)/admin/_actions/users.ts`, `src/app/(app)/admin/(admin-only)/users/page.tsx`,
   `UserRowActions.tsx`, `SalesforceUserDialog.tsx` (new). More actions item opens the dialog
   (current override, set, clear); the row shows a "Salesforce user set" badge.

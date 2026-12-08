@@ -213,3 +213,54 @@ describe("host_booking_assigned", () => {
     expect(sent).toHaveLength(0);
   });
 });
+
+describe("host_booking_removed", () => {
+  it("tells the old host the page, time, new host and actor, with no merchant details anywhere", async () => {
+    const s = await setup();
+    await swapHostRows(sql, { bookingId: s.bookingId, fromUserId: s.ann.id, toUserId: s.bob.id });
+    const job = await emailJob(s.bookingId, "host_booking_removed", { userId: s.ann.id }, swapRef({ actorUserId: s.admin.id, fromUserId: s.ann.id, toUserId: s.bob.id }));
+
+    expect(await handleEmailSend(job, ctx)).toEqual({ result: { sent: true, providerId: "re_test" } });
+    const e = sent[0];
+    expect(e.to).toBe(s.ann.email);
+    expect(e.tag).toBe("host_booking_removed");
+    // No Reply-To: replies must not reach the merchant.
+    expect(e.replyTo).toBeUndefined();
+    expect(e.subject).toMatch(/^Removed: Funding consultation on /);
+    expect(e.text).toContain("Central Standard Time");
+    expect(e.text).toContain("Bob New");
+    expect(e.text).toContain("Ada Admin");
+    for (const secret of ["Pat Smith", "pat@example.com", "555-0142", "Monthly revenue", "90k", SF_LEAD, s.bookingId]) {
+      expect(everything(e)).not.toContain(secret);
+    }
+  });
+
+  it("is still sent after the booking was cancelled", async () => {
+    const s = await setup();
+    await swapHostRows(sql, { bookingId: s.bookingId, fromUserId: s.ann.id, toUserId: s.bob.id });
+    await sql`update app.bookings set status = 'cancelled', cancelled_at = now() where id = ${s.bookingId}`;
+    const job = await emailJob(s.bookingId, "host_booking_removed", { userId: s.ann.id }, swapRef({ actorUserId: s.admin.id, fromUserId: s.ann.id, toUserId: s.bob.id }));
+    expect(await handleEmailSend(job, ctx)).toEqual({ result: { sent: true, providerId: "re_test" } });
+  });
+
+  it("is skipped when the host is on the booking again, or was never on it", async () => {
+    const s = await setup();
+    await swapHostRows(sql, { bookingId: s.bookingId, fromUserId: s.ann.id, toUserId: s.bob.id });
+    const job = await emailJob(s.bookingId, "host_booking_removed", { userId: s.ann.id }, swapRef({ actorUserId: s.admin.id, fromUserId: s.ann.id, toUserId: s.bob.id }));
+    await swapHostRows(sql, { bookingId: s.bookingId, fromUserId: s.bob.id, toUserId: s.ann.id });
+    expect(await handleEmailSend(job, ctx)).toEqual({ result: { skipped: "not_removed" } });
+    const stranger = await emailJob(s.bookingId, "host_booking_removed", { userId: s.cy.id }, swapRef({ actorUserId: s.admin.id, fromUserId: s.cy.id, toUserId: s.ann.id }));
+    expect(await handleEmailSend(stranger, ctx)).toEqual({ result: { skipped: "not_removed" } });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("is skipped for a deactivated host and refuses a payload without the swap", async () => {
+    const s = await setup();
+    await swapHostRows(sql, { bookingId: s.bookingId, fromUserId: s.ann.id, toUserId: s.bob.id });
+    await expect(handleEmailSend(await emailJob(s.bookingId, "host_booking_removed", { userId: s.ann.id }), ctx)).rejects.toBeInstanceOf(PermanentJobError);
+    await sql`update app.users set is_active = false where id = ${s.ann.id}`;
+    const job = await emailJob(s.bookingId, "host_booking_removed", { userId: s.ann.id }, swapRef({ actorUserId: s.admin.id, fromUserId: s.ann.id, toUserId: s.bob.id }));
+    expect(await handleEmailSend(job, ctx)).toEqual({ result: { skipped: "host_inactive" } });
+    expect(sent).toHaveLength(0);
+  });
+});

@@ -58,7 +58,7 @@ Decisions taken here (where the spec is silent):
   `src/server/email/templates/host-booking-assigned.tsx`, `host-booking-notice.tsx` (shared rows),
   `render.ts`, `jobs.ts`. Tests: unit render; integration (sent with answers and contact details to
   the new host; `notify_host_by_email` off still sends; swapped away again: skipped; inactive user). A7.
-- [ ] 7. `host_booking_removed` email. "You were removed from a meeting": page, time in the host's
+- [x] 7. `host_booking_removed` email. "You were removed from a meeting": page, time in the host's
   zone, new host, actor; dashboard link; no invitee name, email, phone or answers; no Reply-To.
   Handler skips when the recipient is on the booking again. Files: `host-booking-removed.tsx`,
   `render.ts`, `jobs.ts`. Tests: unit render; integration (no merchant details anywhere in subject,

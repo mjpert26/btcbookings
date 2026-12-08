@@ -7,6 +7,7 @@ import { BookingReminderEmail } from "@/server/email/templates/booking-reminder"
 import { BookingRescheduledEmail } from "@/server/email/templates/booking-rescheduled";
 import { HostBookingAssignedEmail, hostAssignedSubject, type HostAssignedData } from "@/server/email/templates/host-booking-assigned";
 import { HostBookingNoticeEmail, hostNoticeSubject, type HostNoticeData } from "@/server/email/templates/host-booking-notice";
+import { HostBookingRemovedEmail, hostRemovedSubject, type HostRemovedData } from "@/server/email/templates/host-booking-removed";
 import { HostBookingReminderEmail, hostReminderSubject, type HostReminderData } from "@/server/email/templates/host-booking-reminder";
 import {
   HostConflictFlaggedEmail,
@@ -58,4 +59,9 @@ export function renderHostChangedEmail(data: HostChangedEmailData): Promise<Rend
 /** host_booking_assigned: the new host of a manual host change (English). */
 export function renderHostAssigned(data: HostAssignedData): Promise<RenderedEmail> {
   return finish(hostAssignedSubject(data).subject, HostBookingAssignedEmail(data));
+}
+
+/** host_booking_removed: the host a manual host change removed (English, no merchant details). */
+export function renderHostRemoved(data: HostRemovedData): Promise<RenderedEmail> {
+  return finish(hostRemovedSubject(data).subject, HostBookingRemovedEmail(data));
 }

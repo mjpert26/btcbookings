@@ -51,3 +51,21 @@ export async function loadHostChange(db: Db, bookingId: string, swap: Pick<HostS
     newHostEmail: to.is_active ? to.email : null,
   };
 }
+
+/** The removed host's name, address and zone, or null while they are on the booking. */
+export type RemovedHost = { name: string; email: string; timezone: string };
+
+export async function loadRemovedHost(db: Db, bookingId: string, userId: string): Promise<RemovedHost | null> {
+  const [row] = await db<RemovedHost[]>`
+    select u.name, u.email::text as email, u.timezone
+    from app.booking_hosts bh join app.users u on u.id = bh.user_id
+    where bh.booking_id = ${bookingId} and bh.user_id = ${userId} and bh.reassigned_at is not null
+  `;
+  return row ?? null;
+}
+
+/** Display names of users by id (actor and new host of a swap). */
+export async function userNames(db: Db, ids: string[]): Promise<Map<string, string>> {
+  const rows = await db<{ id: string; name: string }[]>`select id, name from app.users where id = any(${ids}::uuid[])`;
+  return new Map(rows.map((r) => [r.id, r.name]));
+}

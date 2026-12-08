@@ -15,6 +15,7 @@ import {
   renderHostNotice,
   renderHostOutlookFailed,
   renderHostReminder,
+  renderHostRemoved,
   renderInviteeEmail,
   type RenderedEmail,
 } from "@/server/email/render";
@@ -24,7 +25,7 @@ import { loadReminderSettings } from "@/server/booking/side-effects";
 import type { InviteeEmailData, InviteeKind } from "@/server/email/templates/invitee";
 import { laterOutlookJob } from "@/server/alerts/rules";
 import { handlePartnerEmail } from "@/server/email/partner-jobs";
-import { hostSwapRefSchema, loadHostChange } from "@/server/email/swap-emails";
+import { hostSwapRefSchema, loadHostChange, loadRemovedHost, userNames } from "@/server/email/swap-emails";
 
 const payloadSchema = z.object({
   template: z.enum([
@@ -303,6 +304,35 @@ async function hostEmail(sql: Sql, p: Payload, b: BookingRow, userId: string, no
   };
 }
 
+/**
+ * host_booking_removed: page, time, new host and actor only (A7). Null while the recipient is
+ * on the booking (swapped back).
+ */
+async function removedHostEmail(
+  sql: Sql,
+  b: BookingRow,
+  userId: string,
+  swap: NonNullable<Payload["swap"]>,
+): Promise<{ rendered: RenderedEmail; to: string } | null> {
+  const host = await loadRemovedHost(sql, b.id, userId);
+  if (!host) return null;
+  const [info, names] = await Promise.all([eventInfo(sql, b.event_type_id), userNames(sql, [swap.toUserId, swap.actorUserId])]);
+  return {
+    to: host.email,
+    rendered: await renderHostRemoved({
+      hostName: host.name,
+      eventName: info?.name ?? "",
+      start: b.start_at,
+      end: b.end_at,
+      timezone: host.timezone,
+      newHostName: names.get(swap.toUserId) ?? null,
+      actorName: names.get(swap.actorUserId) ?? "an admin",
+      dashboardUrl: `${env().APP_BASE_URL}/dashboard`,
+      logoUrl: logoUrl(),
+    }),
+  };
+}
+
 export async function handleEmailSend(
   job: Pick<JobRow, "id" | "payload" | "idempotency_key">,
   ctx: Pick<JobContext, "log">,
@@ -347,9 +377,7 @@ export async function handleEmailSend(
     email = { to: booking.invitee_email, ...(replyTo ? { replyTo } : {}), ...rendered, idempotencyKey, tag: p.template };
   } else {
     if (p.template === "booking_host_changed") throw new PermanentJobError("Invitee template addressed to a host");
-    if (p.template === "host_booking_removed") {
-      throw new PermanentJobError(`${p.template} is not available yet`);
-    }
+    if (p.template === "host_booking_removed" && !p.swap) throw new PermanentJobError("host_booking_removed needs payload.swap");
     if (p.template === "host_outlook_failed" && p.outlook) {
       // An admin may have retried the job, or a later job (the reconcile cron) repaired the
       // calendar, before this email went out. A job still in progress may die again, so the
@@ -360,11 +388,19 @@ export async function handleEmailSend(
       if (state?.recovered) return skip("outlook_job_recovered");
     }
     if (!(await isActiveUser(sql, p.recipient.userId))) return skip("host_inactive");
-    const host = await hostEmail(sql, p, booking, p.recipient.userId, now);
-    if (!host) return skip("not_a_host");
-    // Replies reach the merchant. The Outlook failure alert is internal and can go to a host
-    // removed from the booking, so it keeps the default (EMAIL_FROM).
-    const replyTo = p.template === "host_outlook_failed" ? undefined : replyAddress(booking.invitee_email);
+    let host: { rendered: RenderedEmail; to: string } | null;
+    if (p.template === "host_booking_removed" && p.swap) {
+      host = await removedHostEmail(sql, booking, p.recipient.userId, p.swap);
+      // Back on the booking after a later swap: the notice no longer applies.
+      if (!host) return skip("not_removed");
+    } else {
+      host = await hostEmail(sql, p, booking, p.recipient.userId, now);
+      if (!host) return skip("not_a_host");
+    }
+    // Replies reach the merchant. The Outlook failure alert and the removal notice can go to a
+    // host who is no longer on the booking, so they keep the default (EMAIL_FROM).
+    const internal = p.template === "host_outlook_failed" || p.template === "host_booking_removed";
+    const replyTo = internal ? undefined : replyAddress(booking.invitee_email);
     email = { to: host.to, ...(replyTo ? { replyTo } : {}), ...host.rendered, idempotencyKey, tag: p.template };
   }
 

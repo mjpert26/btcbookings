@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { renderHostAssigned, renderHostChangedEmail } from "@/server/email/render";
+import { renderHostAssigned, renderHostChangedEmail, renderHostRemoved } from "@/server/email/render";
+import type { HostRemovedData } from "@/server/email/templates/host-booking-removed";
 import { hostAssignedSubject, type HostAssignedData } from "@/server/email/templates/host-booking-assigned";
 import { hostChangedSubject, type HostChangedEmailData } from "@/server/email/templates/booking-host-changed";
 import en from "../../messages/en.json";
@@ -130,5 +131,44 @@ describe("host_booking_assigned", () => {
     const r = await renderHostAssigned(assigned({ selfAssigned: true, actorName: "Bob New" }));
     expect(r.html).toContain("You assigned this meeting to yourself");
     expect(r.html).not.toContain("assigned to you by");
+  });
+});
+
+describe("host_booking_removed", () => {
+  const removed = (over: Partial<HostRemovedData> = {}): HostRemovedData => ({
+    hostName: "Ann Old",
+    eventName: "Funding consultation",
+    start,
+    end,
+    timezone: "America/Chicago",
+    newHostName: "Bob New",
+    actorName: "Ada Admin",
+    dashboardUrl: "https://book.example.com/dashboard",
+    logoUrl: "https://book.example.com/brand/btc-logo.png",
+    ...over,
+  });
+
+  it("names the page, time in the host's zone, new host and who made the change", async () => {
+    const r = await renderHostRemoved(removed());
+    expect(r.subject).toBe("Removed: Funding consultation on Thursday, December 10, 2026");
+    expect(r.html).toContain("You were removed from a meeting");
+    expect(r.text).toContain("Hi Ann Old,");
+    expect(r.text).toContain("Thursday, December 10, 2026, 9:00 AM – 9:30 AM (Central Standard Time)");
+    expect(r.text).toContain("Bob New");
+    expect(r.text).toContain("Ada Admin");
+    expect(r.html).toContain('href="https://book.example.com/dashboard"');
+  });
+
+  it("has no field for merchant details", async () => {
+    // HostRemovedData has no invitee fields; extra properties are not rendered.
+    const r = await renderHostRemoved(removed({ ...({ inviteeName: "Pat Smith", inviteeEmail: "pat@example.com", answers: [{ label: "x", value: "90k" }] } as object) }));
+    for (const secret of ["Pat Smith", "pat@example.com", "90k", "Invitee"]) {
+      expect(r.subject + r.html + r.text).not.toContain(secret);
+    }
+  });
+
+  it("leaves out the new host when there is none", async () => {
+    const r = await renderHostRemoved(removed({ newHostName: null }));
+    expect(r.text).not.toContain("New host");
   });
 });

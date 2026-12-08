@@ -13,7 +13,7 @@ Integration database: `btc_test_wp_g`. One commit per task; each task is ticked 
   `src/server/time-off/index.ts`. Tests: `tests/integration/time-off-api-core.test.ts` (offset pages
   soonest first; `not_found` for a missing and an inactive user; `invalid` with field errors;
   `limit` at 100 upcoming blocks). Spec 5.
-- [ ] **2. API schemas and block shape.** `listTimeOffSchema` (`userId?`, `limit` 1..200 default 50,
+- [x] **2. API schemas and block shape.** `listTimeOffSchema` (`userId?`, `limit` 1..200 default 50,
   `offset` 0..10000 default 0), `createTimeOffSchema` (strict; `YYYY-MM-DD`, `HH:MM`, note up to 200,
   `idempotencyKey` 8..200), `type TimeOffBlock` (`id, userId, userName, start, end, allDay, timezone,
   note, createdBy, createdAt`, ISO UTC). Files: `src/server/api/services/timeOff.ts`. Tests:

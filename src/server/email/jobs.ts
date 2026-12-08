@@ -9,6 +9,7 @@ import { bookingById, bookingHosts, eventInfo, isActiveUser, type BookingRow } f
 import { eventPath } from "@/server/booking/load";
 import { redactEmail, sendEmail, type OutgoingEmail } from "@/server/email/send";
 import {
+  renderHostChangedEmail,
   renderHostConflict,
   renderHostNotice,
   renderHostOutlookFailed,
@@ -22,6 +23,7 @@ import { loadReminderSettings } from "@/server/booking/side-effects";
 import type { InviteeEmailData, InviteeKind } from "@/server/email/templates/invitee";
 import { laterOutlookJob } from "@/server/alerts/rules";
 import { handlePartnerEmail } from "@/server/email/partner-jobs";
+import { hostSwapRefSchema, loadHostChange } from "@/server/email/swap-emails";
 
 const payloadSchema = z.object({
   template: z.enum([
@@ -33,11 +35,16 @@ const payloadSchema = z.object({
     "host_booking_notice",
     "host_booking_reminder",
     "host_outlook_failed",
+    "booking_host_changed",
+    "host_booking_assigned",
+    "host_booking_removed",
   ]),
   bookingId: z.uuid(),
   recipient: z.union([z.literal("invitee"), z.object({ userId: z.uuid() })]),
   offsetMin: z.number().int().positive().optional(),
   outlook: z.object({ operation: z.enum(["create", "update", "remove"]), jobId: z.uuid() }).optional(),
+  /** booking_host_changed, host_booking_assigned, host_booking_removed: the manual host swap. */
+  swap: hostSwapRefSchema.optional(),
 });
 
 type Payload = z.infer<typeof payloadSchema>;
@@ -71,7 +78,7 @@ const TEAMS_LINK_RECHECK_SECONDS = 20;
  * deleted. After that the email goes out with the link the booking has.
  */
 async function awaitingTeamsLink(sql: Sql, p: Payload, b: BookingRow, now: number): Promise<boolean> {
-  if (p.template !== "booking_confirmed" && p.template !== "booking_rescheduled") return false;
+  if (p.template !== "booking_confirmed" && p.template !== "booking_rescheduled" && p.template !== "booking_host_changed") return false;
   if (b.location_type !== "teams") return false;
   const [row] = await sql<{ open: boolean }[]>`
     select exists (
@@ -97,6 +104,7 @@ export function skipReason(p: Payload, b: BookingRow, now: number): string | nul
       return b.status === "cancelled" ? null : "not_cancelled";
     case "booking_confirmed":
     case "booking_rescheduled":
+    case "booking_host_changed":
       return live ? null : `status_${b.status}`;
     case "booking_reminder":
       return reminderSkipReason("merchant", b, p.offsetMin, now);
@@ -107,6 +115,9 @@ export function skipReason(p: Payload, b: BookingRow, now: number): string | nul
       return null;
     case "host_conflict_flagged":
       return b.status === "flagged" ? null : `status_${b.status}`;
+    case "host_booking_assigned":
+    case "host_booking_removed":
+      return null;
   }
 }
 
@@ -293,14 +304,26 @@ export async function handleEmailSend(
     if (p.template.startsWith("host_")) {
       throw new PermanentJobError("Host template addressed to the invitee");
     }
+    let change: Awaited<ReturnType<typeof loadHostChange>> = null;
+    if (p.template === "booking_host_changed") {
+      if (!p.swap) throw new PermanentJobError("booking_host_changed needs payload.swap");
+      change = await loadHostChange(sql, booking.id, p.swap);
+      // A later swap replaced this swap's new host and sends its own email.
+      if (!change) return skip("superseded");
+    }
     if (await awaitingTeamsLink(sql, p, booking, now)) {
       // Does not use up an attempt; the job runs again after the delay.
       throw new DeferJobError("Waiting for the Teams meeting link", TEAMS_LINK_RECHECK_SECONDS);
     }
-    const rendered = await inviteeEmail(sql, p, booking);
-    const replyTo = await hostReplyTo(sql, booking.id);
+    const rendered = change ? await renderHostChangedEmail({ ...(await buildInviteeData(sql, booking)), ...change }) : await inviteeEmail(sql, p, booking);
+    // Replies to a host change reach the new host (spec 9).
+    const replyTo = replyAddress(change?.newHostEmail) ?? (await hostReplyTo(sql, booking.id));
     email = { to: booking.invitee_email, ...(replyTo ? { replyTo } : {}), ...rendered, idempotencyKey, tag: p.template };
   } else {
+    if (p.template === "booking_host_changed") throw new PermanentJobError("Invitee template addressed to a host");
+    if (p.template === "host_booking_assigned" || p.template === "host_booking_removed") {
+      throw new PermanentJobError(`${p.template} is not available yet`);
+    }
     if (p.template === "host_outlook_failed" && p.outlook) {
       // An admin may have retried the job, or a later job (the reconcile cron) repaired the
       // calendar, before this email went out. A job still in progress may die again, so the

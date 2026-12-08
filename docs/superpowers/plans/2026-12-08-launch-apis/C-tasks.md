@@ -46,7 +46,7 @@ Decisions taken here (where the spec is silent):
   (co-host). Files: `src/server/email/templates/booking-host-changed.tsx`, `src/server/email/render.ts`,
   messages. Test: unit `swap-messages-email-render.test.ts` (en and es, both roles, catalog keys and
   placeholders match in both languages, escaping by React). Spec 9.
-- [ ] 5. `email_send booking_host_changed` handler. Payload accepts the three new templates and
+- [x] 5. `email_send booking_host_changed` handler. Payload accepts the three new templates and
   `swap: HostSwapRef` (required for them); live booking only; `superseded` skip; waits for the Teams
   link like the rescheduled email; Reply-To the new host. File: `src/server/email/jobs.ts`. Test:
   integration `swap-messages-email.test.ts` (sent to the invitee in en and es; Teams wait defers;

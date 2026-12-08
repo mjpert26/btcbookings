@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { renderHostChangedEmail } from "@/server/email/render";
+import { renderHostAssigned, renderHostChangedEmail } from "@/server/email/render";
+import { hostAssignedSubject, type HostAssignedData } from "@/server/email/templates/host-booking-assigned";
 import { hostChangedSubject, type HostChangedEmailData } from "@/server/email/templates/booking-host-changed";
 import en from "../../messages/en.json";
 import es from "../../messages/es.json";
@@ -91,5 +92,43 @@ describe("booking_host_changed", () => {
     const r = await renderHostChangedEmail(changed({ newHostName: "<script>x</script>", organizerName: "<b>o</b>" }));
     expect(r.html).not.toContain("<script>");
     expect(r.html).toContain("&lt;script&gt;");
+  });
+});
+
+describe("host_booking_assigned", () => {
+  const assigned = (over: Partial<HostAssignedData> = {}): HostAssignedData => ({
+    hostName: "Bob New",
+    actorName: "Ada Admin",
+    selfAssigned: false,
+    eventName: "Funding consultation",
+    start,
+    end,
+    timezone: "America/Los_Angeles",
+    inviteeName: "Pat Smith",
+    inviteeEmail: "pat@example.com",
+    inviteePhone: "(212) 555-0142",
+    inviteeTimezone: "America/Chicago",
+    answers: [{ label: "Monthly revenue", value: "90k" }],
+    bookingUrl: "https://book.example.com/bookings/1",
+    logoUrl: "https://book.example.com/brand/btc-logo.png",
+    ...over,
+  });
+
+  it("is the new meeting notice, headed with who assigned it, in the host's zone", async () => {
+    const r = await renderHostAssigned(assigned());
+    expect(r.subject).toBe("Assigned to you: Funding consultation with Pat Smith on Thursday, December 10, 2026");
+    expect(hostAssignedSubject(assigned()).preview).toBe("Pat Smith, Thursday, December 10, 2026 at 7:00 AM PST");
+    expect(r.html).toContain("A meeting was assigned to you by Ada Admin");
+    expect(r.text).toContain("Hi Bob New,");
+    expect(r.text).toContain("Thursday, December 10, 2026, 7:00 AM – 7:30 AM (Pacific Standard Time)");
+    // The same details as the "New meeting booked" notice.
+    for (const detail of ["Pat Smith <pat@example.com>", "(212) 555-0142", "America/Chicago", "Monthly revenue", "90k"]) expect(r.text).toContain(detail);
+    expect(r.html).toContain('href="https://book.example.com/bookings/1"');
+  });
+
+  it("is worded for a team admin who assigned the meeting to themselves", async () => {
+    const r = await renderHostAssigned(assigned({ selfAssigned: true, actorName: "Bob New" }));
+    expect(r.html).toContain("You assigned this meeting to yourself");
+    expect(r.html).not.toContain("assigned to you by");
   });
 });

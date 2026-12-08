@@ -9,6 +9,7 @@ import { bookingById, bookingHosts, eventInfo, isActiveUser, type BookingRow } f
 import { eventPath } from "@/server/booking/load";
 import { redactEmail, sendEmail, type OutgoingEmail } from "@/server/email/send";
 import {
+  renderHostAssigned,
   renderHostChangedEmail,
   renderHostConflict,
   renderHostNotice,
@@ -105,6 +106,7 @@ export function skipReason(p: Payload, b: BookingRow, now: number): string | nul
     case "booking_confirmed":
     case "booking_rescheduled":
     case "booking_host_changed":
+    case "host_booking_assigned":
       return live ? null : `status_${b.status}`;
     case "booking_reminder":
       return reminderSkipReason("merchant", b, p.offsetMin, now);
@@ -115,7 +117,6 @@ export function skipReason(p: Payload, b: BookingRow, now: number): string | nul
       return null;
     case "host_conflict_flagged":
       return b.status === "flagged" ? null : `status_${b.status}`;
-    case "host_booking_assigned":
     case "host_booking_removed":
       return null;
   }
@@ -256,6 +257,31 @@ async function hostEmail(sql: Sql, p: Payload, b: BookingRow, userId: string, no
     where a.booking_id = ${b.id}
     order by q.position nulls last, a.question_key
   `;
+  if (p.template === "host_booking_assigned") {
+    if (!p.swap) throw new PermanentJobError("host_booking_assigned needs payload.swap");
+    // Merchant details go only to a current host: one swapped away again gets nothing.
+    if (!host.active) return null;
+    const [actor] = await sql<{ name: string }[]>`select name from app.users where id = ${p.swap.actorUserId}`;
+    return {
+      to: host.email,
+      rendered: await renderHostAssigned({
+        hostName: host.name,
+        actorName: actor?.name ?? "an admin",
+        selfAssigned: p.swap.actorUserId === userId,
+        eventName: info?.name ?? "",
+        start: b.start_at,
+        end: b.end_at,
+        timezone: host.timezone,
+        inviteeName: b.invitee_name,
+        inviteeEmail: b.invitee_email,
+        inviteePhone: b.invitee_phone,
+        inviteeTimezone: b.invitee_timezone,
+        answers: answers.map((a) => ({ label: pickLocalized(a.label, "en") || a.question_key, value: a.value })),
+        bookingUrl: `${env().APP_BASE_URL}/bookings/${b.id}`,
+        logoUrl: logoUrl(),
+      }),
+    };
+  }
   return {
     to: host.email,
     rendered: await renderHostNotice({
@@ -321,7 +347,7 @@ export async function handleEmailSend(
     email = { to: booking.invitee_email, ...(replyTo ? { replyTo } : {}), ...rendered, idempotencyKey, tag: p.template };
   } else {
     if (p.template === "booking_host_changed") throw new PermanentJobError("Invitee template addressed to a host");
-    if (p.template === "host_booking_assigned" || p.template === "host_booking_removed") {
+    if (p.template === "host_booking_removed") {
       throw new PermanentJobError(`${p.template} is not available yet`);
     }
     if (p.template === "host_outlook_failed" && p.outlook) {

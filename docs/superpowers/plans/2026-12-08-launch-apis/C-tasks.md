@@ -52,7 +52,7 @@ Decisions taken here (where the spec is silent):
   integration `swap-messages-email.test.ts` (sent to the invitee in en and es; Teams wait defers;
   superseded; cancelled; Reply-To; host templates refused for the invitee; missing `swap` is permanent;
   no internal Ids or Salesforce Ids in the email). Spec 2.5, 9.
-- [ ] 6. `host_booking_assigned` email. Template as the "New meeting booked" notice headed "A meeting
+- [x] 6. `host_booking_assigned` email. Template as the "New meeting booked" notice headed "A meeting
   was assigned to you by <actor>" (self-assignment worded for the actor), booking link; handler sends
   it whatever `notify_host_by_email` says, only while the recipient is an active host. Files:
   `src/server/email/templates/host-booking-assigned.tsx`, `host-booking-notice.tsx` (shared rows),

@@ -155,3 +155,61 @@ describe("booking_host_changed", () => {
     expect(sent).toHaveLength(0);
   });
 });
+
+describe("host_booking_assigned", () => {
+  it("sends the new host the meeting details, headed with who assigned it, whatever their notification setting", async () => {
+    const s = await setup();
+    await sql`insert into app.user_settings (user_id, notify_host_by_email) values (${s.bob.id}, false)`;
+    await swapHostRows(sql, { bookingId: s.bookingId, fromUserId: s.ann.id, toUserId: s.bob.id });
+    const job = await emailJob(s.bookingId, "host_booking_assigned", { userId: s.bob.id }, swapRef({ actorUserId: s.admin.id, fromUserId: s.ann.id, toUserId: s.bob.id }));
+
+    expect(await handleEmailSend(job, ctx)).toEqual({ result: { sent: true, providerId: "re_test" } });
+    const e = sent[0];
+    expect(e.to).toBe(s.bob.email);
+    expect(e.replyTo).toBe("pat@example.com");
+    expect(e.tag).toBe("host_booking_assigned");
+    expect(e.subject).toMatch(/^Assigned to you: Funding consultation with Pat Smith on /);
+    expect(e.html).toContain("A meeting was assigned to you by Ada Admin");
+    expect(e.text).toContain("Pacific Standard Time");
+    for (const detail of ["pat@example.com", "(212) 555-0142", "Monthly revenue 90k"]) expect(e.text).toContain(detail);
+    expect(e.html).toContain(`http://localhost:3000/bookings/${s.bookingId}`);
+    expect(everything(e)).not.toContain(SF_LEAD);
+  });
+
+  it("is worded for a team admin who took the meeting themselves", async () => {
+    const s = await setup();
+    await swapHostRows(sql, { bookingId: s.bookingId, fromUserId: s.ann.id, toUserId: s.bob.id });
+    await handleEmailSend(await emailJob(s.bookingId, "host_booking_assigned", { userId: s.bob.id }, swapRef({ actorUserId: s.bob.id, fromUserId: s.ann.id, toUserId: s.bob.id })), ctx);
+    expect(sent[0].html).toContain("You assigned this meeting to yourself");
+  });
+
+  it("is skipped, with no merchant details sent, when the host was swapped away again", async () => {
+    const s = await setup();
+    await swapHostRows(sql, { bookingId: s.bookingId, fromUserId: s.ann.id, toUserId: s.bob.id });
+    const job = await emailJob(s.bookingId, "host_booking_assigned", { userId: s.bob.id }, swapRef({ actorUserId: s.admin.id, fromUserId: s.ann.id, toUserId: s.bob.id }));
+    await swapHostRows(sql, { bookingId: s.bookingId, fromUserId: s.bob.id, toUserId: s.cy.id });
+    expect(await handleEmailSend(job, ctx)).toEqual({ result: { skipped: "not_a_host" } });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("is skipped for a deactivated host and a booking that is no longer live", async () => {
+    const s = await setup();
+    await swapHostRows(sql, { bookingId: s.bookingId, fromUserId: s.ann.id, toUserId: s.bob.id });
+    const job = await emailJob(s.bookingId, "host_booking_assigned", { userId: s.bob.id }, swapRef({ actorUserId: s.admin.id, fromUserId: s.ann.id, toUserId: s.bob.id }));
+    await sql`update app.users set is_active = false where id = ${s.bob.id}`;
+    expect(await handleEmailSend(job, ctx)).toEqual({ result: { skipped: "host_inactive" } });
+    await sql`update app.users set is_active = true where id = ${s.bob.id}`;
+    await sql`update app.bookings set status = 'cancelled', cancelled_at = now() where id = ${s.bookingId}`;
+    expect(await handleEmailSend(job, ctx)).toEqual({ result: { skipped: "status_cancelled" } });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("refuses a payload without the swap, or addressed to the invitee", async () => {
+    const s = await setup();
+    await swapHostRows(sql, { bookingId: s.bookingId, fromUserId: s.ann.id, toUserId: s.bob.id });
+    await expect(handleEmailSend(await emailJob(s.bookingId, "host_booking_assigned", { userId: s.bob.id }), ctx)).rejects.toBeInstanceOf(PermanentJobError);
+    const toInvitee = await emailJob(s.bookingId, "host_booking_assigned", "invitee", swapRef({ actorUserId: s.admin.id, fromUserId: s.ann.id, toUserId: s.bob.id }));
+    await expect(handleEmailSend(toInvitee, ctx)).rejects.toBeInstanceOf(PermanentJobError);
+    expect(sent).toHaveLength(0);
+  });
+});

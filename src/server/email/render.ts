@@ -5,6 +5,7 @@ import { BookingHostChangedEmail, hostChangedSubject, type HostChangedEmailData 
 import { BookingConfirmedEmail } from "@/server/email/templates/booking-confirmed";
 import { BookingReminderEmail } from "@/server/email/templates/booking-reminder";
 import { BookingRescheduledEmail } from "@/server/email/templates/booking-rescheduled";
+import { HostBookingAssignedEmail, hostAssignedSubject, type HostAssignedData } from "@/server/email/templates/host-booking-assigned";
 import { HostBookingNoticeEmail, hostNoticeSubject, type HostNoticeData } from "@/server/email/templates/host-booking-notice";
 import { HostBookingReminderEmail, hostReminderSubject, type HostReminderData } from "@/server/email/templates/host-booking-reminder";
 import {
@@ -52,4 +53,9 @@ export function renderHostReminder(data: HostReminderData): Promise<RenderedEmai
 /** booking_host_changed: the invitee's notice of a manual host change (en and es). */
 export function renderHostChangedEmail(data: HostChangedEmailData): Promise<RenderedEmail> {
   return finish(hostChangedSubject(data).subject, BookingHostChangedEmail(data));
+}
+
+/** host_booking_assigned: the new host of a manual host change (English). */
+export function renderHostAssigned(data: HostAssignedData): Promise<RenderedEmail> {
+  return finish(hostAssignedSubject(data).subject, HostBookingAssignedEmail(data));
 }

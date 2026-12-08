@@ -106,12 +106,14 @@ export default async function BookingDetailPage({ params }: { params: Promise<{ 
   const { b, hosts, answers, history, upsert, deleteFailures } = data;
   // A dead upsert left the primary host's calendar without the event (create) or with old details (update).
   const failedUpsert = upsert?.status === "dead" ? upsert : null;
-  const live = b.status === "confirmed" || b.status === "flagged";
   const outlookFailure = (h: { user_id: string; role: string; active: boolean; has_event: boolean }): OutlookFailure | null => {
-    // A removal does not apply to a host who is on the live booking again (the function also leaves these out).
-    const removal = live && h.active ? undefined : deleteFailures.find((f) => f.user_id === h.user_id);
+    // app.booking_outlook_delete_failures() returns only removals that still apply. For a host
+    // on the live booking that is the old organizer event of a former primary host who is
+    // back as a collective co-host (spec 2.5), so active hosts are not filtered again here.
+    const removal = deleteFailures.find((f) => f.user_id === h.user_id);
     if (removal) {
-      return { title: "Outlook could not remove the event", note: "The meeting is still on this calendar.", jobId: removal.id, lastError: removal.last_error };
+      const note = h.active ? "The old event for this meeting is still on this calendar." : "The meeting is still on this calendar.";
+      return { title: "Outlook could not remove the event", note, jobId: removal.id, lastError: removal.last_error };
     }
     if (!failedUpsert || !h.active || h.role !== "primary") return null;
     return h.has_event

@@ -99,3 +99,83 @@ describe("previously line", () => {
     }
   });
 });
+
+describe("booking_removed direct message", () => {
+  const removedJob = (bookingId: string, userId: string) => ({
+    id: crypto.randomUUID(),
+    payload: { template: "booking_removed", bookingId, userId },
+  });
+
+  it("tells the removed host the page, time in their zone and new host, without invitee details", async () => {
+    const { ann, bob, bookingId, start } = await liveBooking();
+    await setSetting(sql, "SLACK_HOST_DMS", "on");
+    await swapHostRows(sql, { bookingId, fromUserId: ann.id, toUserId: bob.id });
+    const { fake, deps } = fakeSlack({ [ann.email]: "UANN" });
+
+    const out = await handleSlackDm(removedJob(bookingId, ann.id), ctx, deps);
+    expect(out).toEqual({ result: { sent: true, slackUserId: "UANN" } });
+    const [call] = fake.callsTo("chat.postMessage");
+    expect(call.args.channel).toBe("UANN");
+    const when = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" }).format(start);
+    expect(call.args.text).toMatch(/^You were removed from Funding consultation on .+ C[SD]T\. New host: Bob New\.$/);
+    expect(call.args.text).toContain(when);
+    for (const secret of ["Pat Smith", "pat@example.com", "555-0142", bookingId]) expect(call.args.text).not.toContain(secret);
+  });
+
+  it("sends nothing while host messages are off", async () => {
+    const { ann, bob, bookingId } = await liveBooking();
+    await swapHostRows(sql, { bookingId, fromUserId: ann.id, toUserId: bob.id });
+    const { fake, deps } = fakeSlack({ [ann.email]: "UANN" });
+    expect(await handleSlackDm(removedJob(bookingId, ann.id), ctx, deps)).toEqual({ result: { skipped: "host_dms_off" } });
+    await setSetting(sql, "SLACK_HOST_DMS", "off");
+    expect(await handleSlackDm(removedJob(bookingId, ann.id), ctx, deps)).toEqual({ result: { skipped: "host_dms_off" } });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("is skipped when the host is on the booking again", async () => {
+    const { ann, bob, bookingId } = await liveBooking();
+    await setSetting(sql, "SLACK_HOST_DMS", "on");
+    await swapHostRows(sql, { bookingId, fromUserId: ann.id, toUserId: bob.id });
+    await swapHostRows(sql, { bookingId, fromUserId: bob.id, toUserId: ann.id });
+    const { fake, deps } = fakeSlack({ [ann.email]: "UANN" });
+    expect(await handleSlackDm(removedJob(bookingId, ann.id), ctx, deps)).toEqual({ result: { skipped: "not_removed" } });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("is skipped for someone who was never on the booking, a missing booking, or a meeting that is over", async () => {
+    const { ann, bob, cy, bookingId } = await liveBooking();
+    await setSetting(sql, "SLACK_HOST_DMS", "on");
+    await swapHostRows(sql, { bookingId, fromUserId: ann.id, toUserId: bob.id });
+    const { fake, deps } = fakeSlack({ [ann.email]: "UANN", [cy.email]: "UCY" });
+    expect(await handleSlackDm(removedJob(bookingId, cy.id), ctx, deps)).toEqual({ result: { skipped: "not_removed" } });
+    expect(await handleSlackDm(removedJob(crypto.randomUUID(), ann.id), ctx, deps)).toEqual({ result: { skipped: "booking_not_found" } });
+    await sql`update app.bookings set start_at = now() - interval '2 hours', end_at = now() - interval '90 minutes' where id = ${bookingId}`;
+    expect(await handleSlackDm(removedJob(bookingId, ann.id), ctx, deps)).toEqual({ result: { skipped: "meeting_over" } });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("is skipped for a deactivated user", async () => {
+    const { ann, bob, bookingId } = await liveBooking();
+    await setSetting(sql, "SLACK_HOST_DMS", "on");
+    await swapHostRows(sql, { bookingId, fromUserId: ann.id, toUserId: bob.id });
+    await sql`update app.users set is_active = false where id = ${ann.id}`;
+    const { fake, deps } = fakeSlack({ [ann.email]: "UANN" });
+    expect(await handleSlackDm(removedJob(bookingId, ann.id), ctx, deps)).toEqual({ result: { skipped: "host_inactive" } });
+    expect(fake.callsTo("chat.postMessage")).toHaveLength(0);
+  });
+
+  it("names the co-host who replaced a collective co-host, not the primary", async () => {
+    const { ann, bob, cy, eventTypeId, start } = await liveBooking({ mode: "collective" });
+    const bookingId = await makeBooking(sql, {
+      eventTypeId,
+      start: new Date(start.getTime() + 86_400_000),
+      end: new Date(start.getTime() + 86_400_000 + 1800_000),
+      hosts: [{ userId: ann.id }, { userId: bob.id, role: "collective" }],
+    });
+    await setSetting(sql, "SLACK_HOST_DMS", "on");
+    await swapHostRows(sql, { bookingId, fromUserId: bob.id, toUserId: cy.id });
+    const { fake, deps } = fakeSlack({ [bob.email]: "UBOB" });
+    expect(await handleSlackDm(removedJob(bookingId, bob.id), ctx, deps)).toEqual({ result: { sent: true, slackUserId: "UBOB" } });
+    expect(fake.callsTo("chat.postMessage")[0].args.text).toMatch(/New host: Cy Third\.$/);
+  });
+});

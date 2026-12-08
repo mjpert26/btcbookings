@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bookingNoticeText, type BookingNoticeData } from "@/server/slack/booking-notice-text";
+import { bookingNoticeText, bookingRemovedText, type BookingNoticeData } from "@/server/slack/booking-notice-text";
 
 /** Slack booking notices after a host change (spec 9): "previously <name>". */
 
@@ -40,5 +40,34 @@ describe("reassigned notice", () => {
     for (const event of ["created", "rescheduled", "cancelled"] as const) {
       expect(bookingNoticeText(event, { ...base, previousHostName: "Ann Old" })).not.toContain("Previously");
     }
+  });
+});
+
+describe("booking_removed direct message", () => {
+  const removed = {
+    eventName: "Funding consultation",
+    start: new Date("2026-12-10T15:00:00Z"),
+    timezone: "America/Chicago",
+    newHostName: "Bob New",
+  };
+
+  it("says which meeting, when in the recipient's zone, and who the new host is", () => {
+    expect(bookingRemovedText(removed)).toBe("You were removed from Funding consultation on Thu, Dec 10, 2026, 9:00 AM CST. New host: Bob New.");
+  });
+
+  it("escapes the page and host names", () => {
+    const text = bookingRemovedText({ ...removed, eventName: "Intro <!channel>", newHostName: "Bob & <@U1>\nX" });
+    expect(text).toBe("You were removed from Intro &lt;!channel&gt; on Thu, Dec 10, 2026, 9:00 AM CST. New host: Bob &amp; &lt;@U1&gt; X.");
+  });
+
+  it("leaves out the new host when there is none", () => {
+    expect(bookingRemovedText({ ...removed, newHostName: null })).toBe("You were removed from Funding consultation on Thu, Dec 10, 2026, 9:00 AM CST.");
+  });
+
+  it("takes no invitee details", () => {
+    // The input type has no invitee fields; extra properties are not rendered.
+    const text = bookingRemovedText({ ...removed, ...({ inviteeName: "Pat Smith", inviteeEmail: "pat@example.com" } as object) });
+    expect(text).not.toContain("Pat");
+    expect(text).not.toContain("@example.com");
   });
 });

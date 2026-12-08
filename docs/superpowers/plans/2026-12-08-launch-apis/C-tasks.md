@@ -28,7 +28,7 @@ Decisions taken here (where the spec is silent):
   Tests: unit `swap-messages-notice-text.test.ts` (line only for reassigned, escaped, absent without a
   previous host); integration `swap-messages-slack.test.ts` (channel post and new host DM after a
   reassignment name the previous host; created notices unchanged). Spec 2.5, 9.
-- [ ] 2. Slack `booking_removed` DM. `bookingRemovedText()` ("You were removed from <page> on <time>.
+- [x] 2. Slack `booking_removed` DM. `bookingRemovedText()` ("You were removed from <page> on <time>.
   New host: <name>.", recipient's zone); `handleBookingRemovedDm` replaces A's stub: gated by
   `SLACK_HOST_DMS`, skips when the user is back on the booking, the meeting is over or the booking is
   missing; finds the new host by role and assignment time. Files: `src/server/slack/dm-booking-removed.ts`,

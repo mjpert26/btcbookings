@@ -150,3 +150,20 @@ export function hostReminderText(d: BookingNoticeData, minutesLeft: number): str
   ];
   return lines.join("\n").slice(0, MAX_MESSAGE);
 }
+
+/** What the removed host's direct message needs. No invitee details (spec 9, A7). */
+export type BookingRemovedData = {
+  eventName: string;
+  start: Date;
+  /** The recipient's IANA zone. */
+  timezone: string;
+  /** The host who took the booking over, or null when none is found. */
+  newHostName: string | null;
+};
+
+/** "You were removed from <page> on <time>. New host: <name>." */
+export function bookingRemovedText(d: BookingRemovedData): string {
+  const name = slackText(d.eventName) || "a meeting";
+  const newHost = d.newHostName?.trim() ? ` New host: ${slackText(d.newHostName)}.` : "";
+  return `You were removed from ${name} on ${formatNoticeTime(d.start, d.timezone)}.${newHost}`.slice(0, MAX_MESSAGE);
+}

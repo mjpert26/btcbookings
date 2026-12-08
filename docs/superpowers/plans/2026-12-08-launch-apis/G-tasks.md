@@ -8,7 +8,7 @@ and `time_off.delete`, never the note), C14 (`time_off.read_all`, `time_off.mana
 
 Integration database: `btc_test_wp_g`. One commit per task; each task is ticked in the same commit.
 
-- [ ] **1. Time off core: `offset` and failure codes.** `listTimeOff` gains `offset`;
+- [x] **1. Time off core: `offset` and failure codes.** `listTimeOff` gains `offset`;
   `CreateTimeOffResult` failures gain `code` (`not_found`, `invalid`, `limit`). Files:
   `src/server/time-off/index.ts`. Tests: `tests/integration/time-off-api-core.test.ts` (offset pages
   soonest first; `not_found` for a missing and an inactive user; `invalid` with field errors;

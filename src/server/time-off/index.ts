@@ -76,10 +76,13 @@ export async function timeOffZone(db: Db, userId: string): Promise<string | null
 }
 
 /**
- * Blocks that have not ended, soonest first. Pass userId to limit the list to one person.
- * Row-level security limits agents to their own blocks.
+ * Blocks that have not ended, soonest first. Pass userId to limit the list to one person, and
+ * limit and offset to read one page. Row-level security limits agents to their own blocks.
  */
-export async function listTimeOff(tx: Tx, opts: { userId?: string | null; now?: Date; limit?: number } = {}): Promise<TimeOffBlock[]> {
+export async function listTimeOff(
+  tx: Tx,
+  opts: { userId?: string | null; now?: Date; limit?: number; offset?: number } = {},
+): Promise<TimeOffBlock[]> {
   const now = opts.now ?? new Date();
   const rows = await tx<BlockRow[]>`
     select t.id, t.user_id, u.name as user_name, t.starts_at, t.ends_at, t.all_day, t.timezone, t.note,
@@ -91,6 +94,7 @@ export async function listTimeOff(tx: Tx, opts: { userId?: string | null; now?: 
       ${opts.userId ? tx`and t.user_id = ${opts.userId}` : tx``}
     order by t.starts_at, t.ends_at, t.id
     limit ${opts.limit ?? 500}
+    offset ${opts.offset ?? 0}
   `;
   return rows.map(toBlock);
 }
@@ -161,9 +165,16 @@ export async function bookingsInsideBlocks(
   return out;
 }
 
+/**
+ * Why a create was refused: the person is missing or inactive (not_found), the input is not
+ * valid (invalid, with errors keyed by field), or the person already has TIME_OFF_MAX_FUTURE
+ * upcoming blocks (limit).
+ */
+export type CreateTimeOffFailure = "not_found" | "invalid" | "limit";
+
 export type CreateTimeOffResult =
   | { ok: true; block: TimeOffBlock; overlapping: OverlappingBooking[] }
-  | { ok: false; message: string; errors?: Record<string, string> };
+  | { ok: false; code: CreateTimeOffFailure; message: string; errors?: Record<string, string> };
 
 /**
  * Adds a time-off block for `userId` and audits it in the same transaction. The input is
@@ -177,9 +188,11 @@ export async function createTimeOff(
 ): Promise<CreateTimeOffResult> {
   const now = p.now ?? new Date();
   const zone = await timeOffZone(tx, p.userId);
-  if (!zone) return { ok: false, message: "That person was not found or is no longer active." };
+  if (!zone) return { ok: false, code: "not_found", message: "That person was not found or is no longer active." };
   const parsed = parseTimeOff(p.input, { zone, now: now.getTime() });
-  if (!parsed.ok) return { ok: false, message: parsed.errors._form ?? "Please fix the highlighted fields.", errors: parsed.errors };
+  if (!parsed.ok) {
+    return { ok: false, code: "invalid", message: parsed.errors._form ?? "Please fix the highlighted fields.", errors: parsed.errors };
+  }
   const v = parsed.value;
 
   // Serializes adds for one person so the limit below cannot be passed by concurrent saves.
@@ -190,6 +203,7 @@ export async function createTimeOff(
   if (n >= TIME_OFF_MAX_FUTURE) {
     return {
       ok: false,
+      code: "limit",
       message: `There are already ${TIME_OFF_MAX_FUTURE} upcoming time-off blocks. Delete one before adding another.`,
     };
   }

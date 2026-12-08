@@ -10,7 +10,7 @@ viewer's RLS (`withSessionUser`) and writes nothing.
 
 Each task is one test-first cycle and one commit. Tests run against `btc_test_wp_j`.
 
-- [ ] **1. Host column shows only current hosts.** Bookings list host aggregate keeps only
+- [x] **1. Host column shows only current hosts.** Bookings list host aggregate keeps only
   `reassigned_at is null` rows. Files: `src/app/(app)/bookings/page.tsx`. Test (new)
   `tests/integration/bookings-no-show-list.test.ts`: after a swap the row lists the new host only;
   a collective booking still lists both active hosts. Spec 6.6, 15.

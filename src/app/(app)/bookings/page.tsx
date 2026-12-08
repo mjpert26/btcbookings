@@ -66,7 +66,7 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
              et.name as event_type_name,
              (select string_agg(u.name, ', ' order by bh.role, u.name)
                 from app.booking_hosts bh join app.users u on u.id = bh.user_id
-                where bh.booking_id = b.id) as hosts
+                where bh.booking_id = b.id and bh.reassigned_at is null) as hosts
       from app.bookings b
       join app.event_types et on et.id = b.event_type_id
       ${where}

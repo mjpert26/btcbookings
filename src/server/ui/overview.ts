@@ -1,5 +1,6 @@
 import "server-only";
-import type { Db } from "@/server/db/client";
+import { service, type Db } from "@/server/db/client";
+import { breakerStates, type BreakerName } from "@/server/salesforce/circuit-breaker";
 import { notCancelledReminder, RETRYABLE_DEAD_KINDS } from "@/server/alerts/rules";
 
 export type AdminCounts = {
@@ -93,4 +94,24 @@ export async function listRetryableDeadJobs(db: Db, limit = 25): Promise<Retryab
     order by j.updated_at desc, j.id
     limit ${limit}
   `;
+}
+
+/** What each Salesforce lane breaker pauses, as the admin pages say it. */
+export const BREAKER_LABELS: Record<BreakerName, string> = {
+  n8n_lead_create: "Lead create jobs",
+  n8n_lead_actions: "Lead Actions jobs (owner sync and rep no-shows)",
+};
+
+export type LanePause = { name: BreakerName; label: string; openUntil: Date };
+
+/**
+ * Salesforce lane breakers that are open now ("Salesforce jobs paused until <time>", spec
+ * section 7). app.circuit_breakers has no app_user grants, so this reads on the service
+ * connection; call it only on pages that are already limited to admins.
+ */
+export async function salesforceLanePauses(db: Db = service()): Promise<LanePause[]> {
+  const now = Date.now();
+  return (await breakerStates(db))
+    .filter((b) => b.openUntil && b.openUntil.getTime() > now)
+    .map((b) => ({ name: b.name, label: BREAKER_LABELS[b.name], openUntil: b.openUntil! }));
 }

@@ -1,10 +1,44 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type React from "react";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { DateTime } from "luxon";
 import { connectTestDb, makeUser, truncateAll } from "../helpers/db";
 import { leadJob, ownerSyncBooking, ownerSyncJob } from "../helpers/owner-sync-fixtures";
 import { withUser, type Sql } from "@/server/db/client";
+import { sha256Hex } from "@/server/crypto/random";
 import { ForbiddenError, listSfJobs, ownerChangesNotApplied, sfJobCounts } from "@/server/salesforce/admin";
 
-/** Admin > Salesforce jobs for every lane kind (spec section 7, 3.3): listing and counts. */
+/**
+ * Admin > Salesforce jobs for every lane kind (spec section 7, 3.3): listing, counts, single
+ * and bulk retry, and the page.
+ */
+
+const req = vi.hoisted(() => ({ token: undefined as string | undefined }));
+vi.mock("next/headers", () => ({
+  headers: async () => new Headers({ "x-forwarded-for": "203.0.113.9" }),
+  cookies: async () => ({
+    get: (name: string) => (req.token && name === "btc_session" ? { name, value: req.token } : undefined),
+    set: () => undefined,
+    delete: () => undefined,
+  }),
+}));
+vi.mock("next/cache", () => ({ revalidatePath: () => undefined }));
+vi.mock("next/navigation", () => ({
+  redirect: (url: string) => {
+    throw new Error(`redirect:${url}`);
+  },
+  notFound: () => {
+    throw new Error("not found");
+  },
+  usePathname: () => "/admin/salesforce/jobs",
+  useRouter: () => ({ refresh: () => undefined, push: () => undefined, replace: () => undefined }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+const { renderToReadableStream } = await import("react-dom/server");
+const { default: JobsPage } = await import("@/app/(app)/admin/(admin-only)/salesforce/jobs/page");
+const { retrySfJobAction, retrySfJobsBulkAction } = await import("@/app/(app)/admin/_actions/salesforce");
+
+const IDLE = { status: "idle" } as never;
 
 let sql: Sql;
 beforeAll(() => {
@@ -15,7 +49,26 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await truncateAll(sql);
+  req.token = undefined;
 });
+
+async function signIn(userId: string): Promise<void> {
+  const token = `test-session-${userId}-${Math.random()}`;
+  await sql`insert into app.sessions (id, user_id, expires_at) values (${sha256Hex(token)}, ${userId}, now() + interval '1 day')`;
+  req.token = token;
+}
+
+function form(fields: Record<string, string>): FormData {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields)) fd.append(k, v);
+  return fd;
+}
+
+async function render(el: React.ReactNode): Promise<string> {
+  const stream = await renderToReadableStream(el);
+  await stream.allReady;
+  return new Response(stream).text();
+}
 
 async function setJob(id: string, status: string, result: Record<string, unknown> | null = null, updatedAt?: Date) {
   await sql`update app.jobs set status = ${status}, result = ${result ? sql.json(result as never) : null} where id = ${id}`;
@@ -118,5 +171,123 @@ describe("Salesforce job counts", () => {
       ],
     });
     expect((await sfJobCounts(admin)).ownerNotApplied).toEqual(n);
+  });
+});
+
+async function job(id: string) {
+  const [j] = await sql<{ status: string; max_attempts: number }[]>`select status::text as status, max_attempts from app.jobs where id = ${id}`;
+  return j;
+}
+
+describe("retrySfJobAction", () => {
+  it("retries a dead job of a new kind and audits it", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const f = await ownerSyncBooking(sql);
+    const id = await ownerSyncJob(sql, f.bookingId);
+    await sql`update app.jobs set status = 'dead', attempts = 8 where id = ${id}`;
+    await signIn(admin.id);
+    expect(await retrySfJobAction(IDLE, form({ jobId: id }))).toMatchObject({
+      status: "success",
+      message: "Job queued for retry. It now has up to 8 more attempts.",
+    });
+    expect(await job(id)).toEqual({ status: "pending", max_attempts: 16 });
+    const [audit] = await sql<{ action: string; entity_type: string; ip_hash: string | null }[]>`
+      select action, entity_type, ip_hash from app.audit_log where entity_id = ${id}
+    `;
+    expect(audit).toMatchObject({ action: "sf_job.retry", entity_type: "sf_job" });
+    expect(audit.ip_hash).toBeTruthy();
+  });
+
+  it("explains a refusal", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const f = await ownerSyncBooking(sql);
+    const id = await ownerSyncJob(sql, f.bookingId);
+    await sql`update app.jobs set status = 'dead' where id = ${id}`;
+    await sql`update app.bookings set status = 'cancelled' where id = ${f.bookingId}`;
+    await signIn(admin.id);
+    expect(await retrySfJobAction(IDLE, form({ jobId: id }))).toMatchObject({
+      status: "error",
+      message: "The booking is no longer live; use Re-sync Salesforce owner on a live booking.",
+    });
+    expect((await job(id)).status).toBe("dead");
+  });
+
+  it("keeps the lead job retry for sf_lead_create", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const f = await ownerSyncBooking(sql);
+    const id = await leadJob(sql, f.bookingId, "dead");
+    await signIn(admin.id);
+    expect(await retrySfJobAction(IDLE, form({ jobId: id }))).toMatchObject({ status: "success" });
+    const [audit] = await sql<{ action: string }[]>`select action from app.audit_log where entity_id = ${id}`;
+    expect(audit.action).toBe("sf_lead_job.retry");
+  });
+});
+
+describe("retrySfJobsBulkAction", () => {
+  it("retries the dead jobs of one kind in a date range, applying each job's refusals", async () => {
+    const admin = await makeUser(sql, { role: "admin", timezone: "America/New_York" });
+    const live = await ownerSyncBooking(sql);
+    const gone = await ownerSyncBooking(sql);
+    const a = await ownerSyncJob(sql, live.bookingId);
+    const b = await ownerSyncJob(sql, gone.bookingId);
+    await sql`update app.jobs set status = 'dead' where id in (${a}, ${b})`;
+    await sql`update app.bookings set status = 'cancelled' where id = ${gone.bookingId}`;
+    await signIn(admin.id);
+    const today = DateTime.now().setZone("America/New_York").toISODate()!;
+    expect(await retrySfJobsBulkAction(IDLE, form({ kind: "sf_lead_owner_sync", from: today, to: today }))).toMatchObject({
+      status: "success",
+      message: "1 job queued for retry. 1 job could not be retried (for example, its booking is no longer live).",
+    });
+    expect((await job(a)).status).toBe("pending");
+    expect((await job(b)).status).toBe("dead");
+    const [audit] = await sql<{ after: Record<string, unknown> }[]>`select after from app.audit_log where action = 'sf_job.retry_bulk'`;
+    expect(audit.after).toMatchObject({ kind: "sf_lead_owner_sync", retried: 1, refused: 1 });
+  });
+
+  it("checks the kind and the range", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    await signIn(admin.id);
+    expect(await retrySfJobsBulkAction(IDLE, form({ kind: "email_send", from: "2026-12-01", to: "2026-12-02" }))).toMatchObject({
+      status: "error",
+      fieldErrors: { kind: "Choose a Salesforce job kind." },
+    });
+    expect(await retrySfJobsBulkAction(IDLE, form({ kind: "sf_lead_owner_sync", from: "2026-12-05", to: "2026-12-01" }))).toMatchObject({
+      status: "error",
+      fieldErrors: { to: "The end date must be on or after the start date." },
+    });
+    expect(await retrySfJobsBulkAction(IDLE, form({ kind: "sf_lead_owner_sync", from: "", to: "2026-12-01" }))).toMatchObject({
+      status: "error",
+      fieldErrors: { from: "Choose a start date." },
+    });
+  });
+
+  it("is refused for anyone but an admin", async () => {
+    const manager = await makeUser(sql, { role: "manager" });
+    await signIn(manager.id);
+    await expect(retrySfJobsBulkAction(IDLE, form({ kind: "sf_lead_owner_sync", from: "2026-12-01", to: "2026-12-02" }))).rejects.toThrow(
+      "redirect:/dashboard?error=forbidden",
+    );
+    await expect(retrySfJobAction(IDLE, form({ jobId: "6f1c2b8e-6a51-4f0e-9a43-6e1f6b2f5a10" }))).rejects.toThrow("redirect:/dashboard?error=forbidden");
+  });
+});
+
+describe("Admin > Salesforce jobs page", () => {
+  it("shows every kind with its result lines, the counts and a paused breaker", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const f = await ownerSyncBooking(sql);
+    const id = await ownerSyncJob(sql, f.bookingId);
+    await setJob(id, "succeeded", skipped("hot_lead"));
+    await sql`insert into app.circuit_breakers (name, consecutive_failures, open_until) values ('n8n_lead_actions', 5, now() + interval '4 minutes')`;
+    await signIn(admin.id);
+
+    const html = await render(await JobsPage({ searchParams: Promise.resolve({}) }));
+    expect(html).toContain("Owner sync");
+    expect(html).toContain("Skipped: The Lead is a Hot Lead (hot_lead)");
+    expect(html).toContain("Salesforce owner changes not applied, last 7 days: 1");
+    expect(html).toContain("Lead Actions jobs (owner sync and rep no-shows) are paused until");
+    expect(html).toContain("Retry dead jobs in bulk");
+
+    const filtered = await render(await JobsPage({ searchParams: Promise.resolve({ kind: "sf_lead_create" }) }));
+    expect(filtered).not.toContain("Skipped: The Lead is a Hot Lead");
   });
 });

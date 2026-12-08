@@ -1100,6 +1100,16 @@ export async function listSfJobs(actor: Actor, filters: SfJobFilters = {}): Prom
   });
 }
 
+/** The kind of a Salesforce lane job, or null when the admin cannot see such a job. */
+export async function sfJobKindOf(actor: Actor, jobId: string): Promise<SalesforceJobKind | null> {
+  if (!z.uuid().safeParse(jobId).success) return null;
+  return withUser(actor.id, async (tx) => {
+    await assertAdmin(tx);
+    const [j] = await tx<{ kind: SalesforceJobKind }[]>`select kind from app.sf_jobs where id = ${jobId}`;
+    return j?.kind ?? null;
+  });
+}
+
 /** Days counted by "Salesforce owner changes not applied" (spec 3.3). */
 export const OWNER_NOT_APPLIED_DAYS = 7;
 

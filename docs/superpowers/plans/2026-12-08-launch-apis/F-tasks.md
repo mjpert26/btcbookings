@@ -116,7 +116,7 @@ Contracts kept unchanged: `createOwnerSyncHandlers(deps?: OwnerSyncDeps)`, `owne
   Tests: `tests/unit/owner-sync-job-result.test.ts` (lines per kind, tolerant of missing fields);
   `tests/integration/owner-sync-admin-jobs.test.ts` (list and filter, non-admin refused, counts).
 
-- [ ] **F12. Admin > Salesforce jobs UI: kinds, single and bulk retry.**
+- [x] **F12. Admin > Salesforce jobs UI: kinds, single and bulk retry.**
   Files: `src/app/(app)/admin/(admin-only)/salesforce/jobs/page.tsx`, `src/app/(app)/admin/_actions/salesforce.ts`.
   Kind filter and labels, result lines, single retry per kind (`retrySfLeadJob` for
   `sf_lead_create`, `retrySfJob` otherwise, with its refusal messages), bulk retry of dead jobs

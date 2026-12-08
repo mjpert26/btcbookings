@@ -142,7 +142,16 @@
       "heading": "Su reunión se acerca",
       "body": "Le recordamos su próxima reunión."
     },
-    "partner": "Socio comercial"
+    "partner": "Socio comercial",
+    "hostChanged": {
+      "subject": "Nuevo anfitrión: {event} el {date}",
+      "preview": "Su reunión del {date} {at} {time} {zone} tiene un nuevo anfitrión: {name}.",
+      "heading": "Su reunión tiene un nuevo anfitrión",
+      "body": "{name} es ahora su anfitrión. El horario de su reunión no ha cambiado.",
+      "bodyCoHost": "{name} ahora participa en su reunión como anfitrión. El horario de su reunión no ha cambiado.",
+      "invitation": "Recibirá una nueva invitación de calendario de {name}; la invitación anterior queda cancelada.",
+      "invitationUpdated": "{name} le enviará una invitación de calendario actualizada."
+    }
   },
   "calendarEvent": {
     "intro": "{event}: reunión agendada a través del servicio de citas de {brand}.",

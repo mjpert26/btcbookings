@@ -39,7 +39,7 @@ Decisions taken here (where the spec is silent):
   time with the abbreviation in both DST halves, escaping of every name including mentions and line
   breaks, overridden kinds in order, no reason or invitee text, link fallback); fix what they find.
   File: `src/server/slack/swap-admin-text.ts`. Test: unit `swap-messages-admin-text.test.ts`. Spec 9, A4.
-- [ ] 4. Invitee email `booking_host_changed` template and catalogs. `email.hostChanged.*` in
+- [x] 4. Invitee email `booking_host_changed` template and catalogs. `email.hostChanged.*` in
   `messages/en.json` and `messages/es.json` (only that subtree); `booking-host-changed.tsx` and
   `renderHostChangedEmail()`: heading "Your meeting has a new host", new host, unchanged time, Teams
   join link, manage link, the new-invitation sentence (primary) or updated-invitation sentence

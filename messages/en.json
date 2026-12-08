@@ -142,7 +142,16 @@
       "heading": "Your meeting is coming up",
       "body": "This is a reminder about your upcoming meeting."
     },
-    "partner": "Partner"
+    "partner": "Partner",
+    "hostChanged": {
+      "subject": "New host: {event} on {date}",
+      "preview": "Your meeting on {date} {at} {time} {zone} has a new host: {name}.",
+      "heading": "Your meeting has a new host",
+      "body": "{name} is now your host. The time of your meeting has not changed.",
+      "bodyCoHost": "{name} now joins your meeting as a host. The time of your meeting has not changed.",
+      "invitation": "You will receive a new calendar invitation from {name}; the earlier invitation is cancelled.",
+      "invitationUpdated": "{name} will send you an updated calendar invitation."
+    }
   },
   "calendarEvent": {
     "intro": "{event} booked through {brand} scheduling.",

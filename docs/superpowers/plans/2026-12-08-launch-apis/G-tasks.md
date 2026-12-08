@@ -38,7 +38,7 @@ Integration database: `btc_test_wp_g`. One commit per task; each task is ticked 
   key do not collide; concurrent requests with one key create one block; a refused request stores no
   key; the row is written under the admin's RLS. Files: `timeOff.ts`. Tests:
   `tests/integration/time-off-api-idempotency.test.ts`. Spec 5.
-- [ ] **6. REST routes.** `GET`, `POST /api/v1/time-off`; `DELETE /api/v1/time-off/{id}`. Files:
+- [x] **6. REST routes.** `GET`, `POST /api/v1/time-off`; `DELETE /api/v1/time-off/{id}`. Files:
   `src/app/api/v1/time-off/route.ts`, `src/app/api/v1/time-off/[id]/route.ts`. Tests:
   `tests/integration/time-off-api-rest.test.ts` (statuses and bodies: `{ data, page }`, 201, replay 200,
   204, error shapes; keys of agents, team admins, active hosts and managers 403 `admin_only`; no key

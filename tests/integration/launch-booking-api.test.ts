@@ -83,7 +83,8 @@ describe("noShow filter and the no-show summary", () => {
     const none = await b(-6);
     await sql`insert into app.booking_no_shows (booking_id, kind, marked_by, marked_by_role, source, note) values (${merchant}, 'merchant', ${host.id}, 'host', 'web', 'No answer')`;
     await sql`insert into app.booking_no_shows (booking_id, kind, user_id, marked_by_role, source, mode) values (${rep}, 'rep', ${host.id}, 'system', 'system', 'record')`;
-    await sql`insert into app.booking_no_shows (booking_id, kind, user_id, marked_by_role, source, mode, disputed_at, disputed_by) values (${disputed}, 'rep', ${host.id}, 'system', 'system', 'notify', now(), ${host.id})`;
+    const taskId = "00THp00000xYzAbMAK";
+    await sql`insert into app.booking_no_shows (booking_id, kind, user_id, marked_by_role, source, mode, disputed_at, disputed_by, sf_task_id) values (${disputed}, 'rep', ${host.id}, 'system', 'system', 'notify', now(), ${host.id}, ${taskId})`;
     await sql`insert into app.booking_no_shows (booking_id, kind, user_id, marked_by_role, source, mode, undone_at, undone_by, undone_by_role, undo_reason)
               values (${cleared}, 'rep', ${host.id}, 'system', 'system', 'notify', now(), ${adminId}, 'admin', 'Rep was on the call')`;
     await sql`insert into app.rep_no_show_checks (booking_id, attempt, due_at, checked_at, outcome, reason) values (${rep}, 1, now(), now(), 'rep_no_show', null), (${none}, 1, now(), now(), 'held', 'status_changed')`;
@@ -105,7 +106,19 @@ describe("noShow filter and the no-show summary", () => {
     expect(c.noShows.rep?.cleared).toMatchObject({ by: { id: adminId }, reason: "Rep was on the call" });
     const [n] = await listBookings(admin, { noShow: "none", status: "confirmed", from: new Date(Date.now() - 6.5 * HOUR).toISOString(), to: new Date(Date.now() - 5.5 * HOUR).toISOString() });
     expect(n.repNoShowCheck).toMatchObject({ outcome: "held", reason: "status_changed" });
-    expect(JSON.stringify(n)).not.toContain("sf_task_id");
+
+    // The summary never carries the Salesforce Task Id (spec 6.6): exact key sets, and the Id
+    // of the disputed notify row appears in neither the detail nor the listing.
+    const d = await getBooking(admin, disputed);
+    expect(Object.keys(d.noShows).sort()).toEqual(["merchant", "rep"]);
+    expect(Object.keys(d.noShows.rep!).sort()).toEqual(["cleared", "disputeClosedAt", "disputedAt", "id", "mode", "recordedAt", "user"]);
+    expect(Object.keys(m.noShows.merchant!).sort()).toEqual(["id", "markedAt", "markedBy", "note", "source"]);
+    expect(Object.keys(r.repNoShowCheck!).sort()).toEqual(["checkedAt", "outcome", "reason"]);
+    expect(JSON.stringify({ noShows: d.noShows, repNoShowCheck: d.repNoShowCheck })).not.toMatch(/task/i);
+    expect(JSON.stringify(d)).not.toContain(taskId);
+    const [listed] = await listBookings(admin, { noShow: "rep_disputed" });
+    expect(listed.id).toBe(disputed);
+    expect(JSON.stringify(listed)).not.toContain(taskId);
   });
 });
 

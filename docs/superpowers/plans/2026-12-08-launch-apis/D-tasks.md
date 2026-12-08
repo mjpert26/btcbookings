@@ -27,7 +27,7 @@ then `pnpm typecheck` and `pnpm lint`. No integration database or e2e run is nee
 
 ## Tasks
 
-- [ ] **D1. Harness and workflow skeleton.** Files: `n8n/sf-lead-actions.json` (Lead Action Webhook,
+- [x] **D1. Harness and workflow skeleton.** Files: `n8n/sf-lead-actions.json` (Lead Action Webhook,
   Verify Signature with signature and envelope checks, Signature Valid?, Respond, sticky note,
   settings), `tests/unit/n8n-sf-lead-actions-harness.ts`, `tests/unit/n8n-sf-lead-actions-workflow.test.ts`.
   Tests: importable graph (unique ids and positions, known node types and versions, valid

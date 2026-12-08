@@ -1,0 +1,154 @@
+{
+  "name": "BTC Scheduler - SF Lead Actions",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "btc-scheduler/lead-action",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "4fe3e8f3-5aa7-5437-aa2b-54c549a7d7a9",
+      "name": "Lead Action Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        400
+      ],
+      "webhookId": "f0c7a190-2e6c-5a67-b830-7dce2b61e0fa"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Verifies the HMAC signature over \"<timestamp>.<raw body>\" and validates the request (spec 8.2).\n// Fails closed: a missing raw body, a stale timestamp or a bad signature answers 401; an unset\n// secret answers 503. The validation rules are those of leadActionRequestSchema in the app\n// (src/server/salesforce/lead-actions.ts). Nothing reaches the token broker or Salesforce before\n// they pass. Error answers name fields only, never values.\nconst crypto = require('crypto');\nconst SECRET = $env.BTC_SCHEDULER_N8N_SIGNING_SECRET;\nconst WINDOW_SECONDS = 300;\nconst ACTIONS = ['change_owner', 'lead_status', 'create_task', 'clear_task'];\nconst item = $input.first();\nconst reject = (httpCode, error, action = null, retryable = false) => [{ json: {\n  ok: false, httpCode,\n  response: { status: 'error', action, leadId: null, reason: null, error, retryable, problems: [], replayed: false }\n} }];\n\nif (!SECRET) return reject(503, 'signing secret not configured', null, true);\n\nconst h = item.json.headers || {};\nconst ts = String(h['x-btc-timestamp'] || '');\nconst sig = String(h['x-btc-signature'] || '');\n\nlet raw = null;\ntry {\n  if (item.binary && item.binary.data) {\n    raw = (await this.helpers.getBinaryDataBuffer(0, 'data')).toString('utf8');\n  }\n} catch (e) {\n  raw = null;\n}\nif (raw === null) return reject(401, 'unauthorized');\n\nconst now = Math.floor(Date.now() / 1000);\nif (!/^\\d{9,11}$/.test(ts) || Math.abs(now - Number(ts)) > WINDOW_SECONDS) return reject(401, 'unauthorized');\nconst expected = Buffer.from('sha256=' + crypto.createHmac('sha256', SECRET).update(ts + '.' + raw, 'utf8').digest('hex'));\nconst given = Buffer.from(sig);\nif (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) return reject(401, 'unauthorized');\n\nlet p;\ntry { p = JSON.parse(raw); } catch (e) { return reject(400, 'invalid JSON body'); }\n\n// The same patterns as the app's Zod schema (z.uuid(), the Salesforce Id prefixes).\nconst UUID = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/;\nconst LEAD_ID = /^00Q[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nconst isObject = v => !!v && typeof v === 'object' && !Array.isArray(v);\n\nconst action = isObject(p) && ACTIONS.includes(p.action) ? p.action : null;\nconst problems = [];\nif (!isObject(p)) problems.push('body');\nelse {\n  if (p.source !== 'btc-scheduler') problems.push('source');\n  if (p.contract !== 1) problems.push('contract');\n  if (!action) problems.push('action');\n  if (typeof p.idempotencyKey !== 'string' || p.idempotencyKey.length < 8 || p.idempotencyKey.length > 200) problems.push('idempotencyKey');\n  else if (String(h['idempotency-key'] || '') !== p.idempotencyKey) problems.push('Idempotency-Key header');\n  if (typeof p.bookingId !== 'string' || !UUID.test(p.bookingId)) problems.push('bookingId');\n  if (typeof p.leadId !== 'string' || !LEAD_ID.test(p.leadId)) problems.push('leadId');\n}\nif (problems.length) return reject(400, 'invalid payload: ' + [...new Set(problems)].join(', '), action);\n\nreturn [{ json: {\n  ok: true,\n  action,\n  bookingId: p.bookingId,\n  payload: p\n} }];\n"
+      },
+      "id": "1ede4c28-5e56-5a5d-a98c-790448baeae2",
+      "name": "Verify Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b39bd72c-0690-564f-95cb-8bf166383cde",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "698f523c-6ea2-5c38-ad3a-1e19f6bf2a01",
+      "name": "Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.response) }}",
+        "options": {
+          "responseCode": "={{ $json.httpCode }}"
+        }
+      },
+      "id": "559464ec-ffc5-565a-9d52-a2d06ec308d3",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        6000,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## BTC Scheduler - SF Lead Actions\n\nCalled only by BTC Scheduler's Salesforce job lane (owner sync, rep no-show checks and Tasks). Contract: spec section 8 and src/server/salesforce/lead-actions.ts.\n\n- Auth: HMAC-SHA256 over `<X-BTC-Timestamp>.<raw body>` with $env.BTC_SCHEDULER_N8N_SIGNING_SECRET, 5 minute window. Fails closed (401); 503 when the secret is unset. `Idempotency-Key` must equal `idempotencyKey`.\n- The request is validated before any Salesforce call (the rules of the app's leadActionRequestSchema); an invalid body answers 400 with field names only.\n",
+        "height": 520,
+        "width": 760
+      },
+      "id": "0ebe8df0-3928-5d6d-a715-0e940f39c804",
+      "name": "Sticky Contract",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -200
+      ]
+    }
+  ],
+  "connections": {
+    "Lead Action Webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify Signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Signature": {
+      "main": [
+        [
+          {
+            "node": "Signature Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature Valid?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "Q3Ld5IrQCtGimErY",
+    "timezone": "America/New_York"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

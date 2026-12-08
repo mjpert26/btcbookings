@@ -35,7 +35,7 @@ Decisions taken here (where the spec is silent):
   `src/server/slack/booking-notice-text.ts`. Tests: unit (text, escaping, no invitee name, email, phone
   or answers); integration (sent through the fake Slack; switch off sends nothing; back on booking;
   inactive user; collective co-host replaced). Spec 9, A7.
-- [ ] 3. Admin channel texts. Tests for `forcedSwapAdminText` and `selfAssignAdminText` (Eastern
+- [x] 3. Admin channel texts. Tests for `forcedSwapAdminText` and `selfAssignAdminText` (Eastern
   time with the abbreviation in both DST halves, escaping of every name including mentions and line
   breaks, overridden kinds in order, no reason or invitee text, link fallback); fix what they find.
   File: `src/server/slack/swap-admin-text.ts`. Test: unit `swap-messages-admin-text.test.ts`. Spec 9, A4.

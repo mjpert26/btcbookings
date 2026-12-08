@@ -84,7 +84,7 @@ Decisions taken here (where the spec is silent):
   `host_unavailable` returns the new conflicts, revalidate booking, list and dashboard). Test:
   integration `swap-messages-actions.test.ts` with the swap service mocked (impersonation refused
   before any call; reason rules; arguments passed; every error code; success). Spec 2.1, 2.7, A4, A23.
-- [ ] 11. Slot and dialog. `ChangeHostSlot.tsx` (button for admins and team admins of the page's team
+- [x] 11. Slot and dialog. `ChangeHostSlot.tsx` (button for admins and team admins of the page's team
   on live, future, not imported bookings; `BlockedControl` while signed in as someone) and
   `ChangeHost.tsx` (host to replace, searchable new host list, Check availability, result region
   with `aria-live`, Change host when free, Assign anyway with required reason "visible to admins

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectTestDb, makeUser, truncateAll } from "../helpers/db";
-import { makeBooking, makeIndividualEventType } from "../helpers/booking-fixtures";
-import { serviceTx, type Sql } from "@/server/db/client";
+import { makeBooking, makeIndividualEventType, makeTeamEventType } from "../helpers/booking-fixtures";
+import { serviceTx, withUser, type Sql } from "@/server/db/client";
 import { resetEnvCache } from "@/server/env";
 import { resetIntegrationSettingsCache } from "@/server/settings/integrations";
 import { enqueueOwnerSync, enqueueOwnerSyncForSwap, ownerSyncPlan } from "@/server/salesforce/owner-sync-jobs";
@@ -62,6 +62,23 @@ describe("ownerSyncPlan", () => {
     expect(await plan((await page(null)).eventTypeId)).toEqual({ status: "not_applicable", reason: "page_setting_off" });
     expect(await plan((await page({ sync: false })).eventTypeId)).toEqual({ status: "not_applicable", reason: "page_setting_off" });
     expect(await plan((await page({ owner_mode: "fixed", sync: true })).eventTypeId)).toEqual({ status: "not_applicable", reason: "owner_mode" });
+  });
+
+  it("needs the service connection or an admin's transaction", async () => {
+    await ownerSyncOn();
+    const admin = await makeUser(sql, { role: "admin" });
+    const teamAdmin = await makeUser(sql);
+    const { eventTypeId, teamId } = await makeTeamEventType(sql, { mode: "round_robin" });
+    await sql`insert into app.team_admins (team_id, user_id) values (${teamId}, ${teamAdmin.id})`;
+    await sql`
+      insert into app.event_type_sf_settings (event_type_id, create_sf_lead, owner_mode, sync_owner_on_host_change)
+      values (${eventTypeId}, true, 'assigned_host', true)
+    `;
+    const input = { eventTypeId, primaryChanged: true, imported: false };
+    expect(await withUser(admin.id, (tx) => ownerSyncPlan(tx, input))).toEqual({ status: "queued", reason: null });
+    // The switch and the page settings are admin-only under row-level security: a team admin's
+    // transaction would read neither, so the plan refuses instead of answering page_setting_off.
+    await expect(withUser(teamAdmin.id, (tx) => ownerSyncPlan(tx, input))).rejects.toThrow(/service connection or an admin's transaction/);
   });
 
   it("reads SF_LEAD_OWNER_SYNC from Vercel when the panel has none", async () => {

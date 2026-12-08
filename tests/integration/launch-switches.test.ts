@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectTestDb, makeUser, truncateAll } from "../helpers/db";
-import { serviceTx, type Sql } from "@/server/db/client";
+import { serviceTx, withUser, type Sql } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { resetEnvCache } from "@/server/env";
 import { resetIntegrationSettingsCache } from "@/server/settings/integrations";
@@ -93,5 +93,18 @@ describe("launch switches in Admin > Settings", () => {
     const inTx = await serviceTx((tx) => launchSwitchesIn(tx));
     expect(inTx).toMatchObject({ sfLeadOwnerSync: true, sfLeadIdMatch: true, repNoShowSfTask: false, repNoShowMode: "off" });
     expect(await launchSwitches({ fresh: true })).toEqual(inTx);
+  });
+
+  it("refuses a non-admin's transaction, where the panel values cannot be read", async () => {
+    vi.stubEnv("SF_LEAD_OWNER_SYNC", "on");
+    resetEnvCache();
+    // The panel's kill switch wins over Vercel.
+    await sql`insert into app.integration_settings (key, is_secret, value_plain) values ('SF_LEAD_OWNER_SYNC', false, 'off')`;
+    const admin = await makeUser(sql, { role: "admin" });
+    const member = await makeUser(sql);
+    expect((await withUser(admin.id, (tx) => launchSwitchesIn(tx))).sfLeadOwnerSync).toBe(false);
+    // Row-level security hides app.integration_settings from non-admins: refuse instead of
+    // silently reading the Vercel value.
+    await expect(withUser(member.id, (tx) => launchSwitchesIn(tx))).rejects.toThrow(/service connection or an admin's transaction/);
   });
 });

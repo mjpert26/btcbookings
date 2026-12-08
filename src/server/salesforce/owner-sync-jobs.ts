@@ -5,7 +5,7 @@ import { enqueue } from "@/server/jobs/queue";
 import type { JobPayloads } from "@/server/jobs/kinds";
 import { sfLeadMaxAttempts } from "@/server/salesforce/retry";
 import { getEffectiveSfSettings } from "@/server/salesforce/settings";
-import { launchSwitchesIn } from "@/server/settings/switches";
+import { assertAdminReadable, launchSwitchesIn } from "@/server/settings/switches";
 import type { SalesforceOwnerEnqueue } from "@/lib/host-swap";
 
 /**
@@ -50,11 +50,18 @@ export async function enqueueOwnerSync(db: Db, payload: OwnerSyncPayload): Promi
  * (page_setting_off) or their owner mode is not assigned_host (owner_mode); the page's
  * sync_owner_on_host_change is off (page_setting_off). Partner protection is not checked here;
  * the handler checks it when it runs. Read on `db`, normally the swap transaction.
+ *
+ * `db` must be the service connection or an admin's transaction: the switch
+ * (app.integration_settings) and the page settings (app.event_type_sf_settings) are admin-only
+ * under row-level security, so a non-admin's transaction (a team admin's, for example) is
+ * refused rather than answered with the Vercel switch and page_setting_off. A caller acting
+ * for a team admin checks the permission itself and then plans on the service connection.
  */
 export async function ownerSyncPlan(
   db: Db,
   input: { eventTypeId: string; primaryChanged: boolean; imported: boolean },
 ): Promise<SalesforceOwnerEnqueue> {
+  await assertAdminReadable(db, "ownerSyncPlan");
   if (!input.primaryChanged) return { status: "not_applicable", reason: "not_primary" };
   if (input.imported) return { status: "not_applicable", reason: "imported" };
   if (!(await launchSwitchesIn(db)).sfLeadOwnerSync) return { status: "not_applicable", reason: "disabled" };

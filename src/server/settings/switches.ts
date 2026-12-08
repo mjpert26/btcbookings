@@ -12,7 +12,10 @@ import { integrationSettings } from "@/server/settings/integrations";
  *   cron routes and pages.
  * - launchSwitchesIn(db): reads the plain values on `db` directly. Use it inside an open
  *   transaction (for example the swap transaction), so queuing never waits for a second pooled
- *   connection, the same reason bookingNotifyConfig() reads on its caller's connection.
+ *   connection, the same reason bookingNotifyConfig() reads on its caller's connection. `db`
+ *   must be the service connection or an admin's transaction: app.integration_settings is
+ *   admin-only under row-level security, so a non-admin's transaction is refused
+ *   (assertAdminReadable) instead of silently falling back to the Vercel values.
  *
  * Rep no-show checks need REP_NO_SHOW_SINCE: while it is missing or not a valid instant, the
  * effective mode is "off" whatever REP_NO_SHOW_MODE says.
@@ -102,8 +105,25 @@ export async function launchSwitches(opts: { fresh?: boolean } = {}): Promise<La
   });
 }
 
-/** The raw switch values read on `db`: the Admin > Settings value, else the Vercel value. */
+/**
+ * Throws unless `db` can read admin-only settings: the service connection, or the transaction
+ * of an admin (withUser). Under a non-admin's row-level security, app.integration_settings and
+ * app.event_type_sf_settings read as empty, which would turn a kill switch or a page setting
+ * into a silent wrong answer. `what` names the caller in the message.
+ */
+export async function assertAdminReadable(db: Db, what: string): Promise<void> {
+  const [r] = await db<{ restricted: boolean }[]>`select current_user = 'app_user' and not app.is_admin() as restricted`;
+  if (r.restricted) {
+    throw new Error(`${what} needs the service connection or an admin's transaction: the settings it reads are admin-only.`);
+  }
+}
+
+/**
+ * The raw switch values read on `db`: the Admin > Settings value, else the Vercel value. `db`
+ * is the service connection or an admin's transaction (assertAdminReadable).
+ */
 export async function launchSwitchValuesIn(db: Db): Promise<LaunchSwitchValues> {
+  await assertAdminReadable(db, "launchSwitchValuesIn");
   const rows = await db<{ key: string; value_plain: string | null }[]>`
     select key, value_plain from app.integration_settings
     where key = any(${[...LAUNCH_SWITCH_KEYS]}::text[]) and not is_secret

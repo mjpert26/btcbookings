@@ -2,10 +2,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { connectTestDb, truncateAll } from "../helpers/db";
 import { makeBooking } from "../helpers/booking-fixtures";
 import {
+  changeOwnerAnswer,
+  fakeN8n,
   jobState,
   LEAD,
   leadJob,
   noFetch,
+  OTHER_LEAD,
   ownerAuditEntries,
   ownerSyncBooking,
   ownerSyncJob,
@@ -178,6 +181,13 @@ describe("owner sync handler before n8n", () => {
 
 const protects = (leadId: string) => ({ status: "updated", leadId, partnerCheck: { kind: "lead_recent", recordType: "lead", recordId: leadId } });
 
+/** Runs the job with an n8n that answers "unchanged"; returns the job and the n8n calls. */
+async function runAnswered(jobId: string) {
+  const n8n = fakeN8n(() => ({ body: changeOwnerAnswer({ status: "unchanged", previousOwnerId: null, taskMoved: 0 }) }));
+  await runJob(sql, createOwnerSyncHandlers({ sql, fetch: n8n.fetch }), jobId);
+  return { job: await jobState(sql, jobId), calls: n8n.calls };
+}
+
 /** A booking rescheduled from an earlier one, both on the same page and host. */
 async function rescheduledPair(firstResult: Record<string, unknown>) {
   const f = await ownerSyncBooking(sql);
@@ -213,6 +223,29 @@ describe("owner sync handler: partner protection at run time", () => {
     const { next } = await rescheduledPair(protects(LEAD));
     const jobId = await ownerSyncJob(sql, next);
     await expectSkipped(jobId, next, "partner_protected");
+  });
+
+  it("changes the owner when the protected Lead is another one, or nothing was protected", async () => {
+    const other = await ownerSyncBooking(sql);
+    await leadJob(sql, other.bookingId, "succeeded", { result: protects(OTHER_LEAD) });
+    const a = await runAnswered(await ownerSyncJob(sql, other.bookingId));
+    expect(a.calls).toHaveLength(1);
+    expect(a.job.result).toMatchObject({ status: "unchanged" });
+
+    const stale = await ownerSyncBooking(sql);
+    await leadJob(sql, stale.bookingId, "succeeded", {
+      result: { status: "updated", leadId: LEAD, partnerCheck: { kind: "lead_stale", recordType: "lead", recordId: LEAD } },
+    });
+    const b = await runAnswered(await ownerSyncJob(sql, stale.bookingId));
+    expect(b.calls).toHaveLength(1);
+    expect(b.job.result).toMatchObject({ status: "unchanged" });
+  });
+
+  it("changes the owner of a rescheduled booking whose first booking protected nothing", async () => {
+    const { next } = await rescheduledPair({ status: "created", leadId: LEAD, partnerCheck: { kind: "none" } });
+    const out = await runAnswered(await ownerSyncJob(sql, next));
+    expect(out.calls).toHaveLength(1);
+    expect(out.job.result).toMatchObject({ status: "unchanged" });
   });
 
   it("waits for a pending lead job, then honours the protection it records", async () => {

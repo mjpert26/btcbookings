@@ -2,10 +2,17 @@ import "server-only";
 import { service, type Db, type Sql } from "@/server/db/client";
 import { DeferJobError, PermanentJobError, type JobContext, type JobHandler, type JobRow } from "@/server/jobs/types";
 import { writeBookingAudit } from "@/server/booking/audit";
-import type { LeadActionDeps } from "@/server/salesforce/n8n-client";
+import { postLeadAction, throwLeadActionFailure, type LeadActionDeps } from "@/server/salesforce/n8n-client";
 import type { OwnerSyncJobResult } from "@/server/salesforce/lane-results";
 import { OWNER_SYNC_JOB_KIND, ownerSyncPayloadSchema } from "@/server/salesforce/owner-sync-jobs";
-import { ownerSyncAuditAfter, skippedOwnerSync, type OwnerSyncContext } from "@/server/salesforce/owner-sync-payload";
+import {
+  buildChangeOwnerRequest,
+  ownerSyncAuditAfter,
+  ownerSyncOutcome,
+  skippedOwnerSync,
+  type OwnerSyncContext,
+  type OwnerSyncHost,
+} from "@/server/salesforce/owner-sync-payload";
 import { getEffectiveSfSettings } from "@/server/salesforce/settings";
 import { chainProtectedLeadId, predecessorChain, SF_LEAD_JOB_KIND, type ChainEntry } from "@/server/salesforce/jobs";
 import { normalizeSalesforceId } from "@/lib/salesforce-id";
@@ -25,6 +32,10 @@ import { launchSwitchesIn } from "@/server/settings/switches";
  *   5. no sf_lead_id                                            skipped: no_lead
  *   6. owner mode / per-page setting                            skipped: owner_mode / page_setting_off
  *   7. partner protection of the Lead (protectedLeadIdFor)      skipped: partner_protected
+ *   8. target: the current active primary host; acceptable owners: every host of the booking
+ *      and of the bookings it was rescheduled from, most recent first (ownerSyncHosts)
+ *   9. change_owner through postLeadAction(): updated, unchanged, or skipped with a reason
+ *  10. the outcome as below
  *
  * "Open" means pending, failed (waiting to retry) or running. Every final outcome is stored as
  * the job result and, in the same transaction, as one system booking.salesforce_owner entry
@@ -77,6 +88,46 @@ async function leadJobOpen(sql: Sql, bookingId: string): Promise<boolean> {
     limit 1
   `;
   return rows.length > 0;
+}
+
+/** The booking's current primary host (loadPrimaryHost order), with the Salesforce user override. */
+async function currentPrimary(sql: Sql, bookingId: string): Promise<OwnerSyncHost | null> {
+  const [h] = await sql<OwnerSyncHost[]>`
+    select u.id as "userId", u.email::text as email, l.sf_user_id as "sfUserId"
+    from app.booking_hosts bh
+    join app.users u on u.id = bh.user_id
+    left join app.salesforce_user_links l on l.user_id = u.id
+    where bh.booking_id = ${bookingId} and bh.active
+    order by (bh.role = 'primary') desc, u.email
+    limit 1
+  `;
+  return h ?? null;
+}
+
+/**
+ * Everyone who has been a host of the booking or of the bookings it was rescheduled from (any
+ * role, active or not), most recent first: this booking before its predecessors; within a
+ * booking, current hosts first, then by when they were removed. The request builder keeps the
+ * first MAX_ACCEPTABLE_OWNERS distinct people.
+ */
+async function ownerSyncHosts(sql: Sql, bookingId: string): Promise<OwnerSyncHost[]> {
+  return sql<OwnerSyncHost[]>`
+    with recursive chain(id, depth) as (
+      select ${bookingId}::uuid, 0
+      union all
+      select b.rescheduled_from_id, c.depth + 1
+      from app.bookings b join chain c on b.id = c.id
+      where b.rescheduled_from_id is not null and c.depth < 100
+    )
+    select u.id as "userId", u.email::text as email, l.sf_user_id as "sfUserId"
+    from chain c
+    join app.booking_hosts bh on bh.booking_id = c.id
+    join app.users u on u.id = bh.user_id
+    left join app.salesforce_user_links l on l.user_id = u.id
+    order by c.depth, (bh.active or bh.reassigned_at is null) desc, bh.reassigned_at desc nulls first,
+             bh.assigned_at desc nulls last, u.email
+    limit 200
+  `;
 }
 
 /**
@@ -141,7 +192,6 @@ async function recordOutcome(sql: Sql, job: JobRow, bookingId: string, result: O
 
 export function createOwnerSyncHandlers(deps: OwnerSyncDeps = {}): Record<string, JobHandler> {
   const handler: JobHandler = async (job: JobRow, ctx: JobContext) => {
-    void ctx;
     const sql = deps.sql ?? service();
     const parsed = ownerSyncPayloadSchema.safeParse(job.payload);
     if (!parsed.success) throw new PermanentJobError("Invalid sf_lead_owner_sync payload");
@@ -184,7 +234,44 @@ export function createOwnerSyncHandlers(deps: OwnerSyncDeps = {}): Record<string
     const protectedLead = await protectedLeadIdFor(sql, p.bookingId);
     if (protectedLead && sameLead(protectedLead, booking.sf_lead_id)) return skip("partner_protected");
 
-    throw new DeferJobError("The change_owner request is not available in this build", 3600);
+    // 8. Level-triggered: the primary host now, whichever swap queued this job.
+    const target = await currentPrimary(sql, p.bookingId);
+    if (!target) throw new PermanentJobError("The booking has no active host");
+    const request = buildChangeOwnerRequest({
+      bookingId: p.bookingId,
+      requestId: p.requestId,
+      trigger: p.trigger,
+      overrideOwnerGuard: sync.overrideOwnerGuard,
+      leadId: booking.sf_lead_id,
+      newOwner: target,
+      hosts: await ownerSyncHosts(sql, p.bookingId),
+      startAt: booking.start_at,
+      endAt: booking.end_at,
+    });
+
+    // 9. Transient failures are retried on the lead schedule and counted by the lane's breaker.
+    const failed = { trigger: sync.trigger, requestId: sync.requestId, targetUserId: target.userId, overrideOwnerGuard: sync.overrideOwnerGuard };
+    const outcome = await postLeadAction(request, {
+      fetch: deps.fetch,
+      now: deps.now,
+      timeoutMs: deps.timeoutMs,
+      log: (e) => {
+        ctx.log(e);
+        deps.log?.(e);
+      },
+    });
+    if (!outcome.ok) throwLeadActionFailure(outcome, job, failed);
+    const decided = ownerSyncOutcome(sync, target.userId, outcome.response);
+    if (!decided.ok) {
+      throwLeadActionFailure(
+        { ok: false, transient: decided.transient, httpStatus: outcome.httpStatus, message: decided.message, retryAfterSeconds: null, body: null },
+        job,
+        failed,
+      );
+    }
+
+    // 10.
+    return recordOutcome(sql, job, p.bookingId, decided.result);
   };
   return { [OWNER_SYNC_JOB_KIND]: handler };
 }

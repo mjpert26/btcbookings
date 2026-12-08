@@ -37,7 +37,7 @@ Contracts kept unchanged: `createOwnerSyncHandlers(deps?: OwnerSyncDeps)`, `owne
   job is pending defers, then ends `partner_protected`; 15 and 18 character Ids compare equal.
   Tests: `tests/integration/owner-sync-handler.test.ts` (new cases). Spec 3.3 step 7.
 
-- [ ] **F4. Handler: change_owner call and outcomes.**
+- [x] **F4. Handler: change_owner call and outcomes.**
   Files: `src/server/salesforce/owner-sync.ts`. Target is the current active primary host;
   acceptable owners are every host of the booking and its predecessors (any role, active or not),
   most recent first, at most 20, with `app.salesforce_user_links` overrides; `postLeadAction()`

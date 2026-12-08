@@ -62,7 +62,7 @@ with `env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/
     `tests/integration/lead-link-card.test.ts` (admin sees the requested Id, how the Lead was
     matched and the reason label; the host, a manager, a team admin and an admin signed in as an
     agent see none of it; a booking without a requested Id and without a match shows nothing).
-- [ ] **8. n8n Verify Signature accepts `contract: 2`** (4.3 step 2.1)
+- [x] **8. n8n Verify Signature accepts `contract: 2`** (4.3 step 2.1)
   - Files: `n8n/sf-lead-create.json`, `tests/unit/n8n-sf-lead-workflow.test.ts`.
   - Tests: `leadId` only with `contract: 2`; `contract: 2` needs a valid 00Q `leadId`,
     `meeting.hostEmail` and the invitee's email, in every mode; unknown contracts refused; old

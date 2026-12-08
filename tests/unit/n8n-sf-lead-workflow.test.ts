@@ -288,6 +288,56 @@ describe("n8n/sf-lead-create.json: Verify Signature and Find Existing Lead", () 
   });
 });
 
+describe("n8n/sf-lead-create.json: Verify Signature contract 2 (leadId)", () => {
+  type Verified = Awaited<ReturnType<typeof verify>> & { leadId?: string | null };
+  const v2 = (over: Record<string, unknown> = {}) => payload({ contract: 2, leadId: LEAD, ...over });
+
+  it("accepts a Lead Id with contract 2 and passes the validated Id on", async () => {
+    const v = (await verify(v2())) as Verified;
+    expect(v.ok).toBe(true);
+    expect(v.leadId).toBe(LEAD);
+    expect(v.payload).toMatchObject({ contract: 2, leadId: LEAD });
+    // 15 characters are accepted as well.
+    expect(((await verify(v2({ leadId: "00QHp00000AbCdE" }))) as Verified).leadId).toBe("00QHp00000AbCdE");
+  });
+
+  it("accepts leadId only with contract 2, and contract 2 only with a valid 00Q leadId", async () => {
+    expect((await verify(payload({ leadId: LEAD }))).response?.error).toMatch(/leadId/);
+    expect((await verify(payload({ contract: 1, leadId: LEAD }))).response?.error).toMatch(/leadId/);
+    for (const leadId of [undefined, null, "", "001Hp00002abcdeIAA", "00QHp00000AbCd", "00QHp00000AbCdE' OR Id != '", 42]) {
+      const r = await verify(v2({ leadId }));
+      expect(r, String(leadId)).toMatchObject({ ok: false, httpCode: 422 });
+      expect(r.response?.error, String(leadId)).toMatch(/leadId/);
+    }
+    for (const contract of [3, "2", 0, true]) {
+      expect((await verify(v2({ contract }))).response?.error, String(contract)).toMatch(/contract/);
+    }
+  });
+
+  it("needs the invitee's email and the host's email in every mode", async () => {
+    const noEmail = { lead: { LastName: "Ruiz", Company: "X" } };
+    const noHost = { meeting: { ...(payload().meeting as object), hostEmail: null } };
+    for (const mode of ["create", "match_or_create", "update_only"]) {
+      expect((await verify(v2({ mode, ...noEmail }))).response?.error, mode).toMatch(/lead\.Email/);
+      expect((await verify(v2({ mode, ...noHost }))).response?.error, mode).toMatch(/meeting\.hostEmail/);
+      const ok = (await verify(v2({ mode }))) as Verified;
+      expect(ok.ok, mode).toBe(true);
+      // The contact check compares the invitee's email, also in create mode.
+      expect(ok.inviteeEmail, mode).toBe("ana@example.com");
+    }
+  });
+
+  it("leaves contract 1 payloads as they were", async () => {
+    for (const p of [payload(), payload({ contract: 1 }), payload({ contract: null, leadId: null })]) {
+      const v = (await verify(p)) as Verified;
+      expect(v.ok).toBe(true);
+      expect(v.leadId).toBeNull();
+    }
+    const legacy = payload({ mode: "create" });
+    expect(((await verify(legacy)) as Verified).inviteeEmail).toBeNull();
+  });
+});
+
 describe("n8n/sf-lead-create.json: Decide Action", () => {
   const decide = (p: Record<string, unknown>, lookup: unknown) => runCode("Decide Action", { "Verify Signature": { payload: p } }, lookup);
   const found = (...records: unknown[]) => ({ statusCode: 200, body: { totalSize: records.length, done: true, records } });

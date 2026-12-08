@@ -56,7 +56,7 @@ then `pnpm typecheck` and `pnpm lint`. No integration database or e2e run is nee
   problem, only final outcomes stored, in-flight key released; every answer parses with
   `clearTaskResponseSchema` or `leadActionErrorBodySchema` and the HTTP status follows 8.2. Spec 8.2,
   8.5, 8.6.
-- [ ] **D4. Contact count sub-workflow.** File: `n8n/sf-lead-contact-count.json`. Tests: trigger only
+- [x] **D4. Contact count sub-workflow.** File: `n8n/sf-lead-contact-count.json`. Tests: trigger only
   (no webhook), passthrough input `{ leadId, token }`, settings (success and error data none,
   `workflowsFromSameOwner`), the passed token on every call (no broker, no credential), exact count
   queries with the escaped email, no Email gives 0 and 0 without count queries, Salesforce failures

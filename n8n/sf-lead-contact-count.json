@@ -1,0 +1,370 @@
+{
+  "name": "BTC Scheduler - SF Lead Contact Count",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "947ac182-008a-503e-8889-339898fe9a31",
+      "name": "When Called",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Input from \"BTC Scheduler - SF Lead Actions\" (lead_status): { leadId, token }. The token is the\n// broker's bearer token, passed by the caller so this workflow needs no credential.\nconst i = $input.first().json;\nconst LEAD_ID = /^00Q[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nconst ok = typeof i.leadId === 'string' && LEAD_ID.test(i.leadId) && typeof i.token === 'string' && i.token.length > 0;\nreturn [{ json: {\n  ok,\n  sf_base: 'https://bigthink.my.salesforce.com/services/data/v60.0',\n  leadId: ok ? i.leadId : null,\n  leadSoql: ok ? `SELECT Email FROM Lead WHERE Id = '${i.leadId}'` : null\n} }];\n"
+      },
+      "id": "45e61e47-35a8-5800-9bb9-e38e1d3becd0",
+      "name": "Check Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d1171d34-93d7-5d1a-a381-b10ee8008923",
+              "leftValue": "={{ $json.ok === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "f84a56e6-2e83-58a4-94fd-4995f07ab8ec",
+      "name": "Input Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Check Input').first().json.sf_base }}/query?q={{ encodeURIComponent($('Check Input').first().json.leadSoql) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('When Called').first().json.token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "6f286e95-d171-5355-960e-27d69dea2aa4",
+      "name": "Read Lead Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        660,
+        200
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The Lead's email, escaped for SOQL like every email in these workflows (backslash first, then\n// the quote). No email (or no Lead): nothing to count.\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst c = $('Check Input').first().json;\nconst read = queryRows($('Read Lead Email').first().json, 'Lead email read failed');\nif (read.fail) return [{ json: { count: false, fail: read.fail } }];\nconst raw = read.rows[0] && typeof read.rows[0].Email === 'string' ? read.rows[0].Email.trim().toLowerCase() : '';\nif (!raw) return [{ json: { count: false, fail: null } }];\nconst esc = s => String(s || '').replace(/\\\\/g, '\\\\\\\\').replace(/'/g, \"\\\\'\");\nconst e = esc(raw);\nreturn [{ json: {\n  count: true,\n  fail: null,\n  leadsSoql: `SELECT COUNT() FROM Lead WHERE Email = '${e}' AND IsConverted = false AND Id != '${c.leadId}'`,\n  contactsSoql: `SELECT COUNT() FROM Contact WHERE Email = '${e}'`\n} }];\n"
+      },
+      "id": "aa29196a-5b12-5059-86f7-3144887728cc",
+      "name": "Build Count Queries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "572d5556-7a1a-5f5e-9619-2aa0d09481ba",
+              "leftValue": "={{ $json.count === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "d84475a2-e65d-570b-b49b-2ab28e927f73",
+      "name": "Count Needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Check Input').first().json.sf_base }}/query?q={{ encodeURIComponent($('Build Count Queries').first().json.leadsSoql) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('When Called').first().json.token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "5a8e5483-fe76-59ee-8e4d-973e49d3cc65",
+      "name": "Count Open Leads",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1320,
+        100
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Check Input').first().json.sf_base }}/query?q={{ encodeURIComponent($('Build Count Queries').first().json.contactsSoql) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('When Called').first().json.token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "39c7e777-ed59-51d8-86d1-3a0233af47d2",
+      "name": "Count Contacts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1540,
+        100
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// TERMINAL NODE: n8n hands the last node's item to the caller, so every path ends here.\n// Returns the counts only (never the email): { openLeads, contacts, error, retryable }.\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst ran = n => { try { return $(n).first().json; } catch (e) { return null; } };\nconst answer = (openLeads, contacts, fail) => [{ json: {\n  openLeads, contacts, error: fail ? fail.error : null, retryable: fail ? fail.retryable === true : false\n} }];\nconst input = ran('Check Input');\nif (!input || !input.ok) return answer(null, null, { error: 'invalid input', retryable: false });\nconst built = ran('Build Count Queries');\nif (built && built.fail) return answer(null, null, built.fail);\nif (!built || !built.count) return answer(0, 0, null);\nconst total = (node, what) => {\n  const r = ran(node);\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body.totalSize !== 'number' || r.body.totalSize < 0) return { fail: { error: what + ': MALFORMED', retryable: true } };\n  return { n: r.body.totalSize };\n};\nconst leads = total('Count Open Leads', 'Open Lead count failed');\nif (leads.fail) return answer(null, null, leads.fail);\nconst contacts = total('Count Contacts', 'Contact count failed');\nif (contacts.fail) return answer(null, null, contacts.fail);\nreturn answer(leads.n, contacts.n, null);\n"
+      },
+      "id": "b659c364-c434-55a4-b792-0bf692ca369f",
+      "name": "Return Counts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## BTC Scheduler - SF Lead Contact Count\n\nSub-workflow of \"BTC Scheduler - SF Lead Actions\" (lead_status). Input `{ leadId, token }`, where `token` is the SF Token Broker's bearer token from the caller.\n\n- Reads the Lead's Email and counts other open Leads (`IsConverted = false`, another Id) and Contacts with that Email. Both 0 when the Lead has no Email.\n- Returns `{ openLeads, contacts, error, retryable }` only, never the email. Errors carry Salesforce error codes only.\n- Keeps no execution data (success and error), because this is the one step that reads a merchant's email.\n- Return Counts must stay the last node: n8n hands the last node's item to the caller.\n",
+        "height": 380,
+        "width": 620
+      },
+      "id": "06c3451d-c890-5b8d-9d31-96a60b0e9674",
+      "name": "Sticky Contract",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -260
+      ]
+    }
+  ],
+  "connections": {
+    "When Called": {
+      "main": [
+        [
+          {
+            "node": "Check Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Input": {
+      "main": [
+        [
+          {
+            "node": "Input Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input Valid?": {
+      "main": [
+        [
+          {
+            "node": "Read Lead Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Counts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Lead Email": {
+      "main": [
+        [
+          {
+            "node": "Build Count Queries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Count Queries": {
+      "main": [
+        [
+          {
+            "node": "Count Needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count Needed?": {
+      "main": [
+        [
+          {
+            "node": "Count Open Leads",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Counts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count Open Leads": {
+      "main": [
+        [
+          {
+            "node": "Count Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count Contacts": {
+      "main": [
+        [
+          {
+            "node": "Return Counts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "America/New_York"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

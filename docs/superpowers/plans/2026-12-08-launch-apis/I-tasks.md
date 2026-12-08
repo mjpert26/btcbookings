@@ -97,5 +97,5 @@ e2e: port 3109, database `btc_e2e_wp_i`, scripts in the scratchpad `launch-build
 - [x] **13. Internal e2e.** `tests/e2e/rep-no-show.internal.spec.ts`: notice, Shadow record
   label, dispute line, Clear and Keep for admins, hidden actions for hosts. Run once on port 3109
   against `btc_e2e_wp_i`.
-- [ ] **14. Verification.** `pnpm typecheck`, `pnpm lint`, `pnpm test:unit` and the integration
+- [x] **14. Verification.** `pnpm typecheck`, `pnpm lint`, `pnpm test:unit` and the integration
   files of this package; results in the final report.

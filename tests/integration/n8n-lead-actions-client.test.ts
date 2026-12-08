@@ -48,7 +48,17 @@ const okBody = {
   status: "ok",
   action: "lead_status",
   leadId: LEAD,
-  lead: { isDeleted: false, merged: false, isConverted: false, status: "Working - Contacted", statusDetail: "Meeting Booked" },
+  lead: {
+    isDeleted: false,
+    merged: false,
+    isConverted: false,
+    status: "Working - Contacted",
+    statusDetail: "Meeting Booked",
+    meetingBookedTime: "2026-12-10T15:00:00.000+0000",
+    noShowStampedAt: null,
+    lastStatusChangeAt: null,
+    lastStatusDetailChangeAt: null,
+  },
   rep: { resolved: true, userIds: ["005Vy00000TpHNtIAN"] },
   owner: { atStart: "005Vy00000TpHNtIAN", now: "005Vy00000TpHNtIAN" },
   otherRecords: { openLeads: 0, contacts: 0 },
@@ -78,6 +88,8 @@ describe("postLeadAction", () => {
     expect(out.response.status).toBe("ok");
     expect(out.response.rep).toEqual({ resolved: true, userIds: ["005Vy00000TpHNtIAN"] });
     expect(out.response.lead?.statusDetail).toBe("Meeting Booked");
+    expect(out.response.lead?.meetingBookedTime).toBe("2026-12-10T15:00:00Z");
+    expect(out.response.truncated).toBe(false);
 
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(URL_);
@@ -101,7 +113,9 @@ describe("postLeadAction", () => {
     expect(out.response.otherRecords).toBeNull();
     expect(out.response.lead).toBeNull();
     expect(out.response.changes).toBeNull();
-    expect(out.response.problems).toEqual([]);
+    // The lead, its change list and otherRecords are safety fields: unknown means truncated history.
+    expect(out.response.truncated).toBe(true);
+    expect(out.response.problems).toEqual(["lead_status fields missing or malformed: lead, changes, otherRecords"]);
   });
 
   it.each([

@@ -3,6 +3,7 @@ import {
   changeOwnerResponseSchema,
   leadActionKey,
   leadActionRequestSchema,
+  leadStatusResponseSchema,
   soqlDateTime,
   type ChangeOwnerRequest,
   type ClearTaskRequest,
@@ -103,5 +104,96 @@ describe("change_owner response", () => {
   it("keeps a skip reason and survives malformed optional parts", () => {
     const r = changeOwnerResponseSchema.parse({ status: "skipped", action: "change_owner", reason: "owner_changed_elsewhere", taskMoved: "one", ownerId: 5 });
     expect(r).toMatchObject({ status: "skipped", reason: "owner_changed_elsewhere", taskMoved: 0, ownerId: null });
+  });
+});
+
+describe("lead_status response", () => {
+  /** The documented answer (spec 8.4). */
+  const documented = {
+    status: "ok",
+    action: "lead_status",
+    leadId: LEAD,
+    lead: {
+      isDeleted: false,
+      merged: false,
+      isConverted: false,
+      status: "Working - Contacted",
+      statusDetail: "Meeting Booked",
+      meetingBookedTime: "2026-12-10T15:00:00Z",
+      noShowStampedAt: null,
+      lastStatusChangeAt: "2026-12-09T18:02:11Z",
+      lastStatusDetailChangeAt: "2026-12-09T18:02:11Z",
+    },
+    rep: { resolved: true, userIds: ["005Vy00000TpHNtIAN"] },
+    owner: { atStart: "005Vy00000TpHNtIAN", now: "005Vy00000TpHNtIAN" },
+    otherRecords: { openLeads: 0, contacts: 0 },
+    changes: [{ field: "csbs__Status_Detail__c", at: "2026-12-10T15:41:07Z", actor: "user", oldValue: "Meeting Booked", newValue: "Call Back" }],
+    truncated: false,
+    retryable: false,
+    problems: [],
+  };
+  type Doc = typeof documented;
+  const withLead = (lead: Record<string, unknown>) => ({ ...documented, lead: { ...documented.lead, ...lead } });
+
+  it("parses the documented answer as complete history", () => {
+    const r = leadStatusResponseSchema.parse(documented);
+    expect(r.truncated).toBe(false);
+    expect(r.problems).toEqual([]);
+    expect(r.lead).toEqual(documented.lead);
+    expect(r.changes).toEqual(documented.changes);
+  });
+
+  it("accepts Salesforce datetimes with an offset and returns them in UTC", () => {
+    const r = leadStatusResponseSchema.parse({
+      ...withLead({ meetingBookedTime: "2026-12-10T15:00:00.000+0000", lastStatusChangeAt: "2026-12-09T13:02:11-05:00" }),
+      changes: [{ ...documented.changes[0], at: "2026-12-10T15:41:07.000+0000" }],
+    });
+    expect(r.truncated).toBe(false);
+    expect(r.lead).toMatchObject({ meetingBookedTime: "2026-12-10T15:00:00Z", lastStatusChangeAt: "2026-12-09T18:02:11Z" });
+    expect(r.changes?.[0].at).toBe("2026-12-10T15:41:07Z");
+  });
+
+  // A safety field that is missing or malformed is unknown, never the value that allows a rep
+  // no-show: the history reads as truncated (rule 2, history_unavailable) and problems names it.
+  it.each<[string, (d: Doc) => unknown, string]>([
+    ["truncated missing", ({ truncated: _t, ...d }) => d, "truncated"],
+    ["truncated not a boolean", (d) => ({ ...d, truncated: "false" }), "truncated"],
+    ["isConverted not a boolean", () => withLead({ isConverted: "true" }), "lead.isConverted"],
+    ["isDeleted missing", () => withLead({ isDeleted: undefined }), "lead.isDeleted"],
+    ["merged null", () => withLead({ merged: null }), "lead.merged"],
+    ["meetingBookedTime not a date", () => withLead({ meetingBookedTime: "not a date" }), "lead.meetingBookedTime"],
+    ["noShowStampedAt missing", () => withLead({ noShowStampedAt: undefined }), "lead.noShowStampedAt"],
+    ["lastStatusChangeAt without a time", () => withLead({ lastStatusChangeAt: "2026-12-09" }), "lead.lastStatusChangeAt"],
+    ["lastStatusDetailChangeAt without an offset", () => withLead({ lastStatusDetailChangeAt: "2026-12-09T18:02:11" }), "lead.lastStatusDetailChangeAt"],
+    ["lead missing", (d) => ({ ...d, lead: null }), "lead"],
+    ["lead malformed", (d) => ({ ...d, lead: 7 }), "lead"],
+    ["otherRecords malformed", (d) => ({ ...d, otherRecords: "lots" }), "otherRecords"],
+    ["a change without a valid time", (d) => ({ ...d, changes: [d.changes[0], { ...d.changes[0], at: "soon" }] }), "changes"],
+    ["a change time without an offset", (d) => ({ ...d, changes: [{ ...d.changes[0], at: "2026-12-10T15:41:07" }] }), "changes"],
+    ["changes missing", ({ changes: _c, ...d }) => d, "changes"],
+  ])("reads %s as truncated history", (_name, make, field) => {
+    const r = leadStatusResponseSchema.parse(make(documented));
+    expect(r.truncated).toBe(true);
+    expect(r.problems).toHaveLength(1);
+    expect(r.problems[0]).toMatch(/^lead_status fields missing or malformed: /);
+    expect(r.problems[0].split(": ")[1].split(", ")).toContain(field);
+    // Values are never copied into problems.
+    expect(r.problems[0]).not.toMatch(/not a date|soon|lots/);
+    if (r.lead) {
+      expect(typeof r.lead.isConverted).toBe("boolean");
+      expect(r.lead.meetingBookedTime === null || r.lead.meetingBookedTime.endsWith("Z")).toBe(true);
+    }
+  });
+
+  it("keeps unset times as null without marking the history truncated", () => {
+    const r = leadStatusResponseSchema.parse(withLead({ meetingBookedTime: null, lastStatusChangeAt: null, lastStatusDetailChangeAt: null }));
+    expect(r.truncated).toBe(false);
+    expect(r.problems).toEqual([]);
+    expect(r.lead).toMatchObject({ meetingBookedTime: null, noShowStampedAt: null, lastStatusChangeAt: null });
+  });
+
+  it("parses a not_found answer without a lead", () => {
+    const r = leadStatusResponseSchema.parse({ status: "not_found", action: "lead_status", leadId: LEAD, lead: null, retryable: false, problems: [] });
+    expect(r).toMatchObject({ status: "not_found", lead: null, problems: [] });
   });
 });

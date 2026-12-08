@@ -1,3 +1,4 @@
+import { DateTime } from "luxon";
 import { z } from "zod";
 
 /**
@@ -9,7 +10,8 @@ import { z } from "zod";
  * Requests carry Salesforce Ids, picklist values, UTC times and employee emails only, never
  * merchant data. Responses carry Ids and picklist values only. Response schemas are lenient
  * about optional parts: a malformed optional part becomes null or empty instead of failing the
- * whole answer.
+ * whole answer. The exception is lead_status's safety fields, which fail safe (see
+ * leadStatusResponseSchema).
  */
 
 export const LEAD_ACTIONS = ["change_owner", "lead_status", "create_task", "clear_task"] as const;
@@ -164,7 +166,30 @@ export const changeOwnerResponseSchema = z.object({
 export type ChangeOwnerResponse = z.output<typeof changeOwnerResponseSchema>;
 
 const picklist = z.string().max(255).nullish().catch(null).transform((v) => v ?? null);
-const isoOrNull = z.string().max(40).nullish().catch(null).transform((v) => v ?? null);
+
+/** An ISO 8601 date and time with Z or an offset; Salesforce writes "2026-12-10T15:00:00.000+0000". */
+const SF_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})$/;
+
+/** A Salesforce datetime, returned in UTC ("2026-12-10T15:00:00Z"). Anything else fails. */
+const sfDateTime = z
+  .string()
+  .max(40)
+  .regex(SF_DATETIME_RE)
+  .transform((v, ctx) => {
+    const at = DateTime.fromISO(v, { setZone: true });
+    if (!at.isValid) {
+      ctx.issues.push({ code: "custom", message: "Invalid datetime", input: v });
+      return z.NEVER;
+    }
+    return at.toUTC().toISO({ suppressMilliseconds: true })!;
+  });
+
+// Safety fields of lead_status (spec 6.3 rules 1, 2, 5, 7, 10 and 11). Inside the schema,
+// undefined means missing or malformed (unknown); null means not set. The final transform of
+// leadStatusResponseSchema turns any unknown into truncated history.
+const safetyFlag = z.boolean().optional().catch(undefined);
+const safetyDateTime = sfDateTime.nullable().optional().catch(undefined);
+
 const historyValue = z
   .union([z.string().max(255), z.boolean(), z.number()])
   .nullish()
@@ -174,33 +199,42 @@ const historyValue = z
 export const leadChangeSchema = z.object({
   /** "Status", "csbs__Status_Detail__c", "leadConverted" or "Owner" (Owner rows carry Ids). */
   field: z.string().max(100),
-  at: z.string().max(40),
+  /** UTC. One change without a valid time fails the whole list (changes becomes null). */
+  at: sfDateTime,
   actor: z.enum(["user", "integration"]),
   oldValue: historyValue,
   newValue: historyValue,
 });
 export type LeadChange = z.output<typeof leadChangeSchema>;
 
-export const leadStatusResponseSchema = z.object({
-  status: z.enum(["ok", "not_found", "error"]),
-  action: z.literal("lead_status"),
-  ...common,
-  lead: z
-    .object({
-      isDeleted: flag,
-      merged: flag,
-      isConverted: flag,
-      status: picklist,
-      statusDetail: picklist,
-      meetingBookedTime: isoOrNull,
-      noShowStampedAt: isoOrNull,
-      lastStatusChangeAt: isoOrNull,
-      lastStatusDetailChangeAt: isoOrNull,
-    })
-    .nullish()
-    .catch(null)
-    .transform((v) => v ?? null),
-  rep: z
+const leadStatusLeadSchema = z.object({
+  isDeleted: safetyFlag,
+  merged: safetyFlag,
+  isConverted: safetyFlag,
+  status: picklist,
+  statusDetail: picklist,
+  meetingBookedTime: safetyDateTime,
+  noShowStampedAt: safetyDateTime,
+  lastStatusChangeAt: safetyDateTime,
+  lastStatusDetailChangeAt: safetyDateTime,
+});
+
+/**
+ * lead_status answer (spec 8.4). The fields the rep no-show rule relies on never fail open: on
+ * an "ok" answer, a lead object, lead flag, lead time, truncated flag, change list (including
+ * any change's time) or otherRecords that is missing or malformed makes the history read as
+ * truncated (rule 2: not_evaluated, history_unavailable), and problems gets one entry naming
+ * those fields (names only, never values). The unknown flags then read false and the unknown
+ * times null. Times are returned in UTC; null means the field is not set in Salesforce. A
+ * missing truncated flag also reads true on other statuses, where rule 1 decides first.
+ */
+export const leadStatusResponseSchema = z
+  .object({
+    status: z.enum(["ok", "not_found", "error"]),
+    action: z.literal("lead_status"),
+    ...common,
+    lead: leadStatusLeadSchema.nullish().catch(undefined),
+    rep: z
     .object({ resolved: z.boolean(), userIds: z.array(z.string().regex(USER_ID)).max(50) })
     .nullish()
     .catch(null)
@@ -217,8 +251,36 @@ export const leadStatusResponseSchema = z.object({
     .transform((v) => v ?? null),
   /** A malformed change list is treated as truncated history (never as "no activity"). */
   changes: z.array(leadChangeSchema).max(500).nullish().catch(null),
-  truncated: flag,
-});
+  truncated: safetyFlag,
+  })
+  .transform(({ lead, truncated, ...rest }) => {
+    const unknown: string[] = [];
+    if (rest.status === "ok") {
+      if (!lead) unknown.push("lead");
+      else for (const [key, value] of Object.entries(lead)) if (value === undefined) unknown.push(`lead.${key}`);
+      if (!rest.changes) unknown.push("changes");
+      if (!rest.otherRecords) unknown.push("otherRecords");
+      if (truncated === undefined) unknown.push("truncated");
+    }
+    return {
+      ...rest,
+      lead: lead
+        ? {
+            isDeleted: lead.isDeleted ?? false,
+            merged: lead.merged ?? false,
+            isConverted: lead.isConverted ?? false,
+            status: lead.status,
+            statusDetail: lead.statusDetail,
+            meetingBookedTime: lead.meetingBookedTime ?? null,
+            noShowStampedAt: lead.noShowStampedAt ?? null,
+            lastStatusChangeAt: lead.lastStatusChangeAt ?? null,
+            lastStatusDetailChangeAt: lead.lastStatusDetailChangeAt ?? null,
+          }
+        : null,
+      truncated: truncated !== false || unknown.length > 0,
+      problems: unknown.length ? [...rest.problems, `lead_status fields missing or malformed: ${unknown.join(", ")}`] : rest.problems,
+    };
+  });
 export type LeadStatusResponse = z.output<typeof leadStatusResponseSchema>;
 
 export const createTaskResponseSchema = z.object({

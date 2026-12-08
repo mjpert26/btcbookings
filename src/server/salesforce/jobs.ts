@@ -13,6 +13,7 @@ import {
   type JobHandler,
   type JobRow,
 } from "@/server/jobs/types";
+import { reportN8nOutcome } from "@/server/salesforce/circuit-breaker";
 import { n8nLeadUrl } from "@/server/salesforce/readiness";
 import { sfLeadMaxAttempts, sfLeadRetryDelaySeconds } from "@/server/salesforce/retry";
 import {
@@ -355,7 +356,10 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
     // The jobs_skip_imported_bookings trigger keeps these jobs out; this is a second guard.
     if (booking.import_source) return { result: { skipped: "imported_booking" } };
 
+    // A transient n8n failure: retried, and counted by the Salesforce lane's circuit breaker
+    // (reportN8nOutcome; the definite answers below report "answered").
     const fail = async (err: Error): Promise<never> => {
+      reportN8nOutcome("transient");
       if (isFinalAttempt) await setLeadStatus(sql, bookingId, "failed");
       throw err;
     };
@@ -508,12 +512,15 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
       }
       // 400, 413 and 422 without a contract body mean the request itself is unacceptable.
       if ([400, 413, 422].includes(res.status)) {
+        reportN8nOutcome("answered");
         await setLeadStatus(sql, bookingId, "failed");
         throw new PermanentJobError(`n8n rejected the request (HTTP ${res.status})`);
       }
       // 5xx, 429 without Retry-After, 404 (workflow inactive): retry until fixed.
       return fail(new RetryableLeadError(`n8n returned HTTP ${res.status} without a valid response body`, job));
     }
+    // A contract answer. A retryable error is reported as transient by fail() below.
+    if (body.status !== "error" || body.retryable === false) reportN8nOutcome("answered");
 
     const result: Record<string, unknown> = {
       status: body.status,

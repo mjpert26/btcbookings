@@ -2,9 +2,17 @@ import "server-only";
 import { service, type Sql } from "@/server/db/client";
 import { SALESFORCE_JOB_KINDS } from "@/server/jobs/kinds";
 import { jobHandlers } from "@/server/jobs/registry";
-import { RetryAfterError, type JobHandler } from "@/server/jobs/types";
+import type { JobHandler, JobResult } from "@/server/jobs/types";
 import { runJobs, type WorkerReport } from "@/server/jobs/worker";
-import { breakerFor, openBreakers, recordBreakerFailure, recordBreakerSuccess, type BreakerName } from "@/server/salesforce/circuit-breaker";
+import {
+  applyBreakerChange,
+  breakerChange,
+  breakerFor,
+  collectN8nOutcomes,
+  openBreakers,
+  type BreakerName,
+  type N8nOutcome,
+} from "@/server/salesforce/circuit-breaker";
 import { SF_LEAD_TIMEOUT_MS } from "@/server/salesforce/jobs";
 import { LEAD_ACTION_TIMEOUT_MS } from "@/server/salesforce/n8n-client";
 
@@ -12,12 +20,13 @@ import { LEAD_ACTION_TIMEOUT_MS } from "@/server/salesforce/n8n-client";
  * The Salesforce lane (spec section 7): runs SALESFORCE_JOB_KINDS one job at a time, behind the
  * n8n circuit breakers. /api/cron/salesforce-jobs calls it after the rep no-show sweep.
  *
- * Breaker accounting wraps each handler:
- * - the handler returns: success, the breaker closes;
- * - it throws RetryAfterError or a subclass (N8nTransientError, the lead job's retryable
- *   errors, a 429 with Retry-After): a transient n8n failure, counted;
- * - anything else (DeferJobError, PermanentJobError, database errors): not counted.
- * So lane handlers must throw RetryAfterError only for transient n8n failures.
+ * Breaker accounting wraps each handler and follows its requests to n8n, as the n8n clients
+ * report them (reportN8nOutcome, breakerChange):
+ * - a transient n8n failure (timeout, network error, 401, 404, 429, 5xx): counted;
+ * - an n8n answer, a success or a permanent rejection: the breaker closes and the count resets;
+ * - no request to n8n (the job ended before it, deferred, or its body was refused): no
+ *   change, except that a RetryAfterError (or a subclass such as N8nTransientError) is still
+ *   counted. So lane handlers must throw RetryAfterError only for transient n8n failures.
  */
 
 export type LaneReport = WorkerReport & { paused: BreakerName[] };
@@ -38,14 +47,16 @@ export function withBreakers(handlers: Record<string, JobHandler>, sql: Sql): Re
     const breaker = breakerFor(kind);
     if (!breaker) continue;
     out[kind] = async (job, ctx) => {
+      const outcomes: N8nOutcome[] = [];
+      let result: JobResult;
       try {
-        const result = await handler(job, ctx);
-        await recordBreakerSuccess(sql, breaker);
-        return result;
+        result = await collectN8nOutcomes(outcomes, () => handler(job, ctx));
       } catch (err) {
-        if (err instanceof RetryAfterError) await recordBreakerFailure(sql, breaker);
+        await applyBreakerChange(sql, breaker, breakerChange(outcomes, err));
         throw err;
       }
+      await applyBreakerChange(sql, breaker, breakerChange(outcomes));
+      return result;
     };
   }
   return out;

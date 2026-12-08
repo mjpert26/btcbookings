@@ -7,6 +7,7 @@ import { resetIntegrationSettingsCache } from "@/server/settings/integrations";
 import { PermanentJobError, RetryAfterError, type AttemptLog, type JobRow } from "@/server/jobs/types";
 import { REP_NO_SHOW_CHECK_MAX_ATTEMPTS } from "@/server/no-shows/job-enqueue";
 import { N8nTransientError, postLeadAction, throwLeadActionFailure, type LeadActionFailure } from "@/server/salesforce/n8n-client";
+import { collectN8nOutcomes, type N8nOutcome } from "@/server/salesforce/circuit-breaker";
 import type { LeadStatusRequest } from "@/server/salesforce/lead-actions";
 
 const SECRET = "test-n8n-signing-secret";
@@ -193,6 +194,32 @@ describe("postLeadAction", () => {
     const out = await postLeadAction(request, { fetch: fetchImpl });
     expect(out).toMatchObject({ ok: false, transient: true, message: "N8N_SIGNING_SECRET is not configured" });
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("postLeadAction and the circuit breaker", () => {
+  async function reported(run: () => Promise<unknown>): Promise<N8nOutcome[]> {
+    const outcomes: N8nOutcome[] = [];
+    await collectN8nOutcomes(outcomes, run);
+    return outcomes;
+  }
+
+  it("reports every request it sends: transient failures as transient, anything else as answered", async () => {
+    expect(await reported(() => postLeadAction(request, { fetch: respond(200, okBody).fetchImpl }))).toEqual(["answered"]);
+    expect(await reported(() => postLeadAction(request, { fetch: respond(422, { status: "error", error: "invalid leadId", retryable: false }).fetchImpl }))).toEqual([
+      "answered",
+    ]);
+    expect(await reported(() => postLeadAction(request, { fetch: respond(404, "Not Found").fetchImpl }))).toEqual(["transient"]);
+    expect(await reported(() => postLeadAction(request, { fetch: respond(503, { status: "error", error: "down", retryable: true }).fetchImpl }))).toEqual([
+      "transient",
+    ]);
+  });
+
+  it("reports a missing signing secret as transient and a refused body not at all", async () => {
+    expect(await reported(() => postLeadAction({ ...request, leadId: "not-a-lead" }, { fetch: respond(200, okBody).fetchImpl }))).toEqual([]);
+    vi.stubEnv("N8N_SIGNING_SECRET", "");
+    resetEnvCache();
+    expect(await reported(() => postLeadAction(request, { fetch: respond(200, okBody).fetchImpl }))).toEqual(["transient"]);
   });
 });
 

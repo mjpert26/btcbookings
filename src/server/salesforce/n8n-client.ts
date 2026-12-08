@@ -3,6 +3,7 @@ import { env } from "@/server/env";
 import { signRequest } from "@/server/crypto/hmac";
 import { integrationSettings } from "@/server/settings/integrations";
 import { PermanentJobError, RetryAfterError, type AttemptLog, type JobRow } from "@/server/jobs/types";
+import { reportN8nOutcome } from "@/server/salesforce/circuit-breaker";
 import { n8nLeadActionUrl } from "@/server/salesforce/readiness";
 import { sfLeadMaxAttempts, sfLeadRetryDelaySeconds } from "@/server/salesforce/retry";
 import { isSalesforceJobKind, sfJobRetryBudget } from "@/server/salesforce/sf-jobs";
@@ -39,6 +40,10 @@ import {
  *
  * Timeouts: 10 seconds for lead_status, 15 seconds for writes. The attempt log holds the
  * action, the URL and the body's field names, never values.
+ *
+ * Every request that is sent, or fails for want of the signing secret, is reported to the
+ * Salesforce lane's circuit breaker (reportN8nOutcome): "transient" for a transient failure,
+ * "answered" otherwise. A body refused by the schema check is not reported: n8n was not asked.
  */
 
 export const LEAD_ACTION_TIMEOUT_MS: Readonly<Record<LeadActionName, number>> = {
@@ -115,7 +120,13 @@ export async function postLeadAction<A extends LeadActionName>(
     const name = (LEAD_ACTIONS as readonly unknown[]).includes(body.action) ? body.action : "lead action";
     return failure(false, `invalid ${name} request: ${invalidFields(checked.error.issues)}`.slice(0, 300), null);
   }
-  const request = checked.data;
+  const outcome = await send<A>(checked.data as LeadActionRequestFor<A>, deps);
+  reportN8nOutcome(outcome.ok || !outcome.transient ? "answered" : "transient");
+  return outcome;
+}
+
+/** Signs and sends a checked body, and classifies the answer. */
+async function send<A extends LeadActionName>(request: LeadActionRequestFor<A>, deps: LeadActionDeps): Promise<LeadActionOutcome<A>> {
   const action = request.action as A;
   const url = n8nLeadActionUrl(env());
   deps.log?.({ request: leadActionSummary(url, request) });
@@ -194,7 +205,9 @@ export async function postLeadAction<A extends LeadActionName>(
 
 /**
  * A transient n8n failure, retried on the lead retry schedule (or after Retry-After). The
- * Salesforce lane counts every RetryAfterError towards the job kind's circuit breaker.
+ * Salesforce lane counts it once towards the job kind's circuit breaker: postLeadAction()
+ * already reported the failure, and a RetryAfterError without a reported outcome is counted
+ * as one (breakerChange).
  */
 export class N8nTransientError extends RetryAfterError {
   constructor(message: string, retryAfterSeconds: number) {

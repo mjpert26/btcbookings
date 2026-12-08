@@ -1,6 +1,8 @@
 import "server-only";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Db } from "@/server/db/client";
 import type { SalesforceJobKind } from "@/server/jobs/kinds";
+import { RetryAfterError } from "@/server/jobs/types";
 
 /**
  * Circuit breakers of the Salesforce lane (spec section 7), one per n8n workflow, so an inactive
@@ -9,11 +11,16 @@ import type { SalesforceJobKind } from "@/server/jobs/kinds";
  *   n8n_lead_create   sf_lead_create
  *   n8n_lead_actions  sf_lead_owner_sync, rep_no_show_check, rep_no_show_followup, sf_rep_no_show_task
  *
- * BREAKER_THRESHOLD transient failures in a row (timeout, network error, 401, 404, 429, 5xx)
- * open the breaker for BREAKER_PAUSE_SECONDS. While it is open the lane does not claim the
+ * BREAKER_THRESHOLD transient n8n failures in a row (timeout, network error, 401, 404, 429,
+ * 5xx) open the breaker for BREAKER_PAUSE_SECONDS. While it is open the lane does not claim the
  * breaker's kinds, so their jobs stay pending and use no attempts. After the pause the lane
  * tries a job again: another failure re-opens the breaker at once (the count is still at or
- * above the threshold); a success resets it.
+ * above the threshold); an n8n answer resets it.
+ *
+ * The count follows n8n, not the jobs: the n8n clients (postLeadAction() and sf_lead_create)
+ * report how each request ended with reportN8nOutcome(), and the lane applies breakerChange()
+ * to each job. A job that ends without calling n8n (no Lead, a cancelled booking, a switch
+ * off) leaves the count as it was, so it cannot hide an inactive workflow.
  *
  * State lives in app.circuit_breakers (no app_user grants): read and write it on the service
  * connection only.
@@ -84,4 +91,51 @@ export async function recordBreakerSuccess(db: Db, name: BreakerName): Promise<v
     update app.circuit_breakers set consecutive_failures = 0, open_until = null, updated_at = now()
     where name = ${name} and (consecutive_failures <> 0 or open_until is not null)
   `;
+}
+
+/**
+ * How one request to n8n ended, for the breaker:
+ * - "answered": n8n gave a definite answer, a success or a permanent rejection (400, 413, 422,
+ *   retryable: false, a duplicate);
+ * - "transient": a failure the breaker counts (timeout, network error, 401, 404, 429, 5xx,
+ *   retryable: true, an answer that does not parse, no signing secret).
+ */
+export type N8nOutcome = "answered" | "transient";
+
+const n8nOutcomes = new AsyncLocalStorage<N8nOutcome[]>();
+
+/**
+ * Records how a request to n8n ended. The n8n clients call it after every request; outside a
+ * lane job (collectN8nOutcomes) it does nothing.
+ */
+export function reportN8nOutcome(outcome: N8nOutcome): void {
+  n8nOutcomes.getStore()?.push(outcome);
+}
+
+/** Runs `fn`, appending to `into` the n8n outcomes reported while it runs. */
+export function collectN8nOutcomes<T>(into: N8nOutcome[], fn: () => Promise<T>): Promise<T> {
+  return n8nOutcomes.run(into, fn);
+}
+
+export type BreakerChange = "failure" | "success" | "none";
+
+/**
+ * What one lane job does to its breaker, from the n8n outcomes it reported and the error it
+ * threw (undefined when it returned):
+ * - a transient outcome: a failure, counted;
+ * - otherwise an answer: a success, which closes the breaker and resets the count, also when
+ *   the job then fails permanently on that answer;
+ * - no request to n8n: no change. A RetryAfterError without a reported outcome still counts:
+ *   lane handlers throw RetryAfterError only for transient n8n failures.
+ */
+export function breakerChange(outcomes: readonly N8nOutcome[], error?: unknown): BreakerChange {
+  if (outcomes.includes("transient")) return "failure";
+  if (outcomes.includes("answered")) return "success";
+  return error instanceof RetryAfterError ? "failure" : "none";
+}
+
+/** Applies a breakerChange() result. */
+export async function applyBreakerChange(db: Db, name: BreakerName, change: BreakerChange): Promise<void> {
+  if (change === "failure") await recordBreakerFailure(db, name);
+  else if (change === "success") await recordBreakerSuccess(db, name);
 }

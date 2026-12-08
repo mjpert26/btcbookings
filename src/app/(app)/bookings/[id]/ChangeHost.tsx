@@ -10,12 +10,14 @@ import { Notice } from "@/components/ui/Toast";
 import { cn } from "@/lib/cn";
 import type { ChangeHostCandidate, ChangeHostHost } from "@/server/booking/swap-dialog";
 import { changeHostAction, checkChangeHostAction, type ChangeHostCheck } from "./change-host-actions";
+import { changeHostView, type HeldCheck } from "./change-host-view";
 
 /**
  * The Change host dialog (spec 2.7): the host to replace (pre-selected and always sent), the new
  * host (a filterable list, the page's team members first), "Check availability", then "Change
  * host" when the person is free or "Assign anyway" with a reason when every conflict may be
- * overridden. Changing a choice clears the result; the swap re-runs the check on the server.
+ * overridden. Changing a choice clears the result, and an answer that arrives after a choice
+ * changed is not used. The swap re-runs the check on the server.
  */
 export function ChangeHost({ bookingId, hosts, candidates }: { bookingId: string; hosts: ChangeHostHost[]; candidates: ChangeHostCandidate[] }) {
   return (
@@ -42,7 +44,7 @@ function ChangeHostForm({ bookingId, hosts, candidates }: { bookingId: string; h
   const [fromUserId, setFromUserId] = useState(hosts[0]?.userId ?? "");
   const [toUserId, setToUserId] = useState("");
   const [query, setQuery] = useState("");
-  const [check, setCheck] = useState<ChangeHostCheck | null>(null);
+  const [held, setHeld] = useState<HeldCheck | null>(null);
   const [checking, startCheck] = useTransition();
 
   // The chosen person stays in the list whatever the filter says.
@@ -55,20 +57,21 @@ function ChangeHostForm({ bookingId, hosts, candidates }: { bookingId: string; h
   const grouped = team.length > 0 && others.length > 0;
 
   function runCheck() {
+    // The answer is kept with the choices it was run for (see changeHostView).
+    const choice = { fromUserId, toUserId };
     startCheck(async () => {
+      let result: ChangeHostCheck;
       try {
-        setCheck(await checkChangeHostAction({ bookingId, fromUserId, toUserId }));
+        result = await checkChangeHostAction({ bookingId, ...choice });
       } catch {
         // An unexpected server error keeps the dialog usable instead of replacing the page.
-        setCheck({ status: "error", message: "Availability could not be checked. Try again." });
+        result = { status: "error", message: "Availability could not be checked. Try again." };
       }
+      setHeld({ ...choice, result });
     });
   }
 
-  const checked = check?.status === "checked" ? check : null;
-  const blocked = !!checked && checked.hardBlocks.length > 0;
-  const free = !!checked && !blocked && checked.free;
-  const forceable = !!checked && !blocked && !checked.free && checked.canForce;
+  const { result: check, checked, blocked, free, forceable } = changeHostView(held, fromUserId, toUserId);
 
   return (
     <ActionForm action={changeHostAction} className="space-y-4">
@@ -86,7 +89,7 @@ function ChangeHostForm({ bookingId, hosts, candidates }: { bookingId: string; h
             value={fromUserId}
             onChange={(e) => {
               setFromUserId(e.target.value);
-              setCheck(null);
+              setHeld(null);
             }}
             className={cn(controlClass, "pr-8")}
           >
@@ -128,7 +131,7 @@ function ChangeHostForm({ bookingId, hosts, candidates }: { bookingId: string; h
           required
           onChange={(e) => {
             setToUserId(e.target.value);
-            setCheck(null);
+            setHeld(null);
           }}
           className={cn(controlClass, "pr-8")}
         >

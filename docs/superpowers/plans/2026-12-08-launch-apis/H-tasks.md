@@ -118,7 +118,7 @@ Integration tests run with
   - Tests `tests/integration/webhook-no-show-admin.test.ts`: create and update refusals, allowed
     combinations, nothing written on refusal, page HTML defaults.
 
-- [ ] **H12. Internal e2e** (spec 15 e2e)
+- [x] **H12. Internal e2e** (spec 15 e2e)
   - Files: `tests/e2e/merchant-no-show.internal.spec.ts` (new).
   - Mark merchant no-show appears only after the start, mark and undo; Cancel hidden for a host
     after the start; an admin's Cancel after the start needs a reason. Run once on port 3108 with

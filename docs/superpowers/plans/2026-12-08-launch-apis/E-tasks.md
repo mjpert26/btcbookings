@@ -23,7 +23,7 @@ with `env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/
   - Files: `src/server/booking/create.ts`.
   - Tests: `tests/integration/lead-link-api.test.ts` (same key and same Id replays; a different,
     added or dropped Id is a 400 `idempotencyKey` conflict; public replays unchanged).
-- [ ] **3. Lookup by Lead Id is admin-only** (4.4, section 1, privacy rules)
+- [x] **3. Lookup by Lead Id is admin-only** (4.4, section 1, privacy rules)
   - Files: `src/server/api/services/bookings.ts` (`listBookings`, `toSummary`).
   - Tests: `tests/integration/lead-link-api.test.ts` (admin lookup returns the whole reschedule
     chain whatever its status; a manager or agent caller gets 403 `admin_only` for the filter and a

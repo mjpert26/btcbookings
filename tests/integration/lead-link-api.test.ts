@@ -5,7 +5,7 @@ import { futureSlot, invitee, makeEvent, makeHost } from "../helpers/booking-flo
 import type { Sql } from "@/server/db/client";
 import { loadActiveUser } from "@/server/auth/session";
 import { ApiError, type Caller } from "@/server/api/context";
-import { scheduleBooking } from "@/server/api/services/bookings";
+import { getBooking, listBookings, rescheduleBooking, scheduleBooking } from "@/server/api/services/bookings";
 import { handleBody } from "@/server/mcp/server";
 import { bookingById, buildPublicView } from "@/server/booking/view";
 import { resetEnvCache } from "@/server/env";
@@ -166,6 +166,52 @@ describe("idempotent replay of POST /bookings", () => {
     expect(added).toMatchObject({ status: 400, details: { fields: { idempotencyKey: "conflict" } } });
     expect((await scheduleBooking(admin, plain)).id).toBe(first.id);
     expect(await sql`select id from app.bookings`).toHaveLength(2);
+  });
+});
+
+describe("lookup by Lead Id", () => {
+  it("returns the whole reschedule chain to an admin, any status unless one is given", async () => {
+    const { ev, admin } = await page();
+    const first = await scheduleBooking(admin, body(ev.id, { salesforceLeadId: LEAD15 }));
+    const moved = await rescheduleBooking(admin, first.id, { start: futureSlot(4) });
+    expect(moved.id).not.toBe(first.id);
+    await scheduleBooking(admin, body(ev.id, { start: futureSlot(5) }));
+
+    for (const id of [LEAD15, LEAD18]) {
+      const found = await listBookings(admin, { salesforceLeadId: id });
+      expect(found.map((b) => [b.id, b.status]).sort(), id).toEqual(
+        [
+          [first.id, "rescheduled"],
+          [moved.id, "confirmed"],
+        ].sort(),
+      );
+      expect(found.every((b) => b.salesforce.requestedLeadId === LEAD18)).toBe(true);
+    }
+    expect((await listBookings(admin, { salesforceLeadId: LEAD15, status: "confirmed" })).map((b) => b.id)).toEqual([moved.id]);
+  });
+
+  it("is refused for managers and agents, who never see Salesforce Ids", async () => {
+    const { host, ev, admin } = await page();
+    const detail = await scheduleBooking(admin, body(ev.id, { salesforceLeadId: LEAD15 }));
+    await sql`update app.bookings set sf_lead_id = ${LEAD18}, sf_lead_status = 'updated', sf_lead_matched_by = 'lead_id' where id = ${detail.id}`;
+    const m = await makeUser(sql, { role: "manager", name: "Mona Manager" });
+    const manager = await callerOf(m.id);
+    const agent = await callerOf(host.id);
+
+    for (const caller of [manager, agent]) {
+      const err = await listBookings(caller, { salesforceLeadId: LEAD15 }).catch((e: unknown) => e);
+      expect(err).toMatchObject({ status: 403, code: "admin_only" });
+
+      const [summary] = await listBookings(caller, {});
+      expect(summary.id).toBe(detail.id);
+      expect(summary.salesforce).toEqual({ leadId: null, requestedLeadId: null, leadStatus: null, matchedBy: null });
+      const one = await getBooking(caller, detail.id);
+      expect(one.salesforce).toEqual({ leadId: null, requestedLeadId: null, leadStatus: null, matchedBy: null });
+      expect(JSON.stringify([summary, one])).not.toMatch(/00Q/);
+    }
+
+    const [mine] = await listBookings(admin, {});
+    expect(mine.salesforce).toEqual({ leadId: LEAD18, requestedLeadId: LEAD18, leadStatus: "updated", matchedBy: "lead_id" });
   });
 });
 

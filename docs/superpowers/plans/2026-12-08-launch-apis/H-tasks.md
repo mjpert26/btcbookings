@@ -20,7 +20,7 @@ Integration tests run with
     the host refused; manager and an unrelated agent get `not_found`; before the start hosts
     cancel as before without `afterStart`.
 
-- [ ] **H2. Booking page Cancel after the start** (spec 1, 6.8)
+- [x] **H2. Booking page Cancel after the start** (spec 1, 6.8)
   - Files: `src/app/(app)/bookings/_actions.ts`, `src/app/(app)/bookings/[id]/CancelBookingSlot.tsx`,
     `src/app/(app)/bookings/[id]/CancelBooking.tsx`.
   - The action maps `started` and `reason_required` to messages (field error on the reason). After

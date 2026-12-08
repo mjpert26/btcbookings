@@ -37,7 +37,7 @@ then `pnpm typecheck` and `pnpm lint`. No integration database or e2e run is nee
   `src/server/crypto/hmac.ts`: good, stale, bad, missing raw body (401), missing secret (503),
   `Idempotency-Key` header differs from the body (400), invalid JSON (400); rejected requests reach
   neither the token broker nor Salesforce. Spec 8.1, 8.2.
-- [ ] **D2. Per-action validation and SOQL building.** File: Verify Signature. Tests: a corpus of valid
+- [x] **D2. Per-action validation and SOQL building.** File: Verify Signature. Tests: a corpus of valid
   and invalid bodies (each action, unknown action, unknown fields at every level, bad Ids, bad emails,
   datetimes with milliseconds, 0 and 21 acceptable owners, wrong kind, wrong contract) is accepted or
   refused exactly as `leadActionRequestSchema` does (400 with field names only); invalid time zone

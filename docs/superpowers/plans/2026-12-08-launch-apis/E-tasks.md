@@ -79,7 +79,7 @@ with `env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/
   - Tests: partner Lead query by Id (open Leads only), Opportunities still by email; Classify
     Partner Check reports how the Lead matches the invitee; graph walk: a recent Lead found by Id
     keeps its owner and ISO.
-- [ ] **11. n8n `matchedBy` and `contract` in answers, Redis records and replays** (4.3 step 2.7)
+- [x] **11. n8n `matchedBy` and `contract` in answers, Redis records and replays** (4.3 step 2.7)
   - Files: `n8n/sf-lead-create.json`, `tests/unit/n8n-sf-lead-workflow.test.ts`.
   - Tests: Final Result `matchedBy` per outcome and the echoed contract; Remember Result and
     Remember Update store both; Replay Stored Result returns them (null for older records); graph

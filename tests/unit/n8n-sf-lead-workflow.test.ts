@@ -546,6 +546,8 @@ describe("n8n/sf-lead-create.json: Final Result and Replay", () => {
         retryable: false,
         problems: ["Lead_Log_Detail__c insert failed", "Task create failed"],
         partnerCheck: null,
+        matchedBy: "email",
+        contract: 1,
       },
     });
   });
@@ -608,6 +610,8 @@ describe("n8n/sf-lead-create.json: Final Result and Replay", () => {
         retryable: false,
         problems: ["Owner lookup failed; Lead created with the default owner", "Note create failed"],
         partnerCheck: null,
+        matchedBy: "created",
+        contract: 1,
       },
     });
   });
@@ -634,6 +638,82 @@ describe("n8n/sf-lead-create.json: Final Result and Replay", () => {
     expect(await replay({ status: "created", leadId: LEAD })).toMatchObject({ httpCode: 200, response: { status: "existing", leadId: LEAD } });
     expect(await replay({ status: "updated", leadId: LEAD })).toMatchObject({ httpCode: 200, response: { status: "updated", leadId: LEAD } });
     expect(await replay({ status: "duplicate", leadId: null, error: "Duplicate rule matched" })).toMatchObject({ response: { status: "duplicate" } });
+  });
+});
+
+describe("n8n/sf-lead-create.json: matchedBy and contract", () => {
+  const ok = { ok: true, skipped: false, problems: [], patch_ok: true, note_ok: true, task_ok: true, rep_resolved: true };
+  const finalFor = (ran: Record<string, unknown>) => runCode("Final Result", { "Idempotency Lookup": {}, ...ran });
+  const v1 = { payload: payload({ contract: 1 }), leadId: null };
+  const v2 = { payload: payload({ contract: 2, leadId: LEAD }), leadId: LEAD };
+  const pick = (r: Record<string, unknown>) => {
+    const res = r.response as Record<string, unknown>;
+    return { status: res.status, matchedBy: res.matchedBy, contract: res.contract };
+  };
+
+  it("says how the Lead was found and echoes the contract", async () => {
+    const updated = { "Decide Action": { action: "update", leadId: LEAD }, "Write Meeting Booked": ok, "Remember Update": {} };
+    expect(pick(await finalFor({ "Verify Signature": v1, ...updated }))).toEqual({ status: "updated", matchedBy: "email", contract: 1 });
+    expect(pick(await finalFor({ "Verify Signature": v2, ...updated }))).toEqual({ status: "updated", matchedBy: "lead_id", contract: 2 });
+    const created = { status: "created", leadId: LEAD, matchedRecordId: null, error: null, retryable: false, problems: [] };
+    expect(pick(await finalFor({ "Verify Signature": v1, "Decide Action": { action: "create" }, "Classify Lead Response": created, "Remember Result": {}, "Write Meeting Booked": ok }))).toEqual({
+      status: "created",
+      matchedBy: "created",
+      contract: 1,
+    });
+    for (const reason of ["lead_id_not_found", "lead_contact_mismatch", "converted_lead"]) {
+      expect(pick(await finalFor({ "Verify Signature": v2, "Decide Action": { action: "skip", reason } }))).toEqual({ status: "skipped", matchedBy: null, contract: 2 });
+    }
+    expect(pick(await finalFor({ "Verify Signature": v2, "Decide Action": { action: "error", error: "x", retryable: true } }))).toEqual({ status: "error", matchedBy: null, contract: 2 });
+    const dup = { status: "duplicate", leadId: LEAD2, matchedRecordId: LEAD2, error: "Duplicate rule matched", retryable: false, problems: [] };
+    expect(pick(await finalFor({ "Verify Signature": v1, "Decide Action": { action: "create" }, "Classify Lead Response": dup, "Remember Result": dup }))).toEqual({
+      status: "duplicate",
+      matchedBy: null,
+      contract: 1,
+    });
+    // A payload from an app version without a contract is contract 1.
+    expect(pick(await finalFor({ "Verify Signature": { payload: payload() }, ...updated })).contract).toBe(1);
+    // The transient partner check failure answers before anything else, with the contract.
+    const pc = await finalFor({ "Verify Signature": v2, "Classify Partner Check": { kind: null, error: "Partner duplicate check failed: HTTP_503", retryable: true } });
+    expect(pc).toMatchObject({ httpCode: 503, response: { status: "error", matchedBy: null, contract: 2 } });
+  });
+
+  it("stores both in the Redis records", () => {
+    const stored = (nodeName: string, ran: Record<string, unknown>, json: unknown) =>
+      JSON.parse(renderWith(node(nodeName).parameters.value as string, ran, json)) as Record<string, unknown>;
+    const created = { status: "created", leadId: LEAD, matchedRecordId: null, error: null };
+    expect(stored("Remember Result", { "Verify Signature": v1 }, created)).toEqual({ ...created, matchedBy: "created", contract: 1 });
+    const dup = { status: "duplicate", leadId: null, matchedRecordId: LEAD2, error: "Duplicate rule matched" };
+    expect(stored("Remember Result", { "Verify Signature": v1 }, dup)).toEqual({ ...dup, matchedBy: null, contract: 1 });
+    const decided = { "Decide Action": { action: "update", leadId: LEAD } };
+    expect(stored("Remember Update", { "Verify Signature": v2, ...decided }, ok)).toEqual({
+      status: "updated",
+      leadId: LEAD,
+      matchedRecordId: null,
+      error: null,
+      matchedBy: "lead_id",
+      contract: 2,
+    });
+    expect(stored("Remember Update", { "Verify Signature": v1, ...decided }, ok)).toMatchObject({ matchedBy: "email", contract: 1 });
+  });
+
+  it("returns them on a replay, and null for records stored before them", async () => {
+    const replay = (cached: unknown) =>
+      runCode("Replay Stored Result", { "Idempotency Lookup": { cached: JSON.stringify(cached) }, "Verify Signature": v2, "Replay Partner Check": {} });
+    expect(await replay({ status: "updated", leadId: LEAD, matchedBy: "lead_id", contract: 2 })).toMatchObject({
+      httpCode: 200,
+      response: { status: "updated", leadId: LEAD, matchedBy: "lead_id", contract: 2 },
+    });
+    expect(await replay({ status: "created", leadId: LEAD, matchedBy: "created", contract: 1 })).toMatchObject({ response: { status: "existing", matchedBy: "created", contract: 1 } });
+    expect(await replay({ status: "updated", leadId: LEAD })).toMatchObject({ response: { status: "updated", matchedBy: null, contract: null } });
+    expect(await replay({ status: "updated", leadId: LEAD, matchedBy: "guess", contract: 7 })).toMatchObject({ response: { matchedBy: null, contract: null } });
+  });
+
+  it("describes contract 2 in the sticky note", () => {
+    const note = String(node("Sticky Contract").parameters.content);
+    for (const text of ["contract: 2", "leadId", "Check Lead Contact", "lead_contact_mismatch", "lead_id_not_found", "matchedBy"]) {
+      expect(note).toContain(text);
+    }
   });
 });
 
@@ -1001,7 +1081,17 @@ describe("n8n/sf-lead-create.json: Final Result with partner extras", () => {
     });
     expect(r.json).toEqual({
       httpCode: 503,
-      response: { status: "error", leadId: null, matchedRecordId: null, error: "Partner duplicate check failed: HTTP_503", retryable: true, problems: [], partnerCheck: null },
+      response: {
+        status: "error",
+        leadId: null,
+        matchedRecordId: null,
+        error: "Partner duplicate check failed: HTTP_503",
+        retryable: true,
+        problems: [],
+        partnerCheck: null,
+        matchedBy: null,
+        contract: 1,
+      },
     });
     expect(r.asked).not.toContain("Decide Action");
     expect(r.asked).not.toContain("Classify Lead Response");
@@ -1204,6 +1294,8 @@ type Walk = {
   /** Salesforce calls as "<node> <method>", in order. */
   calls: string[];
   ran: Record<string, Record<string, unknown>>;
+  /** Redis contents after the run, by key. */
+  redis: Record<string, string>;
 };
 
 type IfParams = { conditions: { conditions: { leftValue: string; rightValue?: string; operator: { operation: string } }[] } };
@@ -1304,6 +1396,7 @@ async function walk(body: Record<string, unknown>, stubs: WalkStubs = {}): Promi
           redisWrites,
           calls,
           ran,
+          redis,
         };
       }
       default:
@@ -1599,6 +1692,17 @@ describe("n8n/sf-lead-create.json: graph walk", () => {
       const stale = records({ Id: LEAD, Email: "ana@example.com", Last_Note__c: 30, CreatedDate: "2026-11-01T00:00:00.000+0000" });
       const s2 = await walk(body, { http: { ...http, "Find Partner Lead": stale, "Find Partner Opportunity": records(), "Find Existing Lead": lead() } });
       expect(s2.ran["Build Writer Input"]).toMatchObject({ iso_id: ISO, set_owner: true });
+    });
+
+    it("answers a retry after a timeout from Redis, with matchedBy lead_id", async () => {
+      const first = await walk(v2(), { http: { ...http, "Find Existing Lead": lead() } });
+      expect(first.response).toMatchObject({ status: "updated", leadId: LEAD, matchedBy: "lead_id", contract: 2 });
+      // The app timed out before the answer; its retry finds the stored result.
+      const again = await walk(v2(), { redis: first.redis, http });
+      expect(again.path).toEqual([...START, "Replay Partner Check", "Replay Stored Result", "Respond"]);
+      expect(again.calls).toEqual([]);
+      expect(again.httpCode).toBe(200);
+      expect(again.response).toMatchObject({ status: "updated", leadId: LEAD, matchedBy: "lead_id", contract: 2, problems: [] });
     });
 
     it("skips a converted Lead of the invitee as before", async () => {

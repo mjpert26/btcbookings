@@ -29,7 +29,7 @@ with `env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/
     chain whatever its status; a manager or agent caller gets 403 `admin_only` for the filter and a
     `salesforce` block of nulls in summaries and details); `tests/unit/lead-link-api.test.ts`
     (MCP `list_bookings` has the filter).
-- [ ] **4. Lead payload with `leadId` and `contract: 2`** (4.3)
+- [x] **4. Lead payload with `leadId` and `contract: 2`** (4.3)
   - Files: `src/server/salesforce/settings.ts` (`buildLeadPayload`, `LeadPayload`),
     `src/server/salesforce/jobs.ts` (`redactedSummary`).
   - Tests: `tests/unit/lead-link-payload.test.ts` (without a Lead Id the payload is identical to

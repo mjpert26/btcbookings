@@ -303,6 +303,8 @@ export function redactedSummary(url: string, payload: LeadPayload): Record<strin
     campaign: Boolean(payload.campaignId),
     options: { ...payload.options, partnerProtectLeadId: payload.options.partnerProtectLeadId !== null },
     noteText: Boolean(payload.noteText),
+    // Contract 2 (spec 4.3): that a Lead Id was sent, not the Id.
+    ...(payload.leadId ? { contract: 2, leadIdSent: true } : {}),
   };
 }
 

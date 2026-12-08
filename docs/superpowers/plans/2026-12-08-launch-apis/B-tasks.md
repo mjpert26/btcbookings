@@ -64,7 +64,7 @@ env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/btc_te
   agent, manager, page owner, active host, team admin of another team and a team admin targeting
   a non-member; an admin signed in as someone refused.
 
-- [ ] **B6. `swapBookingHost` transaction (spec 2.1, 2.4; A3 to A6).** Force rules, re-check of
+- [x] **B6. `swapBookingHost` transaction (spec 2.1, 2.4; A3 to A6).** Force rules, re-check of
   `app.swap_host_role` and state after `lockAssignment` and the booking row lock, time off re-read,
   `host_changed`, `target_already_host`, already applied (`changed: false`, `appliedSwap`),
   savepoint insert with `assignment` (`host_double_booked` on 23P01, even forced),

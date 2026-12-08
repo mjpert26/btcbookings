@@ -1,16 +1,33 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { service, withSessionUser, type Db } from "@/server/db/client";
+import { service, withSessionUser, type Db, type Tx } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { liveFreeBusyDetailed, type LiveBusyResult } from "@/server/graph/busy";
 import { LAUNCH_API_MESSAGES } from "@/server/api/errors";
 import { IMPERSONATION_BLOCKED } from "@/lib/impersonation";
-import type { HardBlock, HostCheck, Reassignment, SwapCallerRole, SwapErrorCode, SwapSurface } from "@/lib/host-swap";
+import {
+  collapseConflictCodes,
+  MCP_CANNOT_FORCE_MESSAGE,
+  type AppliedSwap,
+  type HardBlock,
+  type HostCheck,
+  type Reassignment,
+  type SalesforceOwnerEnqueue,
+  type SwapCallerRole,
+  type SwapErrorCode,
+  type SwapSurface,
+} from "@/lib/host-swap";
+import { swapExemptFromRepNoShowCheck } from "@/lib/no-show-rules";
 import { explainHostAvailability, type BusyBlock, type HostConflict } from "@/server/scheduling";
 import { loadAvailability, loadEventTypeById, loadPoolHost, type LoadedEventType } from "@/server/booking/load";
-import { blockedRange } from "@/server/booking/engine";
+import { blockedRange, EXCLUSION_VIOLATION, insertBookingHosts, lockAssignment, pgCode, recordRoundRobin } from "@/server/booking/engine";
+import { clearOldTeamsLink } from "@/server/booking/side-effects";
+import { hostNames, writeAdminOnlyAudit, writeBookingAudit } from "@/server/booking/audit";
 import type { LiveBusyBlock } from "@/server/booking/types";
-import { presentHostCheck } from "@/server/booking/swap-rules";
+import { loadTimeOffRanges } from "@/server/time-off";
+import { enqueueOwnerSyncForSwap, ownerSyncJobKey, ownerSyncPlan } from "@/server/salesforce/owner-sync-jobs";
+import { firstHardBlock, forceReason, presentHostCheck } from "@/server/booking/swap-rules";
 
 /**
  * Host swap service (spec 2.1 to 2.5). Work package B implements checkHostAvailability and
@@ -323,10 +340,247 @@ export async function checkHostAvailability(actor: SwapActor, req: HostCheckRequ
   );
 }
 
-/** Swaps one host. Returns the `reassignment` object of the REST answer. */
+/**
+ * Swaps one host (spec 2.1 and 2.4). Outside the transaction: permission, state, the host to
+ * replace and the availability check (live Outlook); a conflict refuses unless the request is
+ * forced by a caller who may override every conflict. In one service transaction, after
+ * lockAssignment and the booking row lock: app.swap_host_role and the state again, the host to
+ * replace still active (host_changed), time off re-read, then the rows, round-robin credit, the
+ * outbox jobs and the audit entries. Returns the `reassignment` object of the REST answer.
+ */
 export async function swapBookingHost(actor: SwapActor, req: SwapRequest, opts: SwapOptions = {}): Promise<Reassignment> {
-  void actor;
-  void req;
-  void opts;
-  throw new Error("swapBookingHost is implemented by work package B");
+  const now = opts.now ?? new Date();
+  const force = req.force === true;
+  if (force && actor.surface === "mcp") {
+    throw refuse("invalid_request", { fields: { force: "MCP cannot force a host change." } }, MCP_CANNOT_FORCE_MESSAGE);
+  }
+  const reason = force ? forceReason(req.reason) : null;
+  if (force && !reason) throw refuse("invalid_request", { fields: { reason: "Give a reason of 3 to 500 characters to assign anyway." } });
+
+  const p = await prepare(actor, req, opts, now);
+  if (!p.alreadyApplied) {
+    const block = firstHardBlock(p.hardBlocks);
+    if (block) throw refuse(block);
+    unavailableUnlessForced(p, p.conflicts, p.role, force, actor.surface);
+  }
+
+  const sql = service();
+  const loaded = p.loaded ?? (await loadEventTypeById(sql, p.booking.event_type_id));
+  if (!loaded) throw refuse("not_found");
+  const swapId = opts.swapId ?? randomUUID();
+  return sql.begin((tx) => swapInTransaction(tx, { actor, req, p, loaded, force, reason, swapId, now })) as Promise<Reassignment>;
+}
+
+/** Refuses with host_unavailable unless the check is free or forced by a caller who may override it all. */
+function unavailableUnlessForced(p: Prepared, conflicts: HostConflict[], role: SwapCallerRole, force: boolean, surface: SwapSurface): void {
+  const check = presentHostCheck({ hardBlocks: [], conflicts, checkedLive: p.checkedLive }, { role, manager: p.manager, surface });
+  if (check.free || (force && check.canForce)) return;
+  throw refuse(
+    "host_unavailable",
+    { checkedLive: check.checkedLive, conflicts: check.conflicts, canForce: check.canForce },
+    surface === "mcp" ? MCP_CANNOT_FORCE_MESSAGE : undefined,
+  );
+}
+
+/** Time off read again inside the transaction replaces the time off of the earlier check. */
+function withFreshTimeOff(conflicts: HostConflict[], timeOff: { start: number; end: number }[]): HostConflict[] {
+  const timed = [
+    ...conflicts.filter((c) => "start" in c && c.code !== "time_off"),
+    ...timeOff.map((r) => ({ code: "time_off" as const, start: new Date(r.start).toISOString(), end: new Date(r.end).toISOString() })),
+  ].sort((a, b) => Date.parse((a as { start: string }).start) - Date.parse((b as { start: string }).start));
+  return [...timed, ...conflicts.filter((c) => !("start" in c))];
+}
+
+type SwapTx = {
+  actor: SwapActor;
+  req: SwapRequest;
+  p: Prepared;
+  loaded: LoadedEventType;
+  force: boolean;
+  reason: string | null;
+  swapId: string;
+  now: Date;
+};
+
+async function swapInTransaction(tx: Tx, t: SwapTx): Promise<Reassignment> {
+  const { actor, p, loaded, swapId, now } = t;
+  const bookingId = p.booking.id;
+  const to = p.target.id;
+  await lockAssignment(tx, loaded);
+  const [b] = await tx<{ status: string; start_at: Date; end_at: Date; import_source: string | null; flagged_reason: string | null; event_type_id: string }[]>`
+    select status::text as status, start_at, end_at, import_source, flagged_reason, event_type_id
+    from app.bookings where id = ${bookingId} for update
+  `;
+  if (!b) throw refuse("not_found");
+  if (b.import_source) throw refuse("imported");
+  if (!LIVE_STATUSES.has(b.status)) throw refuse("not_live");
+  if (b.start_at.getTime() <= now.getTime()) throw refuse("already_started");
+  // The role decides what may be overridden; re-checked after the locks (spec 2.3).
+  const [r] = await tx<{ role: SwapCallerRole | null; target_active: boolean }[]>`
+    select app.swap_host_role(${actor.user.id}, ${bookingId}, ${to}) as role,
+           coalesce((select is_active from app.users where id = ${to}), false) as target_active
+  `;
+  if (!r.role) throw refuse(r.target_active ? "forbidden" : "target_inactive");
+  const role = r.role;
+
+  const hosts = await loadHostRows(tx, bookingId);
+  const active = hosts.filter((h) => h.active);
+  const from = hosts.find((h) => h.user_id === p.from?.user_id);
+  if (!from) throw refuse("host_changed");
+  if (!from.active && from.reassigned_at && active.some((h) => h.user_id === to && h.role === from.role)) {
+    return alreadyApplied(tx, { p, from, startAt: b.start_at });
+  }
+  if (!from.active) throw refuse("host_changed");
+  if (active.some((h) => h.user_id === to)) throw refuse("target_already_host");
+  const [cal] = await tx<{ healthy: boolean }[]>`
+    select exists (select 1 from app.calendar_connections where user_id = ${to} and status = 'healthy') as healthy
+  `;
+  if (!cal.healthy) throw refuse("target_no_calendar");
+
+  const range = blockedRange(loaded, b.start_at.getTime(), b.end_at.getTime());
+  const timeOff = (await loadTimeOffRanges(tx, [to], range.from, range.to)).get(to) ?? [];
+  const conflicts = withFreshTimeOff(p.conflicts, timeOff);
+  unavailableUnlessForced(p, conflicts, role, t.force, actor.surface);
+  const forced = t.force && conflicts.length > 0;
+
+  const beforeNames = await hostNames(tx, active.map((h) => h.user_id));
+  const hadRow = hosts.some((h) => h.user_id === to);
+  try {
+    await tx.savepoint(async (sp) => {
+      // The primary key is (booking_id, user_id): a target who was on the booking before gets a fresh row.
+      await sp`delete from app.booking_hosts where booking_id = ${bookingId} and user_id = ${to} and not active`;
+      await insertBookingHosts(
+        sp,
+        bookingId,
+        [{ userId: to, teamMemberId: p.target.team_member_id ?? undefined, role: from.role, assignment: forced ? "swap_forced" : "swap" }],
+        range,
+      );
+    });
+  } catch (err) {
+    if (pgCode(err) === EXCLUSION_VIOLATION) throw refuse("host_double_booked");
+    throw err;
+  }
+  // reassigned_at fires the booking.reassigned webhook (one per swap).
+  await tx`update app.booking_hosts set active = false, reassigned_at = now() where booking_id = ${bookingId} and user_id = ${from.user_id}`;
+  const primaryChanged = from.role === "primary";
+  if (primaryChanged) await clearOldTeamsLink(tx, bookingId);
+  if (b.status === "flagged") await tx`update app.bookings set status = 'confirmed', flagged_reason = null where id = ${bookingId}`;
+  // Round-robin credit for a team member's first assignment of this booking only (A6).
+  if (p.target.team_member_id && !hadRow) await recordRoundRobin(tx, p.target.team_member_id);
+
+  const salesforceOwner = await enqueueOwnerSyncForSwap(tx, {
+    bookingId,
+    eventTypeId: b.event_type_id,
+    primaryChanged,
+    imported: false,
+    swapId,
+  });
+
+  const overriddenConflicts = forced ? collapseConflictCodes(conflicts) : [];
+  await writeBookingAudit(tx, {
+    action: "booking.reassign",
+    bookingId,
+    actorUserId: actor.user.id,
+    before: { hosts: beforeNames },
+    after: {
+      swapId,
+      manual: true,
+      fromUserId: from.user_id,
+      toUserId: to,
+      role: from.role,
+      forced,
+      overriddenConflictCodes: overriddenConflicts,
+      checkedLive: p.checkedLive,
+      previousStatus: b.status,
+      previousFlaggedReason: b.flagged_reason,
+    },
+  });
+  if (forced) {
+    // The reason and the conflict times are for admins only (A4).
+    await writeAdminOnlyAudit(tx, {
+      action: "booking_swap.detail",
+      entityId: swapId,
+      actorUserId: actor.user.id,
+      after: { bookingId, reason: t.reason, conflicts },
+    });
+  }
+
+  return {
+    id: swapId,
+    changed: true,
+    replayed: false,
+    appliedSwap: null,
+    fromUserId: from.user_id,
+    toUserId: to,
+    role: from.role,
+    forced,
+    checkedLive: p.checkedLive,
+    overriddenConflicts,
+    repNoShowCheckExempt: swapExemptFromRepNoShowCheck({ forced, now, startAt: b.start_at }),
+    salesforceOwner,
+  };
+}
+
+type ReassignEntry = { id: string; actor_user_id: string | null; created_at: Date; after: Record<string, unknown> | null };
+
+/** The latest booking.reassign entry of the booking, as the swap that applied its current host. */
+async function latestReassign(db: Db, bookingId: string): Promise<ReassignEntry | null> {
+  const [e] = await db<ReassignEntry[]>`
+    select id, actor_user_id, created_at, after from app.audit_log
+    where entity_type = 'booking' and entity_id = ${bookingId} and action = 'booking.reassign'
+    order by created_at desc, id desc
+    limit 1
+  `;
+  return e ?? null;
+}
+
+/**
+ * The Salesforce owner sync of an earlier swap, for answers that enqueue nothing: queued when
+ * its job exists; otherwise the plan's reason now, or "disabled" when the plan would queue
+ * today (the switch or a page setting changed since).
+ */
+async function earlierOwnerSync(
+  db: Db,
+  input: { bookingId: string; eventTypeId: string; swapId: string; role: "primary" | "collective" },
+): Promise<SalesforceOwnerEnqueue> {
+  if (input.role !== "primary") return { status: "not_applicable", reason: "not_primary" };
+  const key = ownerSyncJobKey({ bookingId: input.bookingId, trigger: "swap", requestId: input.swapId });
+  const [job] = await db<{ id: string }[]>`select id from app.jobs where kind = 'sf_lead_owner_sync' and idempotency_key = ${key}`;
+  if (job) return { status: "queued", reason: null };
+  const plan = await ownerSyncPlan(db, { eventTypeId: input.eventTypeId, primaryChanged: true, imported: false });
+  return plan.status === "queued" ? { status: "not_applicable", reason: "disabled" } : plan;
+}
+
+/** changed: false (spec 2.1 item 6): the target already replaced `from` in that role. */
+async function alreadyApplied(tx: Tx, input: { p: Prepared; from: HostRow; startAt: Date }): Promise<Reassignment> {
+  const { p, from } = input;
+  const entry = await latestReassign(tx, p.booking.id);
+  const after = entry?.after ?? {};
+  const appliedSwap: AppliedSwap | null = entry
+    ? {
+        id: typeof after.swapId === "string" ? after.swapId : entry.id,
+        actorUserId: entry.actor_user_id,
+        at: entry.created_at.toISOString(),
+        forced: after.forced === true,
+      }
+    : null;
+  const id = appliedSwap?.id ?? randomUUID();
+  return {
+    id,
+    changed: false,
+    replayed: false,
+    appliedSwap,
+    fromUserId: from.user_id,
+    toUserId: p.target.id,
+    role: from.role,
+    forced: false,
+    checkedLive: p.checkedLive,
+    overriddenConflicts: [],
+    repNoShowCheckExempt: swapExemptFromRepNoShowCheck({
+      forced: appliedSwap?.forced ?? false,
+      now: entry?.created_at ?? new Date(),
+      startAt: input.startAt,
+    }),
+    salesforceOwner: await earlierOwnerSync(tx, { bookingId: p.booking.id, eventTypeId: p.booking.event_type_id, swapId: id, role: from.role }),
+  };
 }

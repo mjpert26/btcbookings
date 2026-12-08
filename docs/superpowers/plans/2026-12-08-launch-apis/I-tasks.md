@@ -45,7 +45,7 @@ e2e: port 3109, database `btc_e2e_wp_i`, scripts in the scratchpad `launch-build
   `tests/integration/rep-no-show-sweep.test.ts` (future, too old, before the since time, cancelled
   before and after the start, rescheduled, imported, flagged, mode off, record mode, once across
   runs, batch limit, re-check, cron route 401 without the secret).
-- [ ] **6. Check handler.** `rep_no_show_check` in `src/server/no-shows/jobs.ts` (spec 6.3 steps 1
+- [x] **6. Check handler.** `rep_no_show_check` in `src/server/no-shows/jobs.ts` (spec 6.3 steps 1
   to 12): service connection; idempotent on a decided row; preconditions; lead job defer;
   `lead_status` through `postLeadAction()`; decision; recording transaction that locks the booking,
   reads the mode and re-checks the preconditions (a mark during the n8n call wins); rep row with the

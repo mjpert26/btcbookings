@@ -212,8 +212,9 @@ describe("checkChangeHostAction", () => {
 });
 
 describe("changeHostAction", () => {
+  // "Change host" posts force=false and "Assign anyway" force=true (the submit button's value).
   const fields = (w: { bookingId: string; ann: { id: string }; bob: { id: string } }, extra: Record<string, string> = {}) =>
-    form({ bookingId: w.bookingId, fromUserId: w.ann.id, toUserId: w.bob.id, ...extra });
+    form({ bookingId: w.bookingId, fromUserId: w.ann.id, toUserId: w.bob.id, force: "false", ...extra });
 
   it("swaps on the web surface with the host shown when the dialog opened, audited, and revalidates", async () => {
     const w = await world();
@@ -249,10 +250,24 @@ describe("changeHostAction", () => {
     expect(swap.swap.mock.calls[0][1]).toEqual({ bookingId: w.bookingId, fromUserId: w.ann.id, toUserId: w.bob.id, force: true, reason: "Merchant asked for Bob" });
   });
 
+  it("refuses a submission that no submit button sent, before the swap service is called", async () => {
+    // Enter in the search box submits the form before "Check availability" offers a button.
+    const w = await world();
+    as(w.admin, "admin");
+    swap.swap.mockResolvedValue(reassignment());
+    for (const force of [undefined, "", "on", "yes"]) {
+      const fd = form({ bookingId: w.bookingId, fromUserId: w.ann.id, toUserId: w.bob.id });
+      if (force !== undefined) fd.append("force", force);
+      expect(await changeHostAction({ status: "idle" }, fd)).toMatchObject({ status: "error", message: "Reload the page and try again." });
+    }
+    expect(swap.swap).not.toHaveBeenCalled();
+    expect(revalidated).toEqual([]);
+  });
+
   it("always needs the host to replace", async () => {
     const w = await world();
     as(w.admin, "admin");
-    const out = await changeHostAction({ status: "idle" }, form({ bookingId: w.bookingId, toUserId: w.bob.id }));
+    const out = await changeHostAction({ status: "idle" }, form({ bookingId: w.bookingId, toUserId: w.bob.id, force: "false" }));
     expect(out).toMatchObject({ status: "error", fieldErrors: { fromUserId: "Choose the host to replace." } });
     expect(swap.swap).not.toHaveBeenCalled();
   });

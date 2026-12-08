@@ -10,7 +10,7 @@ import type { HostUnavailableDetails } from "@/lib/host-swap";
 import { IMPERSONATION_BLOCKED } from "@/lib/impersonation";
 import { conflictLine, HARD_BLOCK_TEXT, repNoShowNote, salesforceOwnerNote, SHORT_NOTICE_NOTE, swapErrorText } from "@/lib/change-host-text";
 import { audited } from "@/server/ui/admin";
-import { bool, fail, ok, str } from "@/server/ui/form";
+import { fail, ok, str } from "@/server/ui/form";
 
 /**
  * Server actions of the Change host dialog (spec 2.1 and 2.7). The availability check and the
@@ -82,7 +82,9 @@ export async function checkChangeHostAction(input: { bookingId: string; fromUser
 const REASON_HINT = "Give a reason of 3 to 500 characters. Only admins can read it.";
 
 const swapSchema = hostsSchema.extend({
-  force: z.boolean(),
+  // The value of the submit button that sent the form: "false" from "Change host", "true" from
+  // "Assign anyway". A form sent without one (Enter in the search box before a check) is refused.
+  force: z.enum(["true", "false"]).transform((v) => v === "true"),
   reason: z.string(),
 });
 
@@ -97,7 +99,7 @@ export async function changeHostAction(_prev: ActionState, fd: FormData): Promis
     bookingId: str(fd, "bookingId"),
     fromUserId: str(fd, "fromUserId"),
     toUserId: str(fd, "toUserId"),
-    force: bool(fd, "force"),
+    force: fd.get("force"),
     reason: str(fd, "reason"),
   });
   if (!parsed.success) {

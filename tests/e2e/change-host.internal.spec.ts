@@ -99,6 +99,34 @@ test("a team admin sees only the active members of the page's team", async ({ pa
   await expect(newHost.locator("optgroup")).toHaveCount(0);
 });
 
+test.describe("Enter in the search box", () => {
+  // Until work package B replaces the swap service stub, the availability check answers 500.
+  test.use({ allowedConsoleErrors: [new RegExp(`status of 500 .*/bookings/${VIEW}\\)`)] });
+
+  test("does not send the form", async ({ page }) => {
+    await signIn(page, ADMIN!);
+    await go(page, `/bookings/${VIEW}`);
+    await trigger(page).click();
+    const d = dialog(page);
+    await d.getByLabel("New host").selectOption({ label: "Ana Lopez" });
+    const actions: string[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && r.headers()["next-action"]) actions.push(r.url());
+    });
+    const search = d.getByLabel("Search people");
+    await search.fill("car");
+    await search.press("Enter");
+    await expect(d).toBeVisible();
+    await expect(d.getByLabel("New host")).toHaveValue(ANA);
+    // Server actions run one at a time in order, so once the check's answer is shown, a form
+    // that Enter had sent would already be counted.
+    await d.getByRole("button", { name: "Check availability" }).click();
+    await expect(d.getByText(/^(Availability could not be checked|Ana Lopez (is free|has conflicts|cannot take))/)).toBeVisible();
+    expect(actions).toHaveLength(1);
+    await expect(d.getByText("Reload the page and try again.")).toHaveCount(0);
+  });
+});
+
 test("the button is disabled with the hint while an admin is signed in as someone", async ({ page }) => {
   await signIn(page, ADMIN!);
   await go(page, "/admin/users");

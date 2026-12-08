@@ -109,6 +109,10 @@ function ChangeHostForm({ bookingId, hosts, candidates }: { bookingId: string; h
         type="search"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
+        // Enter only filters: the form must be sent by "Change host" or "Assign anyway".
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.preventDefault();
+        }}
         aria-controls={`${ids}-to`}
         autoComplete="off"
         hint={`${shown.length} ${shown.length === 1 ? "person" : "people"} in the list below.`}

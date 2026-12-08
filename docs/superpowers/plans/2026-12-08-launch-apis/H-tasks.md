@@ -8,7 +8,7 @@ test-first cycle and one commit; tick it in the same commit.
 Integration tests run with
 `env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/btc_test_wp_h`.
 
-- [ ] **H1. Cancel after the start in `cancelBookingAsHost`** (spec 6.8, A21)
+- [x] **H1. Cancel after the start in `cancelBookingAsHost`** (spec 6.8, A21)
   - Files: `src/server/booking/host-actions.ts`.
   - Step 1 reads `start_at <= now()` and `app.is_admin()` in the caller's transaction. Started and
     not an admin: new result `started`; started and a reason under 3 characters: `reason_required`.

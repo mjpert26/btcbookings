@@ -36,7 +36,7 @@ with `env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/
     today's, no `leadId` or `contract` keys; with one: top-level 18-character `leadId` and
     `contract: 2`, also on a reschedule and in every lead mode; a Lead Id without the assigned
     host is a settings error; the attempt summary has flags only, no Id or email).
-- [ ] **5. The lead job sends `leadId` only behind `SF_LEAD_ID_MATCH`** (4.3, A11, 18.1)
+- [x] **5. The lead job sends `leadId` only behind `SF_LEAD_ID_MATCH`** (4.3, A11, 18.1)
   - Files: `src/server/salesforce/jobs.ts` (`SalesforceJobDeps.switches`, handler).
   - Tests: `tests/integration/lead-link-job.test.ts` (switch off: the body equals the body of the
     same booking without a requested Id; switch on: first-booking and reschedule jobs send

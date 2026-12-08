@@ -3,6 +3,7 @@ import { z } from "zod";
 import { service, type Db, type Sql } from "@/server/db/client";
 import { env } from "@/server/env";
 import { integrationSettings } from "@/server/settings/integrations";
+import { launchSwitches, type LaunchSwitches } from "@/server/settings/switches";
 import { signRequest } from "@/server/crypto/hmac";
 import { enqueue } from "@/server/jobs/queue";
 import {
@@ -62,6 +63,12 @@ import { decidePartnerEmails, type PartnerCheck, type PartnerLeadStatus } from "
  * A reschedule job sends no check; it carries the Lead the first booking's check protected
  * (options.partnerProtectLeadId, chainProtectedLeadId), so n8n keeps that Lead's owner and
  * ISO again.
+ *
+ * Requested Lead Id (spec 4.3, A11): an admin's API booking may name its Lead
+ * (bookings.sf_lead_id_requested, copied along the reschedule chain). While SF_LEAD_ID_MATCH
+ * is on, the job sends it as a top-level leadId with contract 2, and n8n matches that Lead by
+ * Id or skips; it never creates a Lead in its place. While the switch is off the booking is
+ * sent exactly as a booking without the field.
  */
 
 export const SF_LEAD_JOB_KIND = "sf_lead_create";
@@ -75,6 +82,8 @@ export type SalesforceJobDeps = {
   now?: () => number;
   sql?: Sql;
   timeoutMs?: number;
+  /** SF_LEAD_ID_MATCH; launchSwitches() (Admin > Settings, 30-second cache) by default. */
+  switches?: () => Promise<Pick<LaunchSwitches, "sfLeadIdMatch">>;
 };
 
 const payloadSchema = z.object({ bookingId: z.string().uuid(), isReschedule: z.boolean().optional() });
@@ -335,6 +344,22 @@ export function chainProtectedLeadId(chain: ChainEntry[]): string | null {
   return null;
 }
 
+/**
+ * The requested Lead Id this job sends to Lead Create (contract 2, spec 4.3), or null for
+ * today's request. Only bookings with sf_lead_id_requested read SF_LEAD_ID_MATCH, at run time,
+ * so turning the switch off stops sending the Id at once, also for jobs already queued. A
+ * switch that cannot be read yet (IntegrationSettingUnavailableError) fails the attempt before
+ * anything is sent, and the job retries.
+ */
+async function leadIdToSend(sql: Sql, bookingId: string, deps: SalesforceJobDeps): Promise<string | null> {
+  const [row] = await sql<{ sf_lead_id_requested: string | null }[]>`
+    select sf_lead_id_requested from app.bookings where id = ${bookingId}
+  `;
+  if (!row?.sf_lead_id_requested) return null;
+  const { sfLeadIdMatch } = await (deps.switches ?? (() => launchSwitches()))();
+  return sfLeadIdMatch ? row.sf_lead_id_requested : null;
+}
+
 function parseRetryAfter(value: string | null): number | null {
   if (!value) return null;
   const n = Number(value);
@@ -427,6 +452,7 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
 
     const { answers, questions } = await loadAnswers(sql, bookingId);
     const partner = leadPartner(booking);
+    const leadId = await leadIdToSend(sql, bookingId, deps);
 
     let payload: LeadPayload;
     try {
@@ -448,6 +474,7 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
         partner,
         isReschedule,
         partnerProtectLeadId: protectLeadId,
+        leadId,
         settings: effective.settings,
       });
     } catch (err) {

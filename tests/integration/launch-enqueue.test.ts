@@ -113,6 +113,23 @@ describe("enqueue helpers", () => {
     ]);
   });
 
+  it("enqueues no owner sync job when the plan does not apply", async () => {
+    const swap = (p: { eventTypeId: string; bookingId: string }, over: Partial<{ primaryChanged: boolean; imported: boolean }> = {}) =>
+      serviceTx((tx) =>
+        enqueueOwnerSyncForSwap(tx, { ...p, primaryChanged: over.primaryChanged ?? true, imported: over.imported ?? false, swapId: randomUUID() }),
+      );
+    const on = await page({ sync: true });
+    // SF_LEAD_OWNER_SYNC unset (deploy value off).
+    expect(await swap(on)).toEqual({ status: "not_applicable", reason: "disabled" });
+    await ownerSyncOn();
+    expect(await swap(on, { primaryChanged: false })).toEqual({ status: "not_applicable", reason: "not_primary" });
+    expect(await swap(on, { imported: true })).toEqual({ status: "not_applicable", reason: "imported" });
+    expect(await swap(await page({ sync: false }))).toEqual({ status: "not_applicable", reason: "page_setting_off" });
+    expect(await swap(await page(null))).toEqual({ status: "not_applicable", reason: "page_setting_off" });
+    expect(await swap(await page({ owner_mode: "fixed", sync: true }))).toEqual({ status: "not_applicable", reason: "owner_mode" });
+    expect(await sql`select id from app.jobs where kind = 'sf_lead_owner_sync'`).toEqual([]);
+  });
+
   it("enqueues the rep no-show jobs with their keys and budgets", async () => {
     const { bookingId } = await page(null);
     const checkId = randomUUID();

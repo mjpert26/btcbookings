@@ -1,6 +1,8 @@
 import "server-only";
 import { z } from "zod";
-import { withUser, type Tx } from "@/server/db/client";
+import { withUser, type Db, type Tx } from "@/server/db/client";
+import { SALESFORCE_JOB_KINDS, type SalesforceJobKind } from "@/server/jobs/kinds";
+import { CHANGE_OWNER_SKIP_REASONS } from "@/server/salesforce/lead-actions";
 import { changedFields, maskEmail, writeAudit } from "@/server/audit";
 import { sfLeadMaxAttempts } from "@/server/salesforce/retry";
 import {
@@ -1004,6 +1006,148 @@ export async function listSfLeadJobs(actor: Actor, filters: SfLeadJobFilters = {
           createdAt: a.created_at.toISOString(),
         })),
     }));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Salesforce lane jobs (spec section 7): every kind, through app.sf_jobs
+// ---------------------------------------------------------------------------
+
+export type SfJobView = SfLeadJobView & {
+  kind: SalesforceJobKind;
+  /** sf_lead_owner_sync: "swap" or "resync"; null for the other kinds. */
+  trigger: string | null;
+};
+
+export const sfJobFiltersSchema = z
+  .object({
+    kind: z.array(z.enum(SALESFORCE_JOB_KINDS)).optional(),
+    status: z.array(z.enum(["pending", "running", "succeeded", "failed", "dead"])).optional(),
+    eventTypeId: z.string().uuid().optional(),
+    bookingId: z.string().uuid().optional(),
+    limit: z.number().int().min(1).max(200).default(50),
+    offset: z.number().int().min(0).default(0),
+  })
+  .strict();
+export type SfJobFilters = z.input<typeof sfJobFiltersSchema>;
+
+type AttemptRow = {
+  job_id: string;
+  attempt_no: number;
+  response_code: number | null;
+  error: string | null;
+  duration_ms: number | null;
+  request_summary: Record<string, unknown> | null;
+  created_at: Date;
+};
+
+/**
+ * Jobs of the Salesforce lane kinds, newest first, with their attempt history. app.sf_jobs is a
+ * security-invoker view over app.jobs, so only admins read rows.
+ */
+export async function listSfJobs(actor: Actor, filters: SfJobFilters = {}): Promise<SfJobView[]> {
+  const f = sfJobFiltersSchema.parse(filters);
+  return withUser(actor.id, async (tx) => {
+    await assertAdmin(tx);
+    const rows = await tx<(JobViewRow & { kind: SalesforceJobKind; trigger: string | null })[]>`
+      select id, kind, booking_id, event_type_id, status::text as status, attempts, max_attempts, run_at, last_error, result,
+             sf_lead_id, sf_lead_status, created_at, updated_at,
+             case when kind = 'sf_lead_owner_sync' then payload ->> 'trigger' end as trigger
+      from app.sf_jobs
+      where true
+        ${f.kind ? tx`and kind = any(${f.kind})` : tx``}
+        ${f.status ? tx`and status::text = any(${f.status})` : tx``}
+        ${f.eventTypeId ? tx`and event_type_id = ${f.eventTypeId}` : tx``}
+        ${f.bookingId ? tx`and booking_id = ${f.bookingId}` : tx``}
+      order by created_at desc, id
+      limit ${f.limit} offset ${f.offset}
+    `;
+    const ids = rows.map((r) => r.id);
+    const attempts = ids.length
+      ? await tx<AttemptRow[]>`
+          select job_id, attempt_no, response_code, error, duration_ms, request_summary, created_at
+          from app.job_attempts where job_id = any(${ids}::uuid[])
+          order by attempt_no, created_at
+        `
+      : [];
+    return rows.map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      trigger: r.trigger,
+      bookingId: r.booking_id,
+      eventTypeId: r.event_type_id,
+      status: r.status,
+      attempts: r.attempts,
+      maxAttempts: r.max_attempts,
+      runAt: r.run_at.toISOString(),
+      lastError: r.last_error,
+      result: r.result,
+      sfLeadId: r.sf_lead_id,
+      sfLeadStatus: r.sf_lead_status,
+      createdAt: r.created_at.toISOString(),
+      updatedAt: r.updated_at.toISOString(),
+      attemptLog: attempts
+        .filter((a) => a.job_id === r.id)
+        .map((a) => ({
+          attemptNo: a.attempt_no,
+          responseCode: a.response_code,
+          error: a.error,
+          durationMs: a.duration_ms,
+          requestSummary: a.request_summary,
+          createdAt: a.created_at.toISOString(),
+        })),
+    }));
+  });
+}
+
+/** Days counted by "Salesforce owner changes not applied" (spec 3.3). */
+export const OWNER_NOT_APPLIED_DAYS = 7;
+
+export type OwnerChangesNotApplied = { total: number; byReason: { reason: string; count: number }[] };
+
+/**
+ * Owner sync jobs of the last OWNER_NOT_APPLIED_DAYS that n8n answered with a known skip
+ * (owner not found or ambiguous, changed elsewhere, converted, deleted or merged Lead, parking
+ * owner, hot lead), most frequent first. Run-time skips before n8n (switch, page setting,
+ * superseded) are not counted. `db`: an admin's transaction (jobs are admin-only).
+ */
+export async function ownerChangesNotApplied(db: Db): Promise<OwnerChangesNotApplied> {
+  const rows = await db<{ reason: string; count: number }[]>`
+    select result ->> 'reason' as reason, count(*)::int as count
+    from app.jobs
+    where kind = 'sf_lead_owner_sync' and status = 'succeeded'
+      and result ->> 'status' = 'skipped'
+      and result ->> 'reason' = any(${[...CHANGE_OWNER_SKIP_REASONS]}::text[])
+      and updated_at > now() - make_interval(days => ${OWNER_NOT_APPLIED_DAYS})
+    group by 1
+    order by 2 desc, 1
+  `;
+  return { total: rows.reduce((n, r) => n + r.count, 0), byReason: rows };
+}
+
+export type SfJobKindCounts = { kind: SalesforceJobKind; dead: number; failed: number; waiting: number };
+
+/** Dead, failed (retrying) and waiting (pending or running) jobs per lane kind, and the owner changes not applied. */
+export async function sfJobCounts(actor: Actor): Promise<{ byKind: SfJobKindCounts[]; ownerNotApplied: OwnerChangesNotApplied }> {
+  return withUser(actor.id, async (tx) => {
+    await assertAdmin(tx);
+    const rows = await tx<SfJobKindCounts[]>`
+      select kind,
+             count(*) filter (where status = 'dead')::int as dead,
+             count(*) filter (where status = 'failed')::int as failed,
+             count(*) filter (where status in ('pending', 'running'))::int as waiting
+      from app.sf_jobs
+      where status in ('dead', 'failed', 'pending', 'running')
+      group by kind
+    `;
+    const byKind = new Map(rows.map((r) => [r.kind, r]));
+    return {
+      byKind: SALESFORCE_JOB_KINDS.map((kind) => {
+        const r = byKind.get(kind);
+        return { kind, dead: r?.dead ?? 0, failed: r?.failed ?? 0, waiting: r?.waiting ?? 0 };
+      }),
+      ownerNotApplied: await ownerChangesNotApplied(tx),
+    };
   });
 }
 

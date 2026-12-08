@@ -108,7 +108,7 @@ Contracts kept unchanged: `createOwnerSyncHandlers(deps?: OwnerSyncDeps)`, `owne
   host and manager: only the admin sees the lines and Ids; action refuses non-admins, validates the
   reason, enqueues for an admin).
 
-- [ ] **F11. Admin > Salesforce jobs for the new kinds (server).**
+- [x] **F11. Admin > Salesforce jobs for the new kinds (server).**
   Files: `src/server/salesforce/admin.ts` (`listSfJobs` over `app.sf_jobs` with a kind filter,
   `sfJobCounts` incl. owner changes not applied in the last 7 days), `src/server/salesforce/job-result.ts`
   (result lines for `sf_lead_owner_sync`, `rep_no_show_check`, `rep_no_show_followup`,

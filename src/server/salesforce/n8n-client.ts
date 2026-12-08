@@ -23,10 +23,12 @@ import {
  *   Idempotency-Key = body.idempotencyKey.
  * - A 2xx answer whose body parses with the action's schema is a success.
  * - Transient (retried, and counted by the circuit breaker): network errors and timeouts,
- *   401 (secret rotation), 404 (workflow inactive), 429, 5xx, an error body with
- *   retryable: true, and a missing signing secret.
- * - Permanent: 400, 413 and 422 without a contract body, and an error body with
- *   retryable: false.
+ *   401 (secret rotation), 404 (workflow inactive), 429 (honouring Retry-After) and 5xx,
+ *   whatever the body says; an error body with retryable: true; an error body that does not
+ *   say whether it is retryable, unless the status is 400, 413 or 422; and a missing
+ *   signing secret.
+ * - Permanent: an error body with retryable: false (on a status not listed above), and 400,
+ *   413 and 422 without retryable: true.
  *
  * Timeouts: 10 seconds for lead_status, 15 seconds for writes. The attempt log holds the
  * action, the URL and the body's field names, never values.
@@ -130,10 +132,19 @@ export async function postLeadAction<A extends LeadActionName>(
     json = null;
   }
 
+  // The HTTP status comes first (spec 8.2): 404, 429 and 5xx are retried whatever the body says.
+  const transientStatus = res.status === 404 || res.status === 429 || res.status >= 500;
+  const permanentStatus = [400, 413, 422].includes(res.status);
+
   const errorBody = leadActionErrorBodySchema.safeParse(json);
   if (errorBody.success) {
-    const message = `n8n ${action} failed: ${errorBody.data.error ?? "unknown error"}`.slice(0, 300);
-    return failure(errorBody.data.retryable, message, res.status, { body: errorBody.data });
+    const body = errorBody.data;
+    const message = `n8n ${action} failed: ${body.error ?? "unknown error"}`.slice(0, 300);
+    // Otherwise an explicit retryable decides; without one, 400, 413 and 422 are permanent and
+    // anything else is retried, as in sf_lead_create.
+    const transient = transientStatus || body.retryable === true || (body.retryable === null && !permanentStatus);
+    const retryAfterSeconds = res.status === 429 ? parseRetryAfter(res.headers.get("retry-after")) : null;
+    return failure(transient, message, res.status, { body, retryAfterSeconds });
   }
 
   if (res.ok) {
@@ -146,7 +157,7 @@ export async function postLeadAction<A extends LeadActionName>(
     const after = parseRetryAfter(res.headers.get("retry-after"));
     return failure(true, "n8n rate limited the request", 429, { retryAfterSeconds: after });
   }
-  if ([400, 413, 422].includes(res.status)) {
+  if (permanentStatus) {
     return failure(false, `n8n rejected the ${action} request (HTTP ${res.status})`, res.status);
   }
   // 404 (workflow inactive), 5xx and anything else: retry until fixed.

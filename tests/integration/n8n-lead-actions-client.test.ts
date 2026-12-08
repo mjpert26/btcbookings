@@ -119,10 +119,40 @@ describe("postLeadAction", () => {
     expect(out.httpStatus).toBe(status);
   });
 
+  it.each([
+    // An error body without `retryable` is retried, as in sf_lead_create.
+    [503, { status: "error", error: "Salesforce unavailable" }, true],
+    [404, { status: "error", error: "workflow inactive" }, true],
+    [200, { status: "error", error: "unknown" }, true],
+    [500, { status: "error", error: "unknown", retryable: "no" }, true],
+    // 404 and 5xx are retried whatever the body says.
+    [503, { status: "error", error: "Salesforce unavailable", retryable: false }, true],
+    [404, { status: "error", error: "workflow inactive", retryable: false }, true],
+    // Only an explicit retryable: false, or 400, 413 and 422, is permanent.
+    [200, { status: "error", error: "invalid leadId", retryable: false }, false],
+    [422, { status: "error", error: "invalid leadId" }, false],
+    [400, { status: "error", error: "invalid body", retryable: false }, false],
+    [422, { status: "error", error: "in_flight", retryable: true }, true],
+  ])("classifies HTTP %i with the error body %j", async (status, body, transientExpected) => {
+    const { fetchImpl } = respond(status, body);
+    const out = await postLeadAction(request, { fetch: fetchImpl });
+    expect(out.ok).toBe(false);
+    if (out.ok) return;
+    expect(out.transient).toBe(transientExpected);
+    expect(out.httpStatus).toBe(status);
+    expect(out.body?.error).toBe(body.error);
+  });
+
   it("honours Retry-After on 429", async () => {
     const { fetchImpl } = respond(429, "slow down", { "retry-after": "42" });
     const out = await postLeadAction(request, { fetch: fetchImpl });
     expect(out).toMatchObject({ ok: false, transient: true, httpStatus: 429, retryAfterSeconds: 42 });
+  });
+
+  it("honours Retry-After on a 429 with an error body", async () => {
+    const { fetchImpl } = respond(429, { status: "error", error: "rate limited", retryable: false }, { "retry-after": "42" });
+    const out = await postLeadAction(request, { fetch: fetchImpl });
+    expect(out).toMatchObject({ ok: false, transient: true, httpStatus: 429, retryAfterSeconds: 42, body: { error: "rate limited" } });
   });
 
   it("treats a 2xx answer that does not match the action as transient", async () => {

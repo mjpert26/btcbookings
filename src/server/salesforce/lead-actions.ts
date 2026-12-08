@@ -252,11 +252,15 @@ export const leadActionResponseSchemas: { [A in LeadActionName]: z.ZodType<LeadA
   clear_task: clearTaskResponseSchema,
 };
 
-/** The error body every action answers with on 4xx and 5xx (when n8n reached its response node). */
+/**
+ * The error body every action answers with on 4xx and 5xx (when n8n reached its response node).
+ * `retryable` is null when the body does not say (missing or not a boolean); the client then
+ * classifies by the HTTP status (src/server/salesforce/n8n-client.ts).
+ */
 export const leadActionErrorBodySchema = z.object({
   status: z.literal("error"),
   error: nullableString,
-  retryable: flag,
+  retryable: z.boolean().nullish().catch(null).transform((v) => v ?? null),
   problems,
 });
 export type LeadActionErrorBody = z.output<typeof leadActionErrorBodySchema>;

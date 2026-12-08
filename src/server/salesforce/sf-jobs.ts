@@ -1,4 +1,5 @@
 import "server-only";
+import { z } from "zod";
 import { withUser, type DbActor } from "@/server/db/client";
 import { writeAdminOnlyAudit } from "@/server/booking/audit";
 import type { JobRow } from "@/server/jobs/types";
@@ -65,8 +66,9 @@ function mapRetryError(err: unknown): never {
   }
 }
 
-/** Retries one dead or failed lane job. */
+/** Retries one dead or failed lane job. An id that is not a uuid is not found. */
 export async function retrySfJob(actor: DbActor, jobId: string): Promise<SfJobRetryResult> {
+  if (!z.uuid().safeParse(jobId).success) throw new SfJobRetryError("not_found", "Job not found.");
   const actorUserId = typeof actor === "string" ? actor : actor.id;
   try {
     return await withUser(actor, async (tx) => {
@@ -101,12 +103,18 @@ export async function retrySfJob(actor: DbActor, jobId: string): Promise<SfJobRe
   }
 }
 
-/** Retries up to 500 dead jobs of one kind created in [from, to), applying each job's refusals. */
+/**
+ * Retries up to 500 dead jobs of one kind created in [from, to), applying each job's refusals.
+ * `from` and `to` must be valid Dates.
+ */
 export async function retrySfJobs(
   actor: DbActor,
   input: { kind: SalesforceJobKind; from: Date; to: Date },
 ): Promise<{ retried: number; refused: number }> {
   if (!isSalesforceJobKind(input.kind)) throw new SfJobRetryError("invalid", "Unknown Salesforce job kind.");
+  if (!z.date().safeParse(input.from).success || !z.date().safeParse(input.to).success) {
+    throw new SfJobRetryError("invalid", "The range needs a valid start and end.");
+  }
   const actorUserId = typeof actor === "string" ? actor : actor.id;
   try {
     return await withUser(actor, async (tx) => {

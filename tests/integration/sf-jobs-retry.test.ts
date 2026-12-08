@@ -103,6 +103,15 @@ describe("retrySfJob", () => {
     await expect(retrySfJob(admin.id, running)).rejects.toMatchObject({ code: "refused" });
     await expect(retrySfJob(admin.id, email)).rejects.toBeInstanceOf(SfJobRetryError);
   });
+
+  it("answers not found for an id that is not a uuid", async () => {
+    const { admin } = await setup();
+    for (const id of ["not-a-uuid", "", "1; select 1"]) {
+      const err = await retrySfJob(admin.id, id).catch((e: unknown) => e);
+      expect(err, id).toBeInstanceOf(SfJobRetryError);
+      expect(err, id).toMatchObject({ code: "not_found" });
+    }
+  });
 });
 
 describe("retrySfJobs", () => {
@@ -130,5 +139,20 @@ describe("retrySfJobs", () => {
     const { admin, manager } = await setup();
     await expect(retrySfJobs(manager.id, { kind: "rep_no_show_check", from: new Date(0), to: new Date() })).rejects.toMatchObject({ code: "forbidden" });
     await expect(retrySfJobs(admin.id, { kind: "rep_no_show_check", from: new Date(), to: new Date(0) })).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("refuses dates that are not valid", async () => {
+    const { admin } = await setup();
+    const bad = [
+      { from: new Date("garbled"), to: new Date() },
+      { from: new Date(0), to: new Date(Number.NaN) },
+      { from: "2026-12-01" as unknown as Date, to: new Date() },
+    ];
+    for (const range of bad) {
+      const err = await retrySfJobs(admin.id, { kind: "rep_no_show_check", ...range }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(SfJobRetryError);
+      expect(err).toMatchObject({ code: "invalid" });
+    }
+    expect(await sql`select id from app.audit_log`).toEqual([]);
   });
 });

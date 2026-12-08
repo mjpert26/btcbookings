@@ -50,7 +50,7 @@ Contracts kept unchanged: `createOwnerSyncHandlers(deps?: OwnerSyncDeps)`, `owne
   (`superseded`), and with the B job in a 503 backoff while C runs first (Lead ends with C, B then
   `unchanged`); swap back A to B to A. Spec 3.3 to 3.5.
 
-- [ ] **F5. Salesforce user links (server).**
+- [x] **F5. Salesforce user links (server).**
   Files: `src/server/salesforce/user-links.ts` (new). `salesforceUserLinks(db, userIds)`,
   `setSalesforceUserLink(actor, userId, raw | null)`: admins only (under the actor's RLS), 005
   prefix, 15 or 18 characters stored as 18, bad checksum refused, clear deletes, audit

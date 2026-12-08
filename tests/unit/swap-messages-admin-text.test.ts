@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { ADMIN_POST_ZONE, forcedSwapAdminText, selfAssignAdminText, type ForcedSwapAdminInput } from "@/server/slack/swap-admin-text";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import {
+  ADMIN_POST_ZONE,
+  forcedSwapAdminText,
+  selfAssignAdminText,
+  type ForcedSwapAdminInput,
+  type SelfAssignAdminInput,
+} from "@/server/slack/swap-admin-text";
 
 /**
  * Admin channel posts of host swaps (spec 9, A4): forced swaps and a team admin assigning a
@@ -51,10 +57,16 @@ describe("forcedSwapAdminText", () => {
     expect(forcedSwapAdminText({ ...forced, bookingUrl: "https://x.example/a|b>" }).split("\n")[1]).toBe("https://x.example/a|b&gt;");
   });
 
-  it("carries no reason or invitee details", () => {
-    // The input has no such fields; extra properties are ignored.
-    const text = forcedSwapAdminText({ ...forced, ...({ reason: "Merchant asked for Bob", inviteeName: "Pat Smith", inviteeEmail: "pat@example.com" } as object) });
-    for (const secret of ["Merchant asked", "Pat Smith", "pat@example.com"]) expect(text).not.toContain(secret);
+});
+
+describe("admin post inputs", () => {
+  it("have no field for a reason or invitee details (checked by pnpm typecheck)", () => {
+    // The texts print only these fields. Whether a caller puts invitee data into one of them is
+    // tested where the swap builds the post from a real booking.
+    expectTypeOf<keyof ForcedSwapAdminInput>().toEqualTypeOf<
+      "pageName" | "startAt" | "fromName" | "toName" | "actorName" | "overriddenConflictCodes" | "bookingUrl"
+    >();
+    expectTypeOf<keyof SelfAssignAdminInput>().toEqualTypeOf<"pageName" | "startAt" | "teamAdminName" | "fromName" | "bookingUrl">();
   });
 });
 

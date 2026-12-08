@@ -44,6 +44,7 @@ describe("reassigned notice", () => {
 });
 
 describe("booking_removed direct message", () => {
+  // That the sent message has no invitee details is tested in tests/integration/swap-messages-slack.test.ts.
   const removed = {
     eventName: "Funding consultation",
     start: new Date("2026-12-10T15:00:00Z"),
@@ -62,12 +63,5 @@ describe("booking_removed direct message", () => {
 
   it("leaves out the new host when there is none", () => {
     expect(bookingRemovedText({ ...removed, newHostName: null })).toBe("You were removed from Funding consultation on Thu, Dec 10, 2026, 9:00 AM CST.");
-  });
-
-  it("takes no invitee details", () => {
-    // The input type has no invitee fields; extra properties are not rendered.
-    const text = bookingRemovedText({ ...removed, ...({ inviteeName: "Pat Smith", inviteeEmail: "pat@example.com" } as object) });
-    expect(text).not.toContain("Pat");
-    expect(text).not.toContain("@example.com");
   });
 });

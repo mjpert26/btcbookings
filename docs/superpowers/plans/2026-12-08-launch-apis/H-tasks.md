@@ -74,7 +74,7 @@ Integration tests run with
     start, host after 7 days, admin, team admin, manager, an admin signed in as the host; actions
     (mark, replay, undo, impersonation refused, validation, refusal messages).
 
-- [ ] **H7. REST merchant-no-show** (spec 6.2, C8, C9)
+- [x] **H7. REST merchant-no-show** (spec 6.2, C8, C9)
   - Files: `src/server/api/services/merchantNoShows.ts` (new), `src/app/api/v1/bookings/[id]/merchant-no-show/route.ts`
     (new), `src/server/api/openapi-merchant-no-show.ts`.
   - POST `{ note? }` (at most 500) answers `{ data: { noShows, created } }`; DELETE `?reason=` (at

@@ -3,6 +3,9 @@ import { createHmac } from "node:crypto";
 import * as nodeCrypto from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { buildLeadPayload } from "@/server/salesforce/settings";
+import { leadLinkOutcome, type LeadLinkAnswer } from "@/server/salesforce/lead-link";
+import { toSalesforceId18 } from "@/lib/salesforce-id";
 
 /**
  * Static checks of n8n/sf-lead-create.json and offline runs of its Code nodes. The Code
@@ -1703,6 +1706,58 @@ describe("n8n/sf-lead-create.json: graph walk", () => {
       expect(again.calls).toEqual([]);
       expect(again.httpCode).toBe(200);
       expect(again.response).toMatchObject({ status: "updated", leadId: LEAD, matchedBy: "lead_id", contract: 2, problems: [] });
+    });
+
+    it("accepts the app's contract 2 request, and the app accepts the workflow's answers", async () => {
+      // The app sends a checksummed 18-character Id.
+      const ID = toSalesforceId18("00QHp00000AbCdE");
+      const app = buildLeadPayload({
+        booking: {
+          id: BOOKING,
+          startAt: new Date("2026-10-05T14:00:00Z"),
+          endAt: new Date("2026-10-05T14:30:00Z"),
+          inviteeName: "Ana Ruiz",
+          inviteeEmail: "Ana@Example.com",
+          inviteePhone: "+13055550100",
+          inviteeTimezone: "America/New_York",
+          language: "en",
+        },
+        eventTypeName: "Consult",
+        host: { email: "rep@bigthinkcapital.com", name: "Rep One" },
+        answers: { company: "Ruiz Bakery" },
+        leadId: ID,
+        settings: {
+          field_mapping: {},
+          static_values: {},
+          campaign_id: null,
+          owner_mode: "assigned_host",
+          owner_fixed_id: null,
+          create_task: false,
+          create_note: false,
+          set_meeting_booked_fields: true,
+          lead_mode: "match_or_create",
+          log_skipped_converted: false,
+          partner_duplicate_check: false,
+        },
+      }) as unknown as Record<string, unknown>;
+      expect(app).toMatchObject({ leadId: ID, contract: 2 });
+      const answer = (r: Walk) => r.response as unknown as LeadLinkAnswer;
+      const linked = await walk(app, { http: { ...http, "Find Existing Lead": lead({ Id: ID }) } });
+      expect(leadLinkOutcome(ID, answer(linked))).toEqual({ kind: "linked", leadId: ID });
+      // The replay after a timeout is accepted as well.
+      const replayed = await walk(app, { redis: linked.redis, http });
+      expect(leadLinkOutcome(ID, answer(replayed))).toEqual({ kind: "linked", leadId: ID });
+      const mismatch = await walk(app, { http: { ...http, "Find Existing Lead": lead({ Id: ID, Email: "someone@example.com" }) } });
+      expect(leadLinkOutcome(ID, answer(mismatch))).toEqual({ kind: "skipped", reason: "lead_contact_mismatch" });
+      const missing = await walk(app, { http: { ...http, "Find Existing Lead": records() } });
+      expect(leadLinkOutcome(ID, answer(missing))).toEqual({ kind: "skipped", reason: "lead_id_not_found" });
+      // An answer by email (the same booking sent without the Id) is never accepted for a Lead Id request.
+      const { leadId, contract, ...plain } = app;
+      void leadId;
+      void contract;
+      const byEmail = await walk(plain, { http: { ...http, "Find Existing Lead": lead({ Id: ID }) } });
+      expect(byEmail.response).toMatchObject({ status: "updated", leadId: ID, matchedBy: "email", contract: 1 });
+      expect(leadLinkOutcome(ID, answer(byEmail)).kind).toBe("not_honoured");
     });
 
     it("skips a converted Lead of the invitee as before", async () => {

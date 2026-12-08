@@ -85,6 +85,6 @@ with `env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/
     Remember Update store both; Replay Stored Result returns them (null for older records); graph
     walk: timeout then replay of a `leadId` request answers `updated` with `matchedBy: lead_id`;
     the sticky note describes the contract.
-- [ ] **12. Final checks**
+- [x] **12. Final checks**
   - `pnpm typecheck`, `pnpm lint`, `pnpm test:unit`, the `lead-link-*` integration files and the
     existing Salesforce lead integration files.

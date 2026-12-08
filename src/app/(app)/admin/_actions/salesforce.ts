@@ -54,6 +54,7 @@ const settingsSchema = z
     partnerEmailTo: z.array(z.email("Enter valid email addresses, one per line.")).max(5, "Enter at most 5 recipients."),
     partnerEmailBcc: z.array(z.email("Enter valid email addresses.")).max(3, "Enter at most 3 BCC addresses."),
     partnerEmailReplyTo: z.union([z.literal(""), z.email("Enter a valid email address.")]),
+    syncOwnerOnHostChange: z.boolean(),
   })
   .superRefine((v, ctx) => {
     if (v.ownerMode === "fixed" && !v.ownerFixedId) ctx.addIssue({ code: "custom", path: ["ownerFixedId"], message: "Enter the owner's User or Queue ID." });
@@ -140,6 +141,7 @@ function parseSettingsForm(fd: FormData) {
     partnerEmailTo: emailList(str(fd, "partnerEmailTo")),
     partnerEmailBcc: emailList(str(fd, "partnerEmailBcc")),
     partnerEmailReplyTo: str(fd, "partnerEmailReplyTo"),
+    syncOwnerOnHostChange: bool(fd, "syncOwnerOnHostChange"),
   });
 }
 
@@ -162,6 +164,8 @@ function toSettingsInput(v: z.infer<typeof settingsSchema>): SfSettingsInput {
     partnerEmailTo: v.partnerEmailTo,
     partnerEmailBcc: v.partnerEmailBcc,
     partnerEmailReplyTo: v.partnerEmailReplyTo || null,
+    // The form shows the setting only for Assigned host; otherwise it is saved as off (spec 3.7).
+    syncOwnerOnHostChange: v.ownerMode === "assigned_host" && v.syncOwnerOnHostChange,
   };
 }
 

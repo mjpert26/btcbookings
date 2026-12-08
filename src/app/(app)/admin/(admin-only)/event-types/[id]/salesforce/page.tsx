@@ -6,6 +6,7 @@ import { withSessionUser } from "@/server/db/client";
 import { isUuid } from "@/server/ui/form";
 import { resolveVariant } from "@/server/scheduling/resolve";
 import { getSfSettings, type SfSettingsDto } from "@/server/salesforce/admin";
+import { launchSwitchesIn } from "@/server/settings/switches";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -40,6 +41,7 @@ function toValues(dto: SfSettingsDto | null): SfFormValues {
     partnerEmailTo: (dto?.partnerEmailTo ?? []).join("\n"),
     partnerEmailBcc: (dto?.partnerEmailBcc ?? []).join(", "),
     partnerEmailReplyTo: dto?.partnerEmailReplyTo ?? "",
+    syncOwnerOnHostChange: dto?.syncOwnerOnHostChange ?? false,
   };
 }
 
@@ -56,10 +58,12 @@ export default async function SalesforceSettingsPage({ params }: { params: Promi
       select count(*)::int as total, count(*) filter (where status in ('failed', 'dead'))::int as failed
       from app.sf_lead_jobs where event_type_id = ${id}
     `;
-    return { bundle, parent, counts };
+    // The owner sync kill switch, read in the admin's transaction (admin-only settings).
+    const ownerSyncOn = (await launchSwitchesIn(tx)).sfLeadOwnerSync;
+    return { bundle, parent, counts, ownerSyncOn };
   });
   if (!data) notFound();
-  const { bundle, parent, counts } = data;
+  const { bundle, parent, counts, ownerSyncOn } = data;
   const view = await getSfSettings(user, id);
   const resolved = resolveVariant(parent, bundle);
   const et = bundle.eventType;
@@ -124,6 +128,7 @@ export default async function SalesforceSettingsPage({ params }: { params: Promi
         values={toValues(settings)}
         sources={sources}
         readOnly={inherited}
+        ownerSyncOn={ownerSyncOn}
       />
     </>
   );

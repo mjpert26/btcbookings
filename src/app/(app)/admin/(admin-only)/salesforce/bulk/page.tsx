@@ -77,6 +77,7 @@ export default async function BulkSfSettingsPage() {
           partnerEmailTo: "",
           partnerEmailBcc: "",
           partnerEmailReplyTo: "",
+          syncOwnerOnHostChange: false,
         }}
         sources={SF_BUILTIN_SOURCES.map((s) => ({ value: s.value as string, label: s.label as string }))}
         owners={owners.map((o) => ({ value: o.id, label: `${o.name} (${o.pages})` }))}

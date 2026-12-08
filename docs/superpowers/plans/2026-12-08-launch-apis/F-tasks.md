@@ -75,7 +75,7 @@ Contracts kept unchanged: `createOwnerSyncHandlers(deps?: OwnerSyncDeps)`, `owne
   clears it; omitted keeps it; audit diff; bulk apply; non-admin refused; the swap plan then
   answers `queued` or `page_setting_off`). Spec 3.7.
 
-- [ ] **F8. Per-page setting UI and Lead routing.**
+- [x] **F8. Per-page setting UI and Lead routing.**
   Files: `SfSettingsForm.tsx`, `src/app/(app)/admin/(admin-only)/event-types/[id]/salesforce/page.tsx`,
   `src/app/(app)/admin/_actions/salesforce.ts`, `src/app/(app)/admin/(admin-only)/salesforce/lead-routing/page.tsx`.
   Checkbox "Change the Salesforce Lead owner when the host changes" with the spec's help text,

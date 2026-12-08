@@ -29,6 +29,8 @@ export type SfFormValues = {
   /** Comma-separated. */
   partnerEmailBcc: string;
   partnerEmailReplyTo: string;
+  /** "Change the Salesforce Lead owner when the host changes" (spec 3.7). */
+  syncOwnerOnHostChange: boolean;
 };
 
 type Source = { value: string; label: string };
@@ -143,10 +145,23 @@ function StaticEditor({ initial }: { initial: SfFormValues["staticValues"] }) {
   );
 }
 
-export function SfSettingsForm({ action, values, sources, readOnly = false }: { action: FormAction; values: SfFormValues; sources: Source[]; readOnly?: boolean }) {
+export function SfSettingsForm({
+  action,
+  values,
+  sources,
+  readOnly = false,
+  ownerSyncOn,
+}: {
+  action: FormAction;
+  values: SfFormValues;
+  sources: Source[];
+  readOnly?: boolean;
+  /** SF_LEAD_OWNER_SYNC; false shows that the per-page owner sync setting has no effect yet. */
+  ownerSyncOn?: boolean;
+}) {
   return (
     <ActionForm action={action} className="space-y-6" aria-label="Salesforce lead settings">
-      <SfSettingsFields values={values} sources={sources} readOnly={readOnly} />
+      <SfSettingsFields values={values} sources={sources} readOnly={readOnly} ownerSyncOn={ownerSyncOn} />
       {!readOnly ? <SubmitButton>Save Salesforce settings</SubmitButton> : null}
     </ActionForm>
   );
@@ -156,7 +171,17 @@ export function SfSettingsForm({ action, values, sources, readOnly = false }: { 
  * The settings fields, without the form. Used by the page form above and by the bulk form
  * (Admin > Lead routing > Apply in bulk), which posts the same field names.
  */
-export function SfSettingsFields({ values, sources, readOnly = false }: { values: SfFormValues; sources: Source[]; readOnly?: boolean }) {
+export function SfSettingsFields({
+  values,
+  sources,
+  readOnly = false,
+  ownerSyncOn,
+}: {
+  values: SfFormValues;
+  sources: Source[];
+  readOnly?: boolean;
+  ownerSyncOn?: boolean;
+}) {
   const [enabled, setEnabled] = useState(values.createSfLead);
   const [ownerMode, setOwnerMode] = useState(values.ownerMode);
   const [leadMode, setLeadMode] = useState(values.leadMode);
@@ -239,6 +264,23 @@ export function SfSettingsFields({ values, sources, readOnly = false }: { values
         </div>
         {ownerMode === "fixed" ? (
           <Input label="Owner ID" name="ownerFixedId" defaultValue={values.ownerFixedId} required placeholder="005... or 00G..." spellCheck={false} wrapperClassName="max-w-lg" />
+        ) : null}
+        {/* Only for Assigned host; hidden, nothing is posted and the page saves it as off (spec 3.7). */}
+        {ownerMode === "assigned_host" ? (
+          <div className="rounded-md border border-border p-3">
+            <Switch
+              name="syncOwnerOnHostChange"
+              label="Change the Salesforce Lead owner when the host changes"
+              description="When an admin or team admin changes the host of a meeting on this page, BTC Scheduler makes the new host the owner of the Salesforce Lead."
+              defaultChecked={values.syncOwnerOnHostChange}
+              disabled={readOnly}
+            />
+            {ownerSyncOn === false ? (
+              <p className="mt-2 pl-14 text-xs text-muted">
+                Owner sync is turned off for every page (SF_LEAD_OWNER_SYNC in Admin &gt; Settings), so this setting has no effect until it is turned on.
+              </p>
+            ) : null}
+          </div>
         ) : null}
         <p className="rounded-md bg-surface-alt px-3 py-2 text-xs text-muted">
           &ldquo;Let Salesforce assignment rules decide&rdquo; sends the header <code className="font-mono">Sforce-Auto-Assign: TRUE</code>. The other options send{" "}

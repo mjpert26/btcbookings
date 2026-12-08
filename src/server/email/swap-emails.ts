@@ -15,14 +15,7 @@ import type { HostSwapRef } from "@/server/jobs/kinds";
  * - host_booking_removed (old host): the recipient is still off the booking.
  */
 
-export const SWAP_EMAIL_TEMPLATES = ["booking_host_changed", "host_booking_assigned", "host_booking_removed"] as const;
-export type SwapEmailTemplate = (typeof SWAP_EMAIL_TEMPLATES)[number];
-
 export const hostSwapRefSchema = z.object({ swapId: z.uuid(), actorUserId: z.uuid(), fromUserId: z.uuid(), toUserId: z.uuid() });
-
-export function isSwapEmailTemplate(template: string): template is SwapEmailTemplate {
-  return (SWAP_EMAIL_TEMPLATES as readonly string[]).includes(template);
-}
 
 /** What booking_host_changed adds to the invitee email data. */
 export type HostChange = {

@@ -55,7 +55,7 @@ with `env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/
     permanently with `lead_id_not_honoured` and never set `sf_lead_id`; transient errors still
     retry; timeout then replay with `matchedBy` accepted; answers without a Lead Id store a
     consistent `matchedBy`; job attempts never hold the Id or the invitee email).
-- [ ] **7. Salesforce card lines** (4.3 "shows the reason in plain words", section 1, C13)
+- [x] **7. Salesforce card lines** (4.3 "shows the reason in plain words", section 1, C13)
   - Files: `src/app/(app)/bookings/[id]/LeadLinkLines.tsx`, `src/server/salesforce/lead-link.ts`
     (loader and pure line builder).
   - Tests: `tests/unit/lead-link-outcome.test.ts` (lines for each state);

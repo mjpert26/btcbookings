@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerMatchedBy, leadLinkOutcome } from "@/server/salesforce/lead-link";
+import { answerMatchedBy, leadLinkLines, leadLinkOutcome } from "@/server/salesforce/lead-link";
 
 /**
  * Which Lead Create answers a request with a Lead Id accepts (spec 4.3): only an update of that
@@ -66,5 +66,31 @@ describe("answerMatchedBy (requests without a Lead Id)", () => {
     expect(answerMatchedBy({ status: "created", matchedBy: "email" })).toBeNull();
     expect(answerMatchedBy({ status: "duplicate", matchedBy: "created" })).toBeNull();
     expect(answerMatchedBy({ status: "skipped", matchedBy: "email" })).toBeNull();
+  });
+});
+
+describe("leadLinkLines (Salesforce card)", () => {
+  const text = (info: Parameters<typeof leadLinkLines>[0]) => leadLinkLines(info).map((l) => l.text);
+
+  it("names the requested Lead, how the Lead was matched and the reason in plain words", () => {
+    expect(text({ requestedLeadId: SENT, matchedBy: "lead_id", leadLink: null })).toEqual([`Requested Lead ${SENT}`, "Matched by the requested Lead Id"]);
+    expect(text({ requestedLeadId: null, matchedBy: "email", leadLink: null })).toEqual(["Matched by the invitee's email"]);
+    expect(text({ requestedLeadId: null, matchedBy: "created", leadLink: null })).toEqual(["A new Lead was created"]);
+    expect(text({ requestedLeadId: SENT, matchedBy: null, leadLink: "lead_id_not_found" })).toEqual([`Requested Lead ${SENT}`, "No Lead has this Id"]);
+    expect(text({ requestedLeadId: SENT, matchedBy: null, leadLink: "converted_lead" })).toEqual([`Requested Lead ${SENT}`, "The Lead with this Id is converted"]);
+    expect(text({ requestedLeadId: SENT, matchedBy: null, leadLink: "lead_contact_mismatch" })).toEqual([
+      `Requested Lead ${SENT}`,
+      "The Lead Id does not match the invitee",
+    ]);
+    expect(text({ requestedLeadId: SENT, matchedBy: null, leadLink: "lead_id_not_honoured" })).toEqual([
+      `Requested Lead ${SENT}`,
+      "Lead Create did not use the Lead Id; nothing was linked",
+    ]);
+  });
+
+  it("marks the reasons as warnings and shows nothing for an empty or unknown state", () => {
+    expect(leadLinkLines({ requestedLeadId: SENT, matchedBy: null, leadLink: "lead_contact_mismatch" }).map((l) => l.tone)).toEqual(["muted", "warning"]);
+    expect(leadLinkLines({ requestedLeadId: null, matchedBy: null, leadLink: null })).toEqual([]);
+    expect(leadLinkLines({ requestedLeadId: null, matchedBy: "something", leadLink: "no_open_lead" })).toEqual([]);
   });
 });

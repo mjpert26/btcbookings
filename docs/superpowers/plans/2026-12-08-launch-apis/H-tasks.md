@@ -45,7 +45,7 @@ Integration tests run with
     meeting's event on `auto_cancel` and `flag` pages changes nothing (status, jobs, audit); the
     same change before the start still cancels or flags.
 
-- [ ] **H5. Merchant no-show service** (spec 6.2, 6.5 disputes, A12, A23, C10)
+- [x] **H5. Merchant no-show service** (spec 6.2, 6.5 disputes, A12, A23, C10)
   - Files: `src/server/no-shows/service.ts` (new): `markMerchantNoShow`, `undoMerchantNoShow`,
     `MerchantNoShowError`, actor type `{ user, surface }`.
   - Runs `app.mark_merchant_no_show` / `app.undo_merchant_no_show` in the caller's RLS

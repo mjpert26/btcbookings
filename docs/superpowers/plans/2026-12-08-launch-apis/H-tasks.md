@@ -30,7 +30,7 @@ Integration tests run with
     without a reason, admin signed in as the host; booking page HTML for host and admin before and
     after the start.
 
-- [ ] **H3. REST and MCP cancel** (spec 6.8, C8)
+- [x] **H3. REST and MCP cancel** (spec 6.8, C8)
   - Files: `src/server/api/services/booking-cancel.ts`.
   - After the start: 409 `reason_required` without a reason; `started` (not reachable with admin
     keys) is 403 `forbidden`.

@@ -5,6 +5,7 @@ import { DateTime } from "luxon";
 import { requireUser } from "@/server/auth/session";
 import { service, withSessionUser } from "@/server/db/client";
 import { canViewTeam } from "@/server/teams/access";
+import { loadTeamDistribution, type DistributionRow } from "@/server/teams/distribution";
 import { eventPath } from "@/server/booking/load";
 import { isUuid } from "@/server/ui/form";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -93,18 +94,8 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
     const admins = await tx<{ user_id: string; name: string; email: string }[]>`
       select ta.user_id, u.name, u.email from app.team_admins ta join app.users u on u.id = ta.user_id where ta.team_id = ${id} order by u.name
     `;
-    const distribution = await tx<{ user_id: string; name: string; booked: number; cancelled: number }[]>`
-      select bh.user_id, u.name,
-             count(*) filter (where b.status in ('confirmed', 'flagged', 'rescheduled'))::int as booked,
-             count(*) filter (where b.status = 'cancelled')::int as cancelled
-      from app.bookings b
-      join app.event_types et on et.id = b.event_type_id and et.team_id = ${id}
-      join app.booking_hosts bh on bh.booking_id = b.id and bh.role = 'primary'
-      join app.users u on u.id = bh.user_id
-      where b.start_at >= ${fromAt} and b.start_at < ${toAt}
-      group by bh.user_id, u.name
-      order by booked desc, u.name
-    `;
+    // Under the viewer's row-level security: team admins count notify-mode rep no-shows only.
+    const distribution = await loadTeamDistribution(tx, { teamId: id, fromAt, toAt });
     const events = await tx<{ id: string; email: string; old_status: string | null; new_status: string | null; source: string; actor: string | null; detail: Record<string, unknown>; created_at: Date }[]>`
       select me.id, me.email, me.old_status, me.new_status, me.source, u.name as actor, me.detail, me.created_at
       from app.membership_events me left join app.users u on u.id = me.actor_user_id
@@ -347,7 +338,11 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
           </div>
 
           <Card className="mb-6" aria-labelledby="dist-h">
-            <CardHeader id="dist-h" title="Distribution" description="Bookings per primary host on this team's booking pages." />
+            <CardHeader
+              id="dist-h"
+              title="Distribution"
+              description="Bookings per current primary host on this team's booking pages, with the no-shows recorded on them."
+            />
             <CardBody className="space-y-4">
               <form method="get" className="flex flex-col gap-3 sm:flex-row sm:items-end" aria-label="Distribution date range">
                 <Input label="From" type="date" name="from" defaultValue={from.toISODate() ?? ""} />
@@ -410,12 +405,12 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
   );
 }
 
-function DistributionTable({ rows }: { rows: { user_id: string; name: string; booked: number; cancelled: number }[] }) {
+function DistributionTable({ rows }: { rows: DistributionRow[] }) {
   const max = Math.max(1, ...rows.map((r) => r.booked));
   const total = rows.reduce((n, r) => n + r.booked, 0);
   return (
     <div className="relative overflow-x-auto">
-      <table className="w-full min-w-[32rem] text-sm">
+      <table className="w-full min-w-[44rem] text-sm">
         <caption className="sr-only">Bookings per host. {total} bookings in total.</caption>
         <thead className="text-xs uppercase tracking-wide text-muted">
           <tr>
@@ -430,6 +425,12 @@ function DistributionTable({ rows }: { rows: { user_id: string; name: string; bo
             </th>
             <th scope="col" className="w-24 py-2 text-right">
               Cancelled
+            </th>
+            <th scope="col" className="w-28 py-2 text-right">
+              Merchant no-shows
+            </th>
+            <th scope="col" className="w-24 py-2 text-right">
+              Rep no-shows
             </th>
           </tr>
         </thead>
@@ -449,6 +450,8 @@ function DistributionTable({ rows }: { rows: { user_id: string; name: string; bo
               </td>
               <td className="py-2 text-right tabular-nums text-muted">{total ? Math.round((r.booked / total) * 100) : 0}%</td>
               <td className="py-2 text-right tabular-nums text-muted">{r.cancelled}</td>
+              <td className="py-2 text-right tabular-nums text-muted">{r.merchant_no_shows}</td>
+              <td className="py-2 text-right tabular-nums text-muted">{r.rep_no_shows}</td>
             </tr>
           ))}
         </tbody>

@@ -70,7 +70,7 @@ Each task is one test-first cycle and one commit. Tests run against `btc_test_wp
   to `/dashboard?error=forbidden`; admin signed in as a manager sees it; no invitee names or
   emails, Salesforce Ids or Task Ids in the HTML). Spec 6.6, 1, 15 (nav item).
 
-- [ ] **8. Team Distribution columns and fix.** New `src/server/teams/distribution.ts`
+- [x] **8. Team Distribution columns and fix.** New `src/server/teams/distribution.ts`
   (`loadTeamDistribution(tx, ...)`, primary-host join with `reassigned_at is null`, Merchant
   no-shows and Rep no-shows counts under the viewer's RLS); `src/app/(app)/teams/[id]/page.tsx`
   uses it and shows the two columns. Test (new)

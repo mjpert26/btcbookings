@@ -5,6 +5,8 @@
  * match the snapshot emails, then calls `diffTeamSnapshot`. `apply.ts` writes the result.
  */
 
+import { toSalesforceId18 } from "@/lib/salesforce-id";
+
 export type MemberStatus = "active" | "paused" | "pending_onboarding";
 export type MemberOrigin = "queue" | "manual";
 export type MembershipSource = "manual" | "salesforce_queue" | "queue_plus_manual";
@@ -302,27 +304,10 @@ export function diffPushChange(input: PushChangeInput): MemberChange | null {
   };
 }
 
-const ID_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
 export const QUEUE_ID_PATTERN = /^00G[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;
 
-/**
- * Converts a 15-character Salesforce id to its 18-character case-insensitive form.
- * 18-character ids are returned with the checksum suffix recomputed from the first 15.
- */
-export function toSalesforceId18(id: string): string {
-  if (id.length !== 15 && id.length !== 18) throw new Error("invalid Salesforce id length");
-  const base = id.slice(0, 15);
-  let suffix = "";
-  for (let block = 0; block < 3; block++) {
-    let flags = 0;
-    for (let i = 0; i < 5; i++) {
-      const ch = base.charAt(block * 5 + i);
-      if (ch >= "A" && ch <= "Z") flags |= 1 << i;
-    }
-    suffix += ID_CHARS.charAt(flags);
-  }
-  return base + suffix;
-}
+// Moved to src/lib/salesforce-id.ts; re-exported for the queue sync callers.
+export { toSalesforceId18 };
 
 /** Validates and normalizes a queue (Group) id to 18 characters. Returns null when invalid. */
 export function normalizeQueueId(raw: string): string | null {

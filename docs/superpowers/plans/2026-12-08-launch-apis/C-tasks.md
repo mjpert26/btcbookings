@@ -67,7 +67,7 @@ Decisions taken here (where the spec is silent):
   and swap error code, conflict lines with times in the viewer's zone ("unavailable" without times),
   the rep no-show and short-notice notes. Test: unit `swap-messages-change-host-text.test.ts` (every
   `HARD_BLOCKS` and `SWAP_ERROR_STATUS` code worded; DST; multi-day ranges). Spec 2.1, 2.2, 2.7.
-- [ ] 9. Dialog data. New `src/server/booking/swap-dialog.ts`: `loadChangeHostOptions(user, bookingId)`
+- [x] 9. Dialog data. New `src/server/booking/swap-dialog.ts`: `loadChangeHostOptions(user, bookingId)`
   (permission with `app.can_swap_booking_host` under the user's RLS; live, not started, not imported;
   hosts to replace; candidates: team admins the page's active team members, admins every active user
   with the page's team first; impersonation flag) and `changeHostNotes(user, { bookingId, fromUserId,

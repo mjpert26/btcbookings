@@ -879,6 +879,35 @@ describe("n8n/sf-lead-create.json: Classify Partner Check", () => {
   });
 });
 
+describe("n8n/sf-lead-create.json: partner check on the Lead found by Id (contract 2)", () => {
+  type Verified = Awaited<ReturnType<typeof verify>> & Record<string, unknown>;
+  const v2 = (over: Record<string, unknown> = {}) =>
+    payload({ contract: 2, leadId: LEAD, options: { createTask: false, createNote: false, setMeetingBookedFields: false, partnerDuplicateCheck: true }, ...over });
+  const records = (...r: unknown[]) => ({ statusCode: 200, body: { totalSize: r.length, done: true, records: r } });
+  const byId = (over: Record<string, unknown> = {}) => ({ Id: LEAD, Email: "ana@example.com", Phone: null, MobilePhone: null, Last_Note__c: 1, CreatedDate: "2026-11-01T00:00:00.000+0000", ...over });
+
+  it("queries the open Lead with the requested Id, and Opportunities by the invitee's email as before", async () => {
+    const v = (await verify(v2())) as Verified;
+    expect(v.partnerLeadSoql).toBe(`SELECT Id, Email, Phone, MobilePhone, Last_Note__c, CreatedDate FROM Lead WHERE IsConverted = false AND Id = '${LEAD}' LIMIT 1`);
+    expect(v.partnerOppSoql).toBe(
+      "SELECT OpportunityId, Opportunity.Last_Note_Days__c, Opportunity.CreatedDate FROM OpportunityContactRole WHERE Contact.Email = 'ana@example.com' OR Contact.Phone = '+13055550100' ORDER BY Opportunity.CreatedDate DESC LIMIT 1",
+    );
+  });
+
+  it("classifies that Lead and says how it matches the invitee", async () => {
+    const classify = async (lead: unknown, opp: unknown = records()) => {
+      const v = (await verify(v2())) as Verified;
+      return runCode("Classify Partner Check", { "Verify Signature": v, "Find Partner Lead": lead, "Find Partner Opportunity": opp });
+    };
+    expect(await classify(records(byId()))).toEqual({ kind: "lead_recent", recordType: "lead", recordId: LEAD, noteDays: 1, matchedBy: "email", error: null, retryable: false });
+    expect(await classify(records(byId({ Email: null, MobilePhone: "(305) 555-0100", Last_Note__c: 9 })))).toMatchObject({ kind: "lead_stale", matchedBy: "phone" });
+    // Someone else's Lead: still classified (the app sends no partner email for the mismatch skip).
+    expect(await classify(records(byId({ Email: "other@example.com", Phone: "+13055550100" })))).toMatchObject({ kind: "lead_recent", recordId: LEAD, matchedBy: null });
+    // No open Lead with the Id: the Opportunity by email decides.
+    expect(await classify(records(), records({ OpportunityId: "006Hp00000AbCdEIAA", Opportunity: { Last_Note_Days__c: 2 } }))).toMatchObject({ kind: "opp_recent" });
+  });
+});
+
 describe("n8n/sf-lead-create.json: partner IF expressions", () => {
   const needed = (name: string, ran: Record<string, unknown>) => render(ifExpression(name), ran);
 
@@ -1558,6 +1587,18 @@ describe("n8n/sf-lead-create.json: graph walk", () => {
         expect(r.calls, mode).toEqual(["Find Existing Lead GET"]);
         expect(r.response, mode).toMatchObject({ status: "skipped", reason: "lead_id_not_found", problems: [] });
       }
+    });
+
+    it("keeps the owner and ISO of a recent Lead found by Id under the partner rule", async () => {
+      const body = payload({ contract: 2, leadId: LEAD, options: { createTask: false, createNote: false, setMeetingBookedFields: false, partnerDuplicateCheck: true } });
+      const partnerLead = records({ Id: LEAD, Email: "ana@example.com", Phone: null, MobilePhone: null, Last_Note__c: 1, CreatedDate: "2026-11-01T00:00:00.000+0000" });
+      const r = await walk(body, { http: { ...http, "Find Partner Lead": partnerLead, "Find Partner Opportunity": records(), "Find Existing Lead": lead() } });
+      expect(r.ran["Build Writer Input"]).toMatchObject({ lead_id: LEAD, iso_id: "", existing_iso: "", set_owner: false });
+      expect(r.response).toMatchObject({ status: "updated", leadId: LEAD, partnerCheck: { kind: "lead_recent", recordId: LEAD, matchedBy: "email" } });
+      // A stale Lead found by Id moves to the rep and the page's ISO as before.
+      const stale = records({ Id: LEAD, Email: "ana@example.com", Last_Note__c: 30, CreatedDate: "2026-11-01T00:00:00.000+0000" });
+      const s2 = await walk(body, { http: { ...http, "Find Partner Lead": stale, "Find Partner Opportunity": records(), "Find Existing Lead": lead() } });
+      expect(s2.ran["Build Writer Input"]).toMatchObject({ iso_id: ISO, set_owner: true });
     });
 
     it("skips a converted Lead of the invitee as before", async () => {

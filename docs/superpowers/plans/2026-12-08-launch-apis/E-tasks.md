@@ -74,7 +74,7 @@ with `env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/
     phone last 10 digits only when the Lead has no Email; placeholders never match); Decide Action
     (`lead_id_not_found`, `lead_contact_mismatch`, `converted_lead`, update; never create); graph
     walk: a mismatch reaches no write node, an unknown Id never reaches Create Lead.
-- [ ] **10. n8n partner check on the Lead found by Id** (4.3 step 2.5)
+- [x] **10. n8n partner check on the Lead found by Id** (4.3 step 2.5)
   - Files: `n8n/sf-lead-create.json`, `tests/unit/n8n-sf-lead-workflow.test.ts`.
   - Tests: partner Lead query by Id (open Leads only), Opportunities still by email; Classify
     Partner Check reports how the Lead matches the invitee; graph walk: a recent Lead found by Id

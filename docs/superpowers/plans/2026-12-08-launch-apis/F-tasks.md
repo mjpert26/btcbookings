@@ -9,7 +9,7 @@ Contracts kept unchanged: `createOwnerSyncHandlers(deps?: OwnerSyncDeps)`, `owne
 `OwnerSyncJobResult`, `OWNER_SYNC_SKIP_REASONS`, `enqueueOwnerSync`, `ownerSyncPlan`,
 `retrySfJob`, `retrySfJobs`, `postLeadAction`, `throwLeadActionFailure` (called with the job row).
 
-- [ ] **F1. change_owner request and result builders (pure).**
+- [x] **F1. change_owner request and result builders (pure).**
   Files: `src/server/salesforce/owner-sync-payload.ts` (new). Builds the `change_owner` request
   (key `leadActionKey.changeOwner`, new owner first in `acceptableOwners`, emails deduplicated
   case-insensitively, at most 20, `overrideOwnerGuard` only for `resync`, SOQL datetimes, override

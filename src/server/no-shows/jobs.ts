@@ -5,12 +5,26 @@ import { DeferJobError, PermanentJobError, type JobContext, type JobHandler, typ
 import { enqueue } from "@/server/jobs/queue";
 import { writeAdminOnlyAudit, writeBookingAudit } from "@/server/booking/audit";
 import { postLeadAction, throwLeadActionFailure, type LeadActionDeps } from "@/server/salesforce/n8n-client";
-import type { RepNoShowCheckJobResult } from "@/server/salesforce/lane-results";
+import type { RepNoShowCheckJobResult, RepNoShowFollowupJobResult } from "@/server/salesforce/lane-results";
 import { launchSwitches, launchSwitchesIn, type RepNoShowMode } from "@/server/settings/switches";
 import { REP_NO_SHOW_ERROR_REASON, type HeldReason, type NotEvaluatedReason } from "@/lib/launch-reasons";
 import { REP_NO_SHOW_FOLLOWUP_AFTER_DUE_MS } from "@/lib/no-show-rules";
-import { decideRepNoShow, leadReadiness, precheckBooking, type CheckBookingState, type RepNoShowDecision } from "@/server/no-shows/decide";
-import { enqueueRepNoShowFollowup, enqueueRepNoShowTask, repNoShowCheckPayloadSchema } from "@/server/no-shows/job-enqueue";
+import { normalizeSalesforceId } from "@/lib/salesforce-id";
+import {
+  decideRepNoShow,
+  firstLateAction,
+  leadReadiness,
+  precheckBooking,
+  type CheckBookingState,
+  type LateAction,
+  type RepNoShowDecision,
+} from "@/server/no-shows/decide";
+import {
+  enqueueRepNoShowFollowup,
+  enqueueRepNoShowTask,
+  repNoShowCheckPayloadSchema,
+  repNoShowFollowupPayloadSchema,
+} from "@/server/no-shows/job-enqueue";
 import { leadStatusRequest } from "@/server/no-shows/lead-action-payloads";
 import { repNoShowAdminPostKey, repNoShowAdminText } from "@/server/no-shows/admin-post";
 
@@ -37,6 +51,11 @@ import { repNoShowAdminPostKey, repNoShowAdminText } from "@/server/no-shows/adm
  * A transient n8n failure is retried on the check's own budget (12 attempts); on the last attempt,
  * or on a permanent failure, the check ends "error: attempts_exhausted" and an admin can retry it
  * from Admin > Salesforce jobs (app.retry_sf_job sets the row back to pending).
+ *
+ * rep_no_show_followup (spec 6.7), 24 hours after the due time of every rep no-show (both modes):
+ * the same lead_status read, storing in the check's evidence the first user change after the due
+ * time (`lateAction`, or null) and nothing else. It reads once, and not while the mode is off. An
+ * answer without usable history stores null with `lateActionUnavailable`.
  *
  * Results, attempt logs and evidence hold ids, reason codes, picklist values and times only.
  */
@@ -314,13 +333,54 @@ async function runCheck(job: JobRow, ctx: JobContext, deps: RepNoShowJobDeps) {
   return { result: await finalize(sql, check, { kind: "decision", repUserId: pre.repUserId, decision, evidence }) };
 }
 
+async function storeLateAction(sql: Sql, checkId: string, lateAction: LateAction | null, unavailable: string | null): Promise<void> {
+  const patch: Record<string, unknown> = { lateAction, lateActionCheckedAt: new Date().toISOString() };
+  if (unavailable) patch.lateActionUnavailable = unavailable;
+  await sql`update app.rep_no_show_checks set evidence = evidence || ${sql.json(patch as never)} where id = ${checkId}`;
+}
+
+async function runFollowup(job: JobRow, ctx: JobContext, deps: RepNoShowJobDeps) {
+  const parsed = repNoShowFollowupPayloadSchema.safeParse(job.payload);
+  if (!parsed.success) throw new PermanentJobError("Invalid rep_no_show_followup payload");
+  const { bookingId, checkId } = parsed.data;
+  const sql = deps.sql ?? service();
+  const [c] = await sql<
+    { id: string; due_at: Date; rep_user_id: string | null; done: boolean; late_action: LateAction | null; start_at: Date; sf_lead_id: string | null }[]
+  >`
+    select c.id, c.due_at, c.rep_user_id, (c.evidence ? 'lateAction') as done, c.evidence -> 'lateAction' as late_action,
+           b.start_at, b.sf_lead_id
+    from app.rep_no_show_checks c
+    join app.bookings b on b.id = c.booking_id
+    where c.id = ${checkId} and c.booking_id = ${bookingId}
+  `;
+  if (!c || !c.rep_user_id) return { result: { checkId, lateAction: null, skipped: "check_not_found" } };
+  if (c.done) return { result: { checkId, lateAction: c.late_action } satisfies RepNoShowFollowupJobResult };
+  if ((await launchSwitches()).repNoShowMode === "off") return { result: { checkId, lateAction: null, skipped: "mode_off" } };
+
+  const leadId = normalizeSalesforceId(c.sf_lead_id, "00Q");
+  const [rep] = await sql<{ email: string; sf_user_id: string | null }[]>`
+    select u.email, l.sf_user_id from app.users u left join app.salesforce_user_links l on l.user_id = u.id where u.id = ${c.rep_user_id}
+  `;
+  if (!leadId || !rep) {
+    await storeLateAction(sql, c.id, null, "no_lead");
+    return { result: { checkId, lateAction: null } satisfies RepNoShowFollowupJobResult };
+  }
+  const outcome = await postLeadAction(
+    leadStatusRequest({ bookingId, leadId, start: c.start_at, rep: { email: rep.email, sfUserId: rep.sf_user_id }, checkId }),
+    { fetch: deps.fetch, now: deps.now, timeoutMs: deps.timeoutMs, log: ctx.log },
+  );
+  if (!outcome.ok) throwLeadActionFailure(outcome, job);
+  const r = outcome.response;
+  const usable = r.status === "ok" && !r.truncated && !!r.changes;
+  const lateAction = usable ? firstLateAction(r.changes, c.due_at) : null;
+  await storeLateAction(sql, c.id, lateAction, usable ? null : r.status === "not_found" ? "lead_not_found" : "history_unavailable");
+  return { result: { checkId, lateAction } satisfies RepNoShowFollowupJobResult };
+}
+
 export function createRepNoShowHandlers(deps: RepNoShowJobDeps = {}): Record<string, JobHandler> {
-  const followupNotReady: JobHandler = async () => {
-    throw new DeferJobError("The rep_no_show_followup handler is not available in this build", 3600);
-  };
   return {
     rep_no_show_check: (job, ctx) => runCheck(job, ctx, deps),
-    rep_no_show_followup: followupNotReady,
+    rep_no_show_followup: (job, ctx) => runFollowup(job, ctx, deps),
   };
 }
 

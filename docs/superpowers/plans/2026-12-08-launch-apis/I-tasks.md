@@ -59,7 +59,7 @@ e2e: port 3109, database `btc_e2e_wp_i`, scripts in the scratchpad `launch-build
   undo then re-check with the original window, swap more than 2 hours before the start, late check
   same answer, retries and error outcome, request body, no Ids or emails in evidence, results and
   attempt logs).
-- [ ] **7. Follow-up read.** `rep_no_show_followup` in `src/server/no-shows/jobs.ts` (spec 6.7):
+- [x] **7. Follow-up read.** `rep_no_show_followup` in `src/server/no-shows/jobs.ts` (spec 6.7):
   same `since`, stores `lateAction` (first user change after the due time) in the check's
   evidence and nothing else; idempotent. Tests: `tests/integration/rep-no-show-followup.test.ts`.
 - [ ] **8. Rep DM.** `handleRepNoShowDm()` in `src/server/slack/dm-rep-no-show.ts`: sent whenever

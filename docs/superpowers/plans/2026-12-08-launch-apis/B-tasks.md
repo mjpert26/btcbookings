@@ -32,7 +32,7 @@ env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/btc_te
   Files: new `src/server/booking/swap-rules.ts`.
   Tests: `tests/unit/host-swap-rules.test.ts`.
 
-- [ ] **B3. `loadPoolHost` and own schedules (spec 2.2, 2.8).** `loadPoolHost(db, userId, teamId |
+- [x] **B3. `loadPoolHost` and own schedules (spec 2.2, 2.8).** `loadPoolHost(db, userId, teamId |
   null)`: the individual branch of `loadPool` keyed by user id, with the user's active
   `team_members` row on team pages; null for unknown or inactive users. `loadAvailability(...,
   { hostSchedules: true })` gives every host their own default schedule (individual pages too) and

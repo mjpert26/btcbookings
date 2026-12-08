@@ -1,6 +1,6 @@
 import "server-only";
 import type { Db } from "@/server/db/client";
-import { assignHost, generateSlots, type HostAvailabilityInput, type Slot } from "@/server/scheduling";
+import { assignHost, generateSlots, type HostAvailabilityInput, type SchedulingMode, type Slot } from "@/server/scheduling";
 import {
   loadAvailability,
   loadPool,
@@ -38,7 +38,9 @@ export type ConfirmedSlot = { ctx: AvailabilityContext; slot: Slot };
 /**
  * Re-runs the engine for exactly one start time and returns the slot with its free hosts,
  * or null when it is not available. `relaxed` ignores minimum notice, the booking window
- * and the slot grid; host reassignment uses it for an existing booking's time.
+ * and the slot grid; host reassignment uses it for an existing booking's time. With a fixed
+ * `pool`, `hostSchedules` checks each host against their own schedule (loadAvailability) and
+ * `mode` replaces the page's scheduling mode ("collective": every host must be free).
  */
 export async function confirmSlot(
   db: Db,
@@ -52,6 +54,8 @@ export async function confirmSlot(
     lockMembers?: boolean;
     relaxed?: boolean;
     pool?: PoolHost[];
+    hostSchedules?: boolean;
+    mode?: SchedulingMode;
   },
 ): Promise<ConfirmedSlot | null> {
   const et = loaded.resolved.eventType;
@@ -60,6 +64,7 @@ export async function confirmSlot(
   const ctx = await loadAvailability(db, loaded, pool, { from: opts.startMs, to: endMs }, {
     liveBusy: opts.liveBusy,
     excludeBookingId: opts.excludeBookingId,
+    hostSchedules: opts.hostSchedules,
   });
   const settings = slotSettings(et, opts.durationMin, ctx.schedule);
   if (opts.relaxed) {
@@ -72,7 +77,7 @@ export async function confirmSlot(
     settings.slotIntervalMin = 1;
   }
   const slots = generateSlots({
-    mode: et.scheduling_mode,
+    mode: opts.mode ?? et.scheduling_mode,
     settings,
     hosts: ctx.hosts,
     now: opts.now,
@@ -152,17 +157,27 @@ export function blockedRange(loaded: LoadedEventType, startMs: number, endMs: nu
   };
 }
 
+/** A booking_hosts row to insert. */
+export type BookingHostInsert = Pick<ChosenHost, "userId" | "teamMemberId" | "role"> & {
+  /** 'swap' or 'swap_forced' for a manual host change (spec 2.4 and 2.8); null otherwise. */
+  assignment?: "swap" | "swap_forced" | null;
+  /** Copied from the old row on a pinned reschedule, null included. Omitted: now(). */
+  assignedAt?: Date | null;
+};
+
 export async function insertBookingHosts(
   db: Db,
   bookingId: string,
-  hosts: ChosenHost[],
+  hosts: BookingHostInsert[],
   range: { from: Date; to: Date },
 ): Promise<void> {
   for (const h of hosts) {
+    const copyAssignedAt = h.assignedAt !== undefined;
     await db`
-      insert into app.booking_hosts (booking_id, user_id, team_member_id, role, blocked_range, active)
+      insert into app.booking_hosts (booking_id, user_id, team_member_id, role, blocked_range, active, assignment, assigned_at)
       values (${bookingId}, ${h.userId}, ${h.teamMemberId ?? null}, ${h.role},
-              tstzrange(${range.from}, ${range.to}, '[)'), true)
+              tstzrange(${range.from}, ${range.to}, '[)'), true, ${h.assignment ?? null},
+              case when ${copyAssignedAt}::boolean then ${h.assignedAt ?? null}::timestamptz else now() end)
     `;
   }
 }

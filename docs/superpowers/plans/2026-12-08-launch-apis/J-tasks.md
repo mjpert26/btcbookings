@@ -60,7 +60,7 @@ Each task is one test-first cycle and one commit. Tests run against `btc_test_wp
   filter, DST range in New York versus a UTC viewer, refused for agents and team admins and for an
   admin signed in as an agent, nothing enqueued or audited. Spec 6.6, 1, 15.
 
-- [ ] **7. `/admin/no-shows` page and nav item.** New `src/app/(app)/admin/no-shows/page.tsx`
+- [x] **7. `/admin/no-shows` page and nav item.** New `src/app/(app)/admin/no-shows/page.tsx`
   (outside the admin-only group; `requireCapability("bookings.read_all")`; date range and team
   filter; per-rep table with links to the filtered bookings list; read only, no actions). Nav item
   "No-shows" under People for admins and managers (`src/lib/nav.ts`, existing icon). Tests:

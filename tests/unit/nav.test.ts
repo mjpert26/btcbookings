@@ -20,7 +20,7 @@ describe("navFor", () => {
         heading: null,
         link: "Admin",
         groups: [
-          ["People", "Users", "Time off"],
+          ["People", "Users", "Time off", "No-shows"],
           ["Booking flow", "Home page routing", "Lead routing (ISO)", "Import"],
           ["Connections", "Integrations", "Salesforce jobs", "Sync status", "Webhooks"],
           ["System", "Settings", "Audit log", "Errors"],
@@ -29,10 +29,10 @@ describe("navFor", () => {
     ]);
   });
 
-  it("gives managers Time off and Audit log under a plain Admin heading", () => {
+  it("gives managers Time off, No-shows and Audit log under a plain Admin heading", () => {
     expect(shape(navFor("manager"))).toEqual([
       { heading: null, link: null, groups: [[null, ...MAIN, "Teams"]] },
-      { heading: "Admin", link: null, groups: [[null, "Time off", "Audit log"]] },
+      { heading: "Admin", link: null, groups: [[null, "Time off", "No-shows", "Audit log"]] },
     ]);
   });
 
@@ -51,6 +51,7 @@ describe("navFor", () => {
       Admin: "/admin",
       Users: "/admin/users",
       "Time off": "/admin/time-off",
+      "No-shows": "/admin/no-shows",
       "Home page routing": "/admin/home-routing",
       "Lead routing (ISO)": "/admin/salesforce/lead-routing",
       Import: "/admin/import",
@@ -104,8 +105,9 @@ describe("navLinks", () => {
     ]);
     expect(admin.at(-2)).toEqual(["Errors", "Admin / System"]);
     expect(admin.at(-1)).toEqual(["API keys and apps", "Account"]);
-    expect(navLinks(navFor("manager")).slice(-2).map((l) => [l.label, l.trail])).toEqual([
+    expect(navLinks(navFor("manager")).slice(-3).map((l) => [l.label, l.trail])).toEqual([
       ["Time off", ["Admin"]],
+      ["No-shows", ["Admin"]],
       ["Audit log", ["Admin"]],
     ]);
   });
@@ -126,6 +128,7 @@ describe("activeItem", () => {
     ["/admin/", "admin"],
     ["/admin/users", "admin.users"],
     ["/admin/time-off", "admin.timeOff"],
+    ["/admin/no-shows", "admin.noShows"],
     ["/admin/salesforce/jobs", "admin.salesforceJobs"],
     ["/admin/salesforce/lead-routing", "admin.leadRouting"],
     ["/admin/salesforce/bulk", "admin.leadRouting"],
@@ -147,6 +150,8 @@ describe("activeItem", () => {
     const manager = navFor("manager");
     expect(activeItem(manager, "/admin/time-off")?.id).toBe("admin.timeOff");
     expect(activeItem(manager, "/admin/audit")?.id).toBe("admin.audit");
+    expect(activeItem(manager, "/admin/no-shows")?.id).toBe("admin.noShows");
+    expect(activeItem(navFor("user"), "/admin/no-shows")).toBeNull();
     expect(activeItem(manager, "/admin")).toBeNull();
     expect(activeItem(navFor("user"), "/admin/users")).toBeNull();
     expect(activeItem(navFor("user"), "/teams")?.label).toBe("My teams");
@@ -180,6 +185,18 @@ describe("breadcrumb", () => {
     expect(breadcrumb(navFor("manager"), "/admin/audit")).toEqual([
       { label: "Admin", href: null },
       { label: "Audit log", href: null },
+    ]);
+    expect(breadcrumb(navFor("manager"), "/admin/no-shows")).toEqual([
+      { label: "Admin", href: null },
+      { label: "No-shows", href: null },
+    ]);
+  });
+
+  it("puts the no-show report under Admin / People for admins", () => {
+    expect(breadcrumb(navFor("admin"), "/admin/no-shows")).toEqual([
+      { label: "Admin", href: "/admin" },
+      { label: "People", href: null },
+      { label: "No-shows", href: null },
     ]);
   });
 

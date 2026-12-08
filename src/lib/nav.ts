@@ -72,10 +72,11 @@ export type NavLink = NavItem & { trail: string[] };
 type Gated = NavItem & { capability: Capability };
 
 /**
- * The Admin overview and every admin item except Time off and Audit log are in the
+ * The Admin overview and every admin item except Time off, No-shows and Audit log are in the
  * (admin-only) route group, whose layout calls requireAdmin(). Each of those items uses a
  * capability that only admins hold, so they show exactly for admins. Time off
- * (time_off.read_all) and Audit log (audit.read) are open to managers, read-only.
+ * (time_off.read_all), No-shows (bookings.read_all) and Audit log (audit.read) are open to
+ * managers, read-only.
  * tests/unit/nav.test.ts checks the result for every role.
  */
 const ADMIN_OVERVIEW: Gated = { id: "admin", label: "Admin", href: "/admin", icon: "admin", exact: true, capability: "users.manage" };
@@ -86,6 +87,8 @@ const ADMIN_GROUPS: { label: string; items: Gated[] }[] = [
     items: [
       { id: "admin.users", label: "Users", href: "/admin/users", icon: "users", capability: "users.manage" },
       { id: "admin.timeOff", label: "Time off", href: "/admin/time-off", icon: "timeOff", capability: "time_off.read_all" },
+      // The no-show report (spec 6.6). Reuses an existing icon: icons.tsx draws each NavIconName.
+      { id: "admin.noShows", label: "No-shows", href: "/admin/no-shows", icon: "errors", capability: "bookings.read_all" },
     ],
   },
   {

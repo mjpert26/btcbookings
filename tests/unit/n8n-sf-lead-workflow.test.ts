@@ -219,7 +219,9 @@ describe("n8n/sf-lead-create.json: structure", () => {
     expect(targets("Match Existing Lead?", 0)).toEqual(["Find Existing Lead"]);
     expect(targets("Match Existing Lead?", 1)).toEqual(["Owner By Email?"]);
     expect(ifExpression("Match Existing Lead?")).toContain("payload.mode !== 'create'");
-    expect(targets("Find Existing Lead", 0)).toEqual(["Decide Action"]);
+    // Check Lead Contact sits between the lookup and the decision (contract 2; a passthrough otherwise).
+    expect(targets("Find Existing Lead", 0)).toEqual(["Check Lead Contact"]);
+    expect(targets("Check Lead Contact", 0)).toEqual(["Decide Action"]);
     expect(targets("Use Existing Lead?", 0)).toEqual(["Build Writer Input"]);
     expect(targets("Create New Lead?", 0)).toEqual(["Owner By Email?"]);
     // A skip goes through the optional Skipped Converted log; everything else reaches Final Result.
@@ -335,6 +337,106 @@ describe("n8n/sf-lead-create.json: Verify Signature contract 2 (leadId)", () => 
     }
     const legacy = payload({ mode: "create" });
     expect(((await verify(legacy)) as Verified).inviteeEmail).toBeNull();
+  });
+});
+
+describe("n8n/sf-lead-create.json: match by Lead Id (contract 2)", () => {
+  type Verified = Awaited<ReturnType<typeof verify>> & { leadId?: string | null };
+  const v2 = (over: Record<string, unknown> = {}) => payload({ contract: 2, leadId: LEAD, ...over });
+  const found = (...records: unknown[]) => ({ statusCode: 200, body: { totalSize: records.length, done: true, records } });
+  const byId = (over: Record<string, unknown> = {}) => ({
+    Id: LEAD,
+    Email: "ana@example.com",
+    Phone: null,
+    MobilePhone: null,
+    IsConverted: false,
+    Status: "Open",
+    csbs__ISO__c: "001Hp00002zzzzzIAA",
+    ...over,
+  });
+
+  it("matches existing Leads for a Lead Id in every mode, create included", () => {
+    const expr = /^=\{\{([\s\S]+)\}\}$/.exec(ifExpression("Match Existing Lead?"))![1];
+    const decide = (json: Record<string, unknown>) => evaluate(expr, { "Verify Signature": json }, {});
+    expect(decide({ payload: { mode: "create" }, leadId: null })).toBe(false);
+    expect(decide({ payload: { mode: "create" }, leadId: LEAD })).toBe(true);
+    expect(decide({ payload: { mode: "match_or_create" }, leadId: null })).toBe(true);
+    expect(decide({ payload: { mode: "update_only" }, leadId: LEAD })).toBe(true);
+    expect(node("Check Lead Contact").type).toBe("n8n-nodes-base.code");
+  });
+
+  it("finds the Lead by Id with its email and phones", async () => {
+    const v = (await verify(v2())) as Verified;
+    const url = render(node("Find Existing Lead").parameters.url as string, { "Verify Signature": v });
+    expect(decodeURIComponent(url.split("?q=")[1])).toBe(
+      `SELECT Id, Email, Phone, MobilePhone, IsConverted, Status, OwnerId, csbs__ISO__c, CreatedDate FROM Lead WHERE Id = '${LEAD}' LIMIT 1`,
+    );
+  });
+
+  describe("Check Lead Contact", () => {
+    const check = async (lead: Record<string, unknown> | null, over: Record<string, unknown> = {}, leadId: string | null = LEAD) => {
+      const p = v2(over);
+      const lookup = lead ? found(lead) : found();
+      return runCode("Check Lead Contact", { "Verify Signature": { payload: p, leadId, inviteeEmail: "ana@example.com" } }, lookup);
+    };
+
+    it("compares the Lead's email with the invitee's, trimmed and without regard to case", async () => {
+      expect((await check(byId({ Email: "  ANA@Example.COM " }))).contactMatch).toBe(true);
+      expect((await check(byId({ Email: "someone@example.com" }))).contactMatch).toBe(false);
+      // An email that differs is a mismatch even when a phone number matches.
+      expect((await check(byId({ Email: "someone@example.com", Phone: "+13055550100" }))).contactMatch).toBe(false);
+    });
+
+    it("compares the last 10 digits of Phone or MobilePhone only when the Lead has no email", async () => {
+      expect((await check(byId({ Email: null, Phone: "(305) 555-0100" }))).contactMatch).toBe(true);
+      expect((await check(byId({ Email: "", MobilePhone: "305.555.0100" }))).contactMatch).toBe(true);
+      expect((await check(byId({ Email: null, Phone: "+1 305 555 0199", MobilePhone: "+1 786 555 0100" }))).contactMatch).toBe(false);
+      expect((await check(byId({ Email: null, Phone: null, MobilePhone: null }))).contactMatch).toBe(false);
+      // No invitee phone, a short number or a placeholder never matches.
+      expect((await check(byId({ Email: null, Phone: "+13055550100" }), { mobilePhone: null })).contactMatch).toBe(false);
+      expect((await check(byId({ Email: null, Phone: "555-0100" }), { mobilePhone: "555-0100" })).contactMatch).toBe(false);
+      expect((await check(byId({ Email: null, Phone: "0000000000" }), { mobilePhone: "+1 000 000 0000" })).contactMatch).toBe(false);
+    });
+
+    it("passes other requests and empty lookups through", async () => {
+      const lookup = found(byId());
+      const none = await runCode("Check Lead Contact", { "Verify Signature": { payload: payload(), leadId: null, inviteeEmail: "ana@example.com" } }, lookup);
+      expect(none).toEqual({ ...lookup, contactMatch: null });
+      expect((await check(null)).contactMatch).toBeNull();
+    });
+  });
+
+  describe("Decide Action", () => {
+    const decide = (lookup: unknown, over: Record<string, unknown> = {}) =>
+      runCode("Decide Action", { "Verify Signature": { payload: v2(over), leadId: LEAD } }, lookup);
+    const checked = (contactMatch: boolean | null, ...records: unknown[]) => ({ ...found(...records), contactMatch });
+
+    it("updates the Lead found by Id when it matches the invitee", async () => {
+      for (const mode of ["create", "match_or_create", "update_only"]) {
+        expect(await decide(checked(true, byId()), { mode }), mode).toMatchObject({
+          action: "update",
+          created: false,
+          leadId: LEAD,
+          existingIso: "001Hp00002zzzzzIAA",
+          effective_mode: "update",
+        });
+      }
+    });
+
+    it("never creates a Lead: not found, mismatch and converted are skips", async () => {
+      for (const mode of ["create", "match_or_create", "update_only"]) {
+        expect(await decide(checked(null), { mode }), mode).toMatchObject({ action: "skip", reason: "lead_id_not_found", matchedConvertedId: null });
+      }
+      expect(await decide(checked(false, byId()))).toMatchObject({ action: "skip", reason: "lead_contact_mismatch", matchedConvertedId: null });
+      // A converted Lead of someone else is a mismatch: nothing about it is logged.
+      expect(await decide(checked(false, byId({ IsConverted: true })))).toMatchObject({ action: "skip", reason: "lead_contact_mismatch" });
+      expect(await decide(checked(true, byId({ IsConverted: true })))).toMatchObject({ action: "skip", reason: "converted_lead", matchedConvertedId: LEAD });
+      expect(await decide(checked(true, byId({ IsConverted: true })), { isReschedule: true })).toMatchObject({ action: "skip", reason: "converted_lead" });
+    });
+
+    it("classifies lookup failures as before", async () => {
+      expect(await decide({ statusCode: 503, body: "unavailable", contactMatch: null })).toMatchObject({ action: "error", retryable: true });
+    });
   });
 });
 
@@ -1209,7 +1311,7 @@ describe("n8n/sf-lead-create.json: graph walk", () => {
 
   const START = ["Verify Signature", "Signature Valid?", "Idempotency Lookup", "Already Processed?"];
   const TOKEN = ["Get SF Token", "Partner Check?", "Match Existing Lead?"];
-  const MATCH = ["Find Existing Lead", "Decide Action", "Use Existing Lead?"];
+  const MATCH = ["Find Existing Lead", "Check Lead Contact", "Decide Action", "Use Existing Lead?"];
   const INSERT = ["Owner By Email?", "Resolve Owner", "Build Lead Body", "Create Lead", "Classify Lead Response", "Remember Result?"];
   const END = ["Final Result", "Respond"];
   const SKIP = [...START, ...TOKEN, ...MATCH, "Create New Lead?", "Log Skipped Converted?", ...END];
@@ -1408,6 +1510,62 @@ describe("n8n/sf-lead-create.json: graph walk", () => {
       });
     }
   }
+
+  describe("with a Lead Id (contract 2)", () => {
+    const v2 = (over: Record<string, unknown> = {}) =>
+      payload({ contract: 2, leadId: LEAD, ...over, options: { createTask: true, createNote: true, setMeetingBookedFields: true, logSkippedConverted: true } });
+    const lead = (over: Record<string, unknown> = {}) =>
+      records({ Id: LEAD, Email: "ana@example.com", Phone: null, MobilePhone: null, IsConverted: false, Status: "Open", csbs__ISO__c: "001Hp00002zzzzzIAA", ...over });
+    const WRITE_NODES = [
+      "Build Lead Body",
+      "Create Lead",
+      "Add Campaign Member",
+      "Create ContentNote",
+      "Link Note To Lead",
+      "Create Task",
+      "Build Writer Input",
+      "Write Meeting Booked",
+      "Log Skipped Converted",
+    ];
+
+    it("updates the Lead found by Id through the shared writer, in create mode too", async () => {
+      for (const mode of ["match_or_create", "create"]) {
+        const r = await walk(v2({ mode, campaignId: "701Hp000001AbCdIAK" }), { http: { ...http, "Find Existing Lead": lead() } });
+        expect(r.path, mode).toEqual([...START, ...TOKEN, ...MATCH, "Build Writer Input", "Write Meeting Booked", "Remember Update?", "Remember Update", ...END]);
+        expect(r.calls, mode).toEqual(["Find Existing Lead GET"]);
+        expect(r.redisWrites, mode).toEqual([LEAD_KEY]);
+        expect(r.response, mode).toMatchObject({ status: "updated", leadId: LEAD, problems: [] });
+        expect(r.ran["Build Writer Input"], mode).toMatchObject({ lead_id: LEAD, effective_mode: "update", invitee_email: "ana@example.com" });
+      }
+    });
+
+    it("writes nothing for a Lead that does not match the invitee", async () => {
+      for (const over of [{ Email: "someone@example.com" }, { Email: "someone@example.com", IsConverted: true }, { Email: null, Phone: "+1 786 555 0199" }]) {
+        const r = await walk(v2(), { http: { ...http, "Find Existing Lead": lead(over) } });
+        const what = JSON.stringify(over);
+        expect(r.path.filter((x) => WRITE_NODES.includes(x)), what).toEqual([]);
+        expect(r.calls, what).toEqual(["Find Existing Lead GET"]);
+        expect(r.redisWrites, what).toEqual([]);
+        expect(r.httpCode, what).toBe(200);
+        expect(r.response, what).toMatchObject({ status: "skipped", leadId: null, reason: "lead_contact_mismatch", matchedConvertedId: null, problems: [] });
+      }
+    });
+
+    it("never creates a Lead when the Id is unknown", async () => {
+      for (const mode of ["match_or_create", "create", "update_only"]) {
+        const r = await walk(v2({ mode }), { http: { ...http, "Find Existing Lead": records() } });
+        expect(r.path.filter((x) => WRITE_NODES.includes(x)), mode).toEqual([]);
+        expect(r.calls, mode).toEqual(["Find Existing Lead GET"]);
+        expect(r.response, mode).toMatchObject({ status: "skipped", reason: "lead_id_not_found", problems: [] });
+      }
+    });
+
+    it("skips a converted Lead of the invitee as before", async () => {
+      const r = await walk(v2(), { http: { ...http, "Find Existing Lead": lead({ IsConverted: true }), "Log Skipped Converted": written } });
+      expect(r.calls).toEqual(["Find Existing Lead GET", "Log Skipped Converted POST"]);
+      expect(r.response).toMatchObject({ status: "skipped", reason: "converted_lead", matchedConvertedId: LEAD, problems: [] });
+    });
+  });
 
   describe("with the partner options on", () => {
     const on = (options: Record<string, unknown>, over: Record<string, unknown> = {}) =>

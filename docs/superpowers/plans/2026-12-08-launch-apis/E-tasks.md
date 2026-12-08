@@ -67,7 +67,7 @@ with `env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/
   - Tests: `leadId` only with `contract: 2`; `contract: 2` needs a valid 00Q `leadId`,
     `meeting.hostEmail` and the invitee's email, in every mode; unknown contracts refused; old
     payloads unchanged; the validated `leadId` and the invitee email are passed on.
-- [ ] **9. n8n match by Lead Id and Check Lead Contact** (4.3 steps 2.2 to 2.4 and 2.6)
+- [x] **9. n8n match by Lead Id and Check Lead Contact** (4.3 steps 2.2 to 2.4 and 2.6)
   - Files: `n8n/sf-lead-create.json`, `tests/unit/n8n-sf-lead-workflow.test.ts`.
   - Tests: Match Existing Lead? true with `leadId` (also in create mode); Find Existing Lead SOQL by
     Id with `Email, Phone, MobilePhone`; Check Lead Contact (email trimmed and case-insensitive;

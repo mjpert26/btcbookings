@@ -31,6 +31,7 @@
  *   per local date in the host's zone, keyed by the slot's start.
  */
 import { DateTime, IANAZone } from "luxon";
+import type { HardBlock, SoftConflict } from "@/lib/host-swap";
 import type {
   BusyBlock,
   GenerateSlotsInput,
@@ -248,11 +249,16 @@ type PreparedHost = {
   dayKeys: Map<number, string>;
 };
 
-function prepareHost(host: HostAvailabilityInput, from: number, to: number, latestStart: number): PreparedHost {
+/** The host's busy blocks that block time (showAs in the unavailable set), on their local days. */
+function blockingBusy(host: HostAvailabilityInput): (Range & { showAs: string })[] {
   const unavailable = new Set(host.unavailableShowAs);
-  const busy = host.busy
+  return host.busy
     .filter((b) => unavailable.has(b.showAs))
-    .map((b) => blockingRange(b, host.timezone));
+    .map((b) => ({ ...blockingRange(b, host.timezone), showAs: b.showAs }));
+}
+
+function prepareHost(host: HostAvailabilityInput, from: number, to: number, latestStart: number): PreparedHost {
+  const busy = blockingBusy(host).map((b) => ({ start: b.start, end: b.end }));
   const intervals = host.schedule ? expandSchedule(host.schedule, from, to) : null;
   return {
     host,
@@ -358,4 +364,78 @@ export function generateSlots(input: GenerateSlotsInput): Slot[] {
     }
   }
   return [...byStart.values()].sort((a, b) => a.start - b.start);
+}
+
+// ---------------------------------------------------------------------------
+// Reasons for one host (host swap, spec 2.2)
+// ---------------------------------------------------------------------------
+
+/** Hard blocks explainHostAvailability can find; the swap service adds the booking's own. */
+export type HostHardBlock = Extract<HardBlock, "host_double_booked" | "target_no_calendar">;
+
+/** Soft conflicts explainHostAvailability reports. "unavailable" is a caller view (swap-rules.ts). */
+export type HostConflict = Exclude<SoftConflict, { code: "unavailable" }>;
+
+export type HostExplanation = { hardBlocks: HostHardBlock[]; conflicts: HostConflict[] };
+
+const OUTLOOK_SHOW_AS: Record<string, "busy" | "tentative" | "workingElsewhere"> = {
+  busy: "busy",
+  tentative: "tentative",
+  workingElsewhere: "workingElsewhere",
+};
+
+const overlaps = (r: Range, blocked: Range) => r.start < blocked.end && r.end > blocked.start;
+const isoOf = (ms: number) => new Date(ms).toISOString();
+
+/**
+ * Why `host` cannot take a booking at `slot` whose blocked range (buffers included) is
+ * `blocked`, by the same rules as isHostFree(): busy blocks whose showAs is in the host's
+ * unavailable set (all-day blocks on the host's local days), time off, BTC holds, and the
+ * host's own schedule, which must contain the slot itself. Daily caps are not checked (A3).
+ *
+ * - Hard blocks: host_double_booked (a BTC hold overlaps the blocked range) and
+ *   target_no_calendar (the host is not eligible: no healthy Outlook connection).
+ * - Soft conflicts, timed ones first in start order: outlook_busy (with showAs),
+ *   out_of_office (showAs "oof"), time_off; then outside_working_hours; then
+ *   outlook_not_verified when the busy blocks were not read live.
+ *
+ * Only blocks overlapping the blocked range are returned, each once, with their own start and
+ * end as ISO strings. Busy blocks carry no subjects.
+ */
+export function explainHostAvailability(
+  host: HostAvailabilityInput,
+  slot: Range,
+  blocked: Range,
+  opts: { checkedLive: boolean },
+): HostExplanation {
+  const hardBlocks: HostHardBlock[] = [];
+  if (host.booked.some((r) => overlaps(r, blocked))) hardBlocks.push("host_double_booked");
+  if (!host.eligible) hardBlocks.push("target_no_calendar");
+
+  const timed: (HostConflict & { at: number })[] = [];
+  for (const b of blockingBusy(host)) {
+    if (!overlaps(b, blocked)) continue;
+    if (b.showAs === "oof") timed.push({ code: "out_of_office", start: isoOf(b.start), end: isoOf(b.end), at: b.start });
+    else timed.push({ code: "outlook_busy", start: isoOf(b.start), end: isoOf(b.end), showAs: OUTLOOK_SHOW_AS[b.showAs] ?? "busy", at: b.start });
+  }
+  for (const r of host.timeOff ?? []) {
+    if (overlaps(r, blocked)) timed.push({ code: "time_off", start: isoOf(r.start), end: isoOf(r.end), at: r.start });
+  }
+  timed.sort((a, b) => a.at - b.at);
+
+  const seen = new Set<string>();
+  const conflicts: HostConflict[] = [];
+  for (const { at, ...c } of timed) {
+    void at;
+    const key = JSON.stringify(c);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    conflicts.push(c);
+  }
+  const prepared = prepareHost(host, slot.start, slot.end, slot.start);
+  if (prepared.ownSchedule && !containedIn(prepared.ownSchedule, slot.start, slot.end)) {
+    conflicts.push({ code: "outside_working_hours" });
+  }
+  if (!opts.checkedLive) conflicts.push({ code: "outlook_not_verified" });
+  return { hardBlocks, conflicts };
 }

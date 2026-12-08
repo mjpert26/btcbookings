@@ -13,7 +13,7 @@ env -u DATABASE_URL TEST_DATABASE_URL=postgres://postgres@127.0.0.1:54329/btc_te
 
 - [x] **B0. Task list.** This file.
 
-- [ ] **B1. `explainHostAvailability` (spec 2.2).** Pure reasons for one host over one booking,
+- [x] **B1. `explainHostAvailability` (spec 2.2).** Pure reasons for one host over one booking,
   sharing the prepared-host logic of `isHostFree()`: hard blocks `host_double_booked` (BTC holds)
   and `target_no_calendar` (not eligible); soft conflicts `outlook_busy` (with showAs, filtered by
   the host's unavailable set), `out_of_office` (showAs `oof`), `time_off`, `outside_working_hours`

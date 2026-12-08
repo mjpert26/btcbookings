@@ -94,5 +94,5 @@ Decisions taken here (where the spec is silent):
 - [x] 12. e2e `tests/e2e/change-host.internal.spec.ts`: button per role, disabled while signed in as
   someone, dialog labels and keyboard use; with B's service: Assign anyway needs a reason, hidden for a
   team admin on "unavailable", swap updates the hosts card (titles tagged `@swap`). Spec 15 e2e.
-- [ ] 13. Final checks: `pnpm typecheck`, `pnpm lint`, `pnpm test:unit`, the integration files above;
+- [x] 13. Final checks: `pnpm typecheck`, `pnpm lint`, `pnpm test:unit`, the integration files above;
   report results and needs from other packages.

@@ -85,7 +85,7 @@ Each task is one test-first cycle and one commit. Tests run against `btc_test_wp
   has no disputed option and no shadow row; report page for a manager (read only) and absent for
   an agent (nav and URL). Run once on port 3110 with `btc_e2e_wp_j`. Spec 15 (e2e).
 
-- [ ] **10. Final checks.** `pnpm typecheck`, `pnpm lint`, `pnpm test:unit`, the integration files
+- [x] **10. Final checks.** `pnpm typecheck`, `pnpm lint`, `pnpm test:unit`, the integration files
   above; drop `btc_test_wp_j` and `btc_e2e_wp_j`; stop the dev server.
 
 Outside J's files (reported, not edited): `tests/e2e/shell.internal.spec.ts` lists the sidebar

@@ -36,7 +36,7 @@ e2e: port 3109, database `btc_e2e_wp_i`, scripts in the scratchpad `launch-build
   `src/server/slack/dm-rep-no-show.ts` (spec 9 wording, the rep's zone). Tests:
   `tests/unit/rep-no-show-texts.test.ts` (escaping, line breaks flattened, no email or phone,
   zone abbreviations across DST).
-- [ ] **5. Sweep.** `runRepNoShowSweep()` in `src/server/no-shows/sweep.ts` (spec 6.3 schedule):
+- [x] **5. Sweep.** `runRepNoShowSweep()` in `src/server/no-shows/sweep.ts` (spec 6.3 schedule):
   one transaction, switches read in it, nothing while the effective mode is `off`, first checks
   (confirmed, flagged, cancelled at or after the start; not imported; due; ended after
   `max(now - 24 h, REP_NO_SHOW_SINCE)`; 200 per run) and re-checks (latest outcome

@@ -15,7 +15,7 @@ Each task is one test-first cycle and one commit. Tests run against `btc_test_wp
   `tests/integration/bookings-no-show-list.test.ts`: after a swap the row lists the new host only;
   a collective booking still lists both active hosts. Spec 6.6, 15.
 
-- [ ] **2. `noShow` filter on the bookings list.** `noShow` select (Any no-show, Merchant no-show,
+- [x] **2. `noShow` filter on the bookings list.** `noShow` select (Any no-show, Merchant no-show,
   Rep no-show, Rep no-show disputed, No no-show) in `filterSchema`, the where clause
   (`noShowFilterSql`) and `qs()`; "Rep no-show disputed" offered to and accepted from admins and
   managers only (dropped for others). Files: `src/app/(app)/bookings/page.tsx`. Tests in

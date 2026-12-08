@@ -110,7 +110,7 @@ Integration tests run with
     with the constraint lifted); the delivered request is signed and slim; existing events keep the
     full body.
 
-- [ ] **H11. Admin > Webhooks rule for rep events** (spec 10)
+- [x] **H11. Admin > Webhooks rule for rep events** (spec 10)
   - Files: `src/server/webhooks/admin.ts`, `src/app/(app)/admin/(admin-only)/webhooks/page.tsx`,
     `src/app/(app)/admin/(admin-only)/webhooks/SecretForms.tsx`.
   - Create and update refuse the rep events on an endpoint limited to a team; the form leaves the

@@ -8,7 +8,7 @@ import { randomToken, sha256Hex } from "@/server/crypto/random";
 import { enqueue } from "@/server/jobs/queue";
 import type { SessionUser } from "@/server/auth/session";
 import { checkWebhookUrl } from "@/server/webhooks/url";
-import { testEventBody, WEBHOOK_EVENTS } from "@/server/webhooks/payload";
+import { isRepNoShowWebhookEvent, testEventBody, WEBHOOK_EVENTS } from "@/server/webhooks/payload";
 
 /** Admin management of webhook endpoints. Every change is audited; secrets are shown once. */
 
@@ -88,6 +88,18 @@ export function auditUrl(url: string): { url: string; urlHash: string } {
   return { url: `${origin}/…`, urlHash: sha256Hex(url).slice(0, 12) };
 }
 
+/** Shown when the rep no-show events are chosen for an endpoint limited to a team (spec 10). */
+export const REP_EVENTS_UNSCOPED_MESSAGE = "Rep no-show events can only be sent to endpoints for all booking pages.";
+
+/**
+ * Rep no-show events are internal performance data, so an endpoint limited to one team (often a
+ * partner's CRM) cannot take them. The check constraint webhook_endpoints_rep_events_unscoped
+ * and the dispatcher enforce the same rule.
+ */
+function assertEventsAllowed(v: { events: readonly string[]; teamId: string | null }): void {
+  if (v.teamId && v.events.some(isRepNoShowWebhookEvent)) throw new WebhookError(REP_EVENTS_UNSCOPED_MESSAGE);
+}
+
 function validUrl(raw: string): string {
   const check = checkWebhookUrl(raw);
   if (!check.ok) throw new WebhookError(`The URL ${check.reason}.`);
@@ -125,6 +137,7 @@ export async function listWebhooks(
 export async function createWebhook(user: SessionUser, input: EndpointInput): Promise<{ id: string; secret: string }> {
   await assertAdmin(user);
   const v = endpointInputSchema.parse(input);
+  assertEventsAllowed(v);
   const url = validUrl(v.url);
   const id = randomUUID();
   const { secret, prefix } = newSecret();
@@ -150,6 +163,7 @@ export async function createWebhook(user: SessionUser, input: EndpointInput): Pr
 export async function updateWebhook(user: SessionUser, id: string, input: EndpointInput & { enabled: boolean }): Promise<void> {
   await assertAdmin(user);
   const v = endpointInputSchema.parse(input);
+  assertEventsAllowed(v);
   const url = validUrl(v.url);
   await withUser(user.id, async (tx) => {
     const [before] = await tx<{ url: string; description: string | null; events: string[]; team_id: string | null; enabled: boolean }[]>`

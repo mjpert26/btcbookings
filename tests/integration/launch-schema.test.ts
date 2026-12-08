@@ -176,8 +176,23 @@ describe("role-aware Outlook delete check", () => {
       values ('graph_event_delete', ${sql.json({ bookingId, userId: owner.id, graphEventId: "evt-1", role: "primary" })}, ${bookingId}, 'dead', 14, 14)
       returning id
     `;
+    // The booking page lists the dead primary delete: the old organizer event is still in Outlook.
+    const failures = () => withUser(admin.id, (tx) => tx<{ id: string }[]>`select id from app.booking_outlook_delete_failures(${bookingId})`);
+    expect(await failures()).toEqual([{ id: job.id }]);
     const [r] = await withUser(admin.id, (tx) => tx<{ status: string }[]>`select status::text as status from app.retry_dead_job(${job.id}, 5)`);
     expect(r.status).toBe("pending");
+    expect(await failures()).toHaveLength(0);
+  });
+
+  it("hides a dead delete without a role for a host who is still active", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const owner = await makeUser(sql);
+    const et = await makeIndividualEventType(sql, owner.id);
+    const bookingId = await makeBooking(sql, { eventTypeId: et, hosts: [{ userId: owner.id, role: "collective" }], start: future(), end: future(48.5) });
+    await sql`
+      insert into app.jobs (kind, payload, booking_id, status, attempts, max_attempts)
+      values ('graph_event_delete', ${sql.json({ bookingId, userId: owner.id, graphEventId: "evt-1" })}, ${bookingId}, 'dead', 14, 14)
+    `;
     expect(await withUser(admin.id, (tx) => tx`select id from app.booking_outlook_delete_failures(${bookingId})`)).toHaveLength(0);
   });
 });

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import type { AttemptLog } from "@/server/jobs/types";
+import { postLeadAction } from "@/server/salesforce/n8n-client";
 import {
   changeOwnerResponseSchema,
   leadActionKey,
@@ -8,6 +10,7 @@ import {
   type ChangeOwnerRequest,
   type ClearTaskRequest,
   type CreateTaskRequest,
+  type LeadActionRequest,
   type LeadStatusRequest,
 } from "@/server/salesforce/lead-actions";
 
@@ -77,6 +80,37 @@ describe("Lead Actions requests", () => {
       leadActionRequestSchema.safeParse({ ...changeOwner, acceptableOwners: Array.from({ length: 21 }, (_, i) => ({ email: `r${i}@bigthinkcapital.com`, sfUserId: null })) }).success,
     ).toBe(false);
     expect(leadActionRequestSchema.safeParse({ ...leadStatus, idempotencyKey: "short" }).success).toBe(false);
+  });
+
+  // postLeadAction() is the one path every Lead Actions request takes, so it applies the
+  // request schema itself instead of relying on n8n to.
+  it.each<[string, unknown, string]>([
+    ["an email with a double quote", { ...leadStatus, rep: { email: 'rep"x@bigthinkcapital.com', sfUserId: null } }, "rep.email"],
+    ["an over-long timezone", { ...createTask, meeting: { ...createTask.meeting, timezone: "America/".repeat(10) } }, "meeting.timezone"],
+    ["an unknown field", { ...clearTask, note: "hello" }, "note"],
+    ["a non-Lead Id", { ...changeOwner, leadId: "001Vy00000TpHNtIAN" }, "leadId"],
+    [
+      "a SOQL fragment in an acceptable owner",
+      { ...changeOwner, acceptableOwners: [changeOwner.acceptableOwners[0], { email: "x' OR Id != null@bigthinkcapital.com", sfUserId: null }] },
+      "acceptableOwners.1.email",
+    ],
+  ])("postLeadAction sends nothing for %s", async (_name, body, field) => {
+    const calls: unknown[] = [];
+    const fetchImpl = (async (...args: unknown[]) => {
+      calls.push(args);
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    const logs: AttemptLog[] = [];
+    const out = await postLeadAction(body as LeadActionRequest, { fetch: fetchImpl, log: (e) => logs.push(e) });
+
+    expect(calls).toHaveLength(0);
+    expect(out).toMatchObject({ ok: false, transient: false, httpStatus: null, retryAfterSeconds: null, body: null });
+    if (out.ok) return;
+    expect(out.message).toMatch(/^invalid (lead_status|change_owner|create_task|clear_task) request: /);
+    expect(out.message.split(": ")[1].split(", ")).toContain(field);
+    // Field names only, never values.
+    expect(out.message).not.toMatch(/bigthinkcapital|hello|America|001Vy|OR Id/);
+    expect(JSON.stringify(logs)).not.toMatch(/bigthinkcapital|hello|America/);
   });
 
   it("formats SOQL datetimes in UTC whole seconds", () => {

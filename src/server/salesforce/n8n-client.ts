@@ -7,7 +7,9 @@ import { n8nLeadActionUrl } from "@/server/salesforce/readiness";
 import { sfLeadMaxAttempts, sfLeadRetryDelaySeconds } from "@/server/salesforce/retry";
 import { isSalesforceJobKind, sfJobRetryBudget } from "@/server/salesforce/sf-jobs";
 import {
+  LEAD_ACTIONS,
   leadActionErrorBodySchema,
+  leadActionRequestSchema,
   leadActionResponseSchemas,
   type LeadActionErrorBody,
   type LeadActionName,
@@ -20,6 +22,10 @@ import {
  * classification and retry rules as sf_lead_create (src/server/salesforce/jobs.ts), which keeps
  * its own code in this release:
  *
+ * - The body must pass leadActionRequestSchema, the rules n8n applies before any SOQL. A body
+ *   that does not is never sent: the outcome is a permanent failure that names the fields
+ *   (never their values). Every Lead Actions request passes through here, so this check does
+ *   not depend on the n8n workflow repeating it.
  * - The body is signed with N8N_SIGNING_SECRET (X-BTC-Timestamp, X-BTC-Signature) and carries
  *   Idempotency-Key = body.idempotencyKey.
  * - A 2xx answer whose body parses with the action's schema is a success.
@@ -85,21 +91,42 @@ function failure(transient: boolean, message: string, httpStatus: number | null,
   return { ok: false, transient, message, httpStatus, retryAfterSeconds: null, body: null, ...extra };
 }
 
+/** The fields of a body that breaks the request schema: paths and unknown key names only. */
+function invalidFields(issues: readonly { code: string; path: readonly PropertyKey[]; keys?: readonly string[] }[]): string {
+  const fields = new Set<string>();
+  for (const issue of issues) {
+    const path = issue.path.map(String).join(".");
+    if (issue.code === "unrecognized_keys" && issue.keys?.length) {
+      for (const key of issue.keys) fields.add(path ? `${path}.${key}` : key);
+    } else {
+      fields.add(path || "body");
+    }
+  }
+  return [...fields].join(", ");
+}
+
 export async function postLeadAction<A extends LeadActionName>(
   body: LeadActionRequestFor<A>,
   deps: LeadActionDeps = {},
 ): Promise<LeadActionOutcome<A>> {
-  const action = body.action as A;
+  // Checked before anything else, so a body built from bad data never reaches n8n.
+  const checked = leadActionRequestSchema.safeParse(body);
+  if (!checked.success) {
+    const name = (LEAD_ACTIONS as readonly unknown[]).includes(body.action) ? body.action : "lead action";
+    return failure(false, `invalid ${name} request: ${invalidFields(checked.error.issues)}`.slice(0, 300), null);
+  }
+  const request = checked.data;
+  const action = request.action as A;
   const url = n8nLeadActionUrl(env());
-  deps.log?.({ request: leadActionSummary(url, body) });
+  deps.log?.({ request: leadActionSummary(url, request) });
 
   const secret = (await integrationSettings()).N8N_SIGNING_SECRET;
   if (!secret) return failure(true, "N8N_SIGNING_SECRET is not configured", null);
 
-  const rawBody = JSON.stringify(body);
+  const rawBody = JSON.stringify(request);
   const headers: Record<string, string> = {
     "content-type": "application/json",
-    "idempotency-key": body.idempotencyKey,
+    "idempotency-key": request.idempotencyKey,
     ...signRequest(secret, rawBody, deps.now?.()),
   };
 

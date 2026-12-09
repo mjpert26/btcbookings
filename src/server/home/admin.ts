@@ -113,7 +113,9 @@ async function pageOptions(tx: Tx): Promise<PageOption[]> {
     from app.event_types et
     left join app.users u on u.id = et.owner_user_id
     left join app.teams t on t.id = et.team_id
-    where et.parent_event_type_id is null
+    -- Merged personal pages are history, and a meeting type has no single address.
+    where et.parent_event_type_id is null and et.merged_into_event_type_id is null
+      and (et.owner_user_id is not null or et.team_id is not null)
     order by (et.team_id is null), coalesce(t.name, u.name), et.name
   `;
   return rows.map((r) => ({

@@ -21,7 +21,8 @@ export type EventTypeSummary = {
   name: string;
   slug: string;
   language: string;
-  owner: { kind: "user" | "team"; id: string; name: string; slug: string };
+  /** A meeting type (kind "shared") has no owner: it is booked with each assigned person. */
+  owner: { kind: "user" | "team" | "shared"; id: string | null; name: string; slug: string | null };
   parentId: string | null;
   isActive: boolean;
   isListed: boolean;
@@ -29,7 +30,8 @@ export type EventTypeSummary = {
   durations: number[];
   defaultDuration: number;
   location: { type: string; detail: string | null };
-  url: string;
+  /** The public address; null for a meeting type (each assigned person has their own). */
+  url: string | null;
   importedFrom: string | null;
 };
 
@@ -40,8 +42,8 @@ type SummaryRow = {
   language: string;
   owner_user_id: string | null;
   team_id: string | null;
-  owner_name: string;
-  owner_slug: string;
+  owner_name: string | null;
+  owner_slug: string | null;
   parent_event_type_id: string | null;
   is_active: boolean;
   is_listed: boolean;
@@ -53,7 +55,8 @@ type SummaryRow = {
   import_source: string | null;
 };
 
-function publicUrl(r: Pick<SummaryRow, "team_id" | "owner_slug" | "slug" | "language">): string {
+function publicUrl(r: Pick<SummaryRow, "team_id" | "owner_slug" | "slug" | "language">): string | null {
+  if (!r.owner_slug) return null;
   return `${env().APP_BASE_URL}${eventPath(r.team_id ? "team" : "user", r.owner_slug, r.slug, r.language)}`;
 }
 
@@ -63,7 +66,10 @@ function toSummary(r: SummaryRow): EventTypeSummary {
     name: r.name,
     slug: r.slug,
     language: r.language,
-    owner: { kind: r.team_id ? "team" : "user", id: (r.team_id ?? r.owner_user_id)!, name: r.owner_name, slug: r.owner_slug },
+    owner:
+      r.team_id || r.owner_user_id
+        ? { kind: r.team_id ? "team" : "user", id: (r.team_id ?? r.owner_user_id)!, name: r.owner_name ?? "", slug: r.owner_slug }
+        : { kind: "shared", id: null, name: "Meeting type", slug: null },
     parentId: r.parent_event_type_id,
     isActive: r.is_active,
     isListed: r.is_listed,
@@ -105,12 +111,13 @@ export async function listEventTypes(caller: Caller, raw: z.input<typeof listEve
       from app.event_types et
       left join app.users u on u.id = et.owner_user_id
       left join app.teams t on t.id = et.team_id
-      where true
+      -- Personal pages merged into a meeting type are history; they are still readable by id.
+      where et.merged_into_event_type_id is null
         ${q.ownerUserId ? tx`and et.owner_user_id = ${q.ownerUserId}` : tx``}
         ${q.teamId ? tx`and et.team_id = ${q.teamId}` : tx``}
         ${q.active === undefined ? tx`` : tx`and et.is_active = ${q.active}`}
         ${q.search ? tx`and et.name ilike ${"%" + q.search.replace(/[%_\\]/g, (m) => "\\" + m) + "%"}` : tx``}
-        ${q.mine ? tx`and (et.owner_user_id = ${caller.user.id} or (et.team_id is not null and app.is_team_member(et.team_id)))` : tx``}
+        ${q.mine ? tx`and (et.owner_user_id = ${caller.user.id} or (et.team_id is not null and app.is_team_member(et.team_id)) or app.is_assigned_to_event_type(et.id))` : tx``}
       order by coalesce(t.name, u.name), et.name, et.language
       limit ${q.limit} offset ${q.offset}
     `;
@@ -475,7 +482,7 @@ export async function updateEventType(caller: Caller, id: string, raw: unknown):
       if (v.slug && v.slug !== before.slug && !before.parentId) {
         await tx`update app.event_types set slug = ${v.slug} where parent_event_type_id = ${id}`;
       }
-      if (v.hosts && before.owner.kind === "team") await saveHosts(tx, id, before.owner.id, v.hosts);
+      if (v.hosts && before.owner.kind === "team" && before.owner.id) await saveHosts(tx, id, before.owner.id, v.hosts);
       const after = await loadDetail(tx, id);
       const diff = changedFields(snapshot(before), snapshot(after));
       if (diff) await writeAudit(tx, { actorUserId: caller.user.id, action: "event_type.update", entityType: "event_type", entityId: id, ...diff });
@@ -610,6 +617,8 @@ export const slotsQuerySchema = z.object({
   from: iso,
   to: iso,
   durationMin: z.number().int().min(5).max(480).optional(),
+  /** For a meeting type: the assigned person whose times are wanted. */
+  hostUserId: uuid.optional(),
 });
 
 /** Open start times for an active booking page. Works for any active page, like the public page. */
@@ -617,8 +626,14 @@ export async function availableSlots(caller: Caller, eventTypeId: string, raw: u
   if (!uuid.safeParse(eventTypeId).success) throw notFound("Booking page");
   const parsed = slotsQuerySchema.safeParse(raw);
   if (!parsed.success) throw invalid(parsed.error);
-  const loaded = await loadEventTypeById(service(), eventTypeId);
-  if (!loaded) throw notFound("Booking page");
+  const loaded = await loadEventTypeById(service(), eventTypeId, { hostUserId: parsed.data.hostUserId });
+  if (!loaded) {
+    const [row] = await service()<{ shared: boolean }[]>`
+      select owner_user_id is null and team_id is null as shared from app.event_types where id = ${eventTypeId}
+    `;
+    if (row?.shared && !parsed.data.hostUserId) throw invalid("This booking page is a meeting type: give hostUserId, an assigned person.");
+    throw notFound("Booking page");
+  }
   if (!loaded.active) {
     // Inactive pages have no public slots, but their owners and managers may still look.
     const visible = await asCaller(caller, async (tx) => (await tx<{ ok: boolean }[]>`select app.can_read_event_type(${eventTypeId}) as ok`)[0]?.ok);

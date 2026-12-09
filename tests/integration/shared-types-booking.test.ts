@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { connectTestDb, truncateAll } from "../helpers/db";
+import { connectTestDb, makeUser, truncateAll } from "../helpers/db";
 import { futureSlot, invitee, makeEvent, makeHost, makeTeam } from "../helpers/booking-flow-fixtures";
 import type { Sql } from "@/server/db/client";
 import { createBooking } from "@/server/booking/create";
@@ -13,6 +13,11 @@ import {
   toPublicEventType,
 } from "@/server/booking/load";
 import { BookingNotFoundError, type BookingInput } from "@/server/booking/types";
+import { loadActiveUser } from "@/server/auth/session";
+import type { Caller } from "@/server/api/context";
+import { scheduleBooking } from "@/server/api/services/bookings";
+import { availableSlots, listEventTypes } from "@/server/api/services/eventTypes";
+import { isEligibleHost, personalDefaultPage } from "@/server/home/destination";
 import { sha256Hex } from "@/server/crypto/random";
 
 let sql: Sql;
@@ -241,3 +246,44 @@ describe("team page booked with one member", () => {
     expect(await listTeamMemberEventTypes(sql, "sales", "cy", "en")).toBeNull();
   });
 });
+
+describe("meeting types elsewhere in the app", () => {
+  async function callerOf(userId: string): Promise<Caller> {
+    return { user: (await loadActiveUser(sql, userId))!, via: "api", tokenId: null, clientId: null };
+  }
+
+  it("books through the REST API with hostUserId and lists the type with a shared owner", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const jane = await makeHost(sql, { slug: "jane" });
+    const et = await sharedType();
+    await assign(et.id, jane.id);
+    const caller = await callerOf(admin.id);
+    const start = futureSlot();
+    const base = { eventTypeId: et.id, start, invitee: { name: "Pat", email: "pat@example.com", timezone: "America/Chicago" } };
+
+    await expect(scheduleBooking(caller, base)).rejects.toMatchObject({ status: 400 });
+    const booking = await scheduleBooking(caller, { ...base, hostUserId: jane.id });
+    expect(booking.id).toBeTruthy();
+    const [host] = await sql<{ user_id: string }[]>`select user_id from app.booking_hosts where booking_id = ${booking.id}`;
+    expect(host.user_id).toBe(jane.id);
+    const other = await makeHost(sql, { slug: "other" });
+    await expect(scheduleBooking(caller, { ...base, start: futureSlot(3), hostUserId: other.id })).rejects.toMatchObject({ status: 404 });
+
+    expect((await availableSlots(caller, et.id, { ...window(), from: window().from.toISOString(), to: window().to.toISOString(), hostUserId: jane.id })).length).toBeGreaterThan(0);
+    const [summary] = (await listEventTypes(caller, {})).filter((t) => t.id === et.id);
+    expect(summary).toMatchObject({ owner: { kind: "shared", id: null, slug: null }, url: null });
+  });
+
+  it("uses assigned meeting types for home routing", async () => {
+    const jane = await makeHost(sql, { slug: "jane" });
+    const et = await sharedType({ slug: "intro-call" });
+    expect(await personalDefaultPage(sql, jane.id, "en")).toBeNull();
+    await assign(et.id, jane.id);
+    expect(await personalDefaultPage(sql, jane.id, "en")).toBe("/jane/intro-call");
+    expect(await isEligibleHost(sql, et.id, jane.id)).toBe(true);
+    await sql`update app.event_type_assignments set is_active = false`;
+    expect(await personalDefaultPage(sql, jane.id, "en")).toBeNull();
+    expect(await isEligibleHost(sql, et.id, jane.id)).toBe(false);
+  });
+});
+

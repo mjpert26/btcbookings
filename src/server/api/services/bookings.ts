@@ -204,6 +204,8 @@ export async function getBooking(caller: Caller, id: string): Promise<BookingDet
 
 export const scheduleSchema = z.object({
   eventTypeId: uuid,
+  /** For a meeting type (owner kind "shared"): the assigned person to book with. Required there, ignored elsewhere. */
+  hostUserId: uuid.optional().describe("For a meeting type (owner kind shared): the assigned person to book with."),
   start: iso,
   durationMin: z.number().int().min(5).max(480).optional(),
   invitee: z.object({
@@ -249,7 +251,10 @@ export async function scheduleBooking(caller: Caller, raw: unknown): Promise<Boo
   const v = parsed.data;
   // The API is admin-only (canUseIntegrations); a Lead Id is refused for anyone else as well.
   if (v.salesforceLeadId && caller.user.role !== "admin") throw leadIdAdminOnly();
-  const loaded = await loadEventTypeById(service(), v.eventTypeId);
+  const loaded = await loadEventTypeById(service(), v.eventTypeId, { hostUserId: v.hostUserId });
+  if (!loaded && !v.hostUserId && (await isMeetingType(v.eventTypeId))) {
+    throw new ApiError(400, "invalid_request", "This booking page is a meeting type: give hostUserId, an assigned person.", { fields: { hostUserId: "required" } });
+  }
   if (!loaded || !loaded.active) throw notFound("Active booking page");
   const et = loaded.resolved.eventType;
   let bookingId: string;
@@ -284,6 +289,14 @@ export async function scheduleBooking(caller: Caller, raw: unknown): Promise<Boo
     mapBookingError(err);
   }
   return getBookingAsService(caller, bookingId!);
+}
+
+/** Whether the event type is a shared meeting type (no owner, no team). */
+async function isMeetingType(eventTypeId: string): Promise<boolean> {
+  const [r] = await service()<{ shared: boolean }[]>`
+    select owner_user_id is null and team_id is null as shared from app.event_types where id = ${eventTypeId}
+  `;
+  return r?.shared ?? false;
 }
 
 /**

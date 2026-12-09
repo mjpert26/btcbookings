@@ -112,29 +112,52 @@ export async function bookableUserByEmail(db: Db, email: string): Promise<{ id: 
 }
 
 /**
- * A user's default personal booking page: an active, listed personal event type (not a
- * variant), preferring the slugs in DEFAULT_PAGE_SLUGS in order, else the only one. Returns the
- * path in the visitor's language when possible, or null.
+ * A user's default personal booking page: an active, listed personal event type or meeting type
+ * assigned to them (assignment on; not a variant), preferring the slugs in DEFAULT_PAGE_SLUGS in
+ * order, else the only one. Returns the path in the visitor's language when possible, or null.
  */
 export async function personalDefaultPage(db: Db, userId: string, locale: Locale): Promise<string | null> {
-  const rows = await db<{ id: string; slug: string; language: string }[]>`
-    select id, slug, language from app.event_types
-    where owner_user_id = ${userId} and team_id is null and parent_event_type_id is null and is_active and is_listed
-    order by slug, language
+  const rows = await db<{ id: string; slug: string; language: string; shared: boolean }[]>`
+    select e.id, e.slug, e.language, e.owner_user_id is null as shared from app.event_types e
+    where e.team_id is null and e.parent_event_type_id is null and e.is_active and e.is_listed
+      and (
+        e.owner_user_id = ${userId}
+        or (e.owner_user_id is null and exists (
+          select 1 from app.event_type_assignments a where a.event_type_id = e.id and a.user_id = ${userId} and a.is_active
+        ))
+      )
+    order by e.slug, e.language, (e.owner_user_id is null)
   `;
-  let pick: { id: string } | undefined;
+  let pick: (typeof rows)[number] | undefined;
   for (const slug of DEFAULT_PAGE_SLUGS) {
     const matches = rows.filter((r) => r.slug === slug);
     pick = matches.find((r) => r.language === locale) ?? matches[0];
     if (pick) break;
   }
   if (!pick && rows.length === 1) pick = rows[0];
-  return pick ? eventTypePath(db, pick.id, locale) : null;
+  if (!pick) return null;
+  if (!pick.shared) return eventTypePath(db, pick.id, locale);
+  return sharedTypePath(db, pick.id, userId, locale);
+}
+
+/** A meeting type's path for one assigned person, in the visitor's language when that variant is on for them. */
+async function sharedTypePath(db: Db, eventTypeId: string, userId: string, locale: Locale): Promise<string | null> {
+  const [u] = await db<{ slug: string }[]>`select slug from app.users where id = ${userId} and is_active`;
+  if (!u) return null;
+  const [row] = await db<{ slug: string; language: string }[]>`
+    select e.slug, e.language from app.event_types e
+    join app.event_type_assignments a on a.event_type_id = e.id and a.user_id = ${userId} and a.is_active
+    where e.is_active and (e.id = ${eventTypeId} or e.parent_event_type_id = ${eventTypeId})
+    order by (e.language = ${locale}) desc, (e.id = ${eventTypeId}) desc
+    limit 1
+  `;
+  return row ? eventPath("user", u.slug, row.slug, row.language) : null;
 }
 
 /** Whether the user is an eligible host (active member, healthy calendar) of the event type. */
 export async function isEligibleHost(db: Db, eventTypeId: string, userId: string): Promise<boolean> {
-  const loaded = await loadEventTypeById(db, eventTypeId);
+  // A meeting type is loaded for the person: eligible when assigned (on) with a healthy calendar.
+  const loaded = await loadEventTypeById(db, eventTypeId, { hostUserId: userId });
   if (!loaded || !loaded.active) return false;
   const pool = await loadPool(db, loaded);
   return pool.some((h) => h.userId === userId && h.eligible);

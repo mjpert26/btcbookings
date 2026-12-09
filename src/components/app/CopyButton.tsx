@@ -1,12 +1,23 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { buttonClass, type ButtonSize, type ButtonVariant } from "@/components/ui/Button";
+import { Icon } from "@/components/ui/icons";
+import { IconSwap } from "@/components/ui/IconSwap";
+import { pulse } from "@/lib/motion";
 
-/** Copies text to the clipboard. The result is announced through a polite live region. */
+const RESET_MS = 2500;
+
+/**
+ * Copies text to the clipboard. On success the icon crossfades to a check, the label reads
+ * `copiedLabel` and the button pulses once; the result is announced through a polite live region.
+ */
 export function CopyButton({
   text,
   label = "Copy link",
+  copiedLabel = "Copied",
+  copiedMessage = "Link copied to clipboard",
+  failedMessage = "Could not copy the link",
   variant = "secondary",
   size = "sm",
   iconOnlyBelowSm = false,
@@ -15,6 +26,11 @@ export function CopyButton({
 }: {
   text: string;
   label?: string;
+  copiedLabel?: string;
+  /** Announced to screen readers after a successful copy. */
+  copiedMessage?: string;
+  /** Announced to screen readers when the clipboard is not available. */
+  failedMessage?: string;
   variant?: ButtonVariant;
   size?: ButtonSize;
   /** Below 640 px show only the icon; the label stays the accessible name. */
@@ -24,25 +40,30 @@ export function CopyButton({
   className?: string;
 }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
-  const shown = state === "copied" ? "Copied" : label;
+  const button = useRef<HTMLButtonElement>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const shown = state === "copied" ? copiedLabel : label;
+
+  useEffect(() => () => window.clearTimeout(timer.current), []);
 
   async function copy() {
     const value = text.startsWith("/") ? `${window.location.origin}${text}` : text;
     try {
       await navigator.clipboard.writeText(value);
       setState("copied");
+      pulse(button.current);
     } catch {
       setState("failed");
     }
-    window.setTimeout(() => setState("idle"), 2500);
+    // A second click restarts the countdown instead of resetting early.
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setState("idle"), RESET_MS);
   }
 
   return (
     <>
-      <button type="button" onClick={copy} className={buttonClass(variant, size, className)}>
-        <svg aria-hidden="true" viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2">
-          {state === "copied" ? <path d="M5 13l4 4L19 7" /> : <><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h10" /></>}
-        </svg>
+      <button ref={button} type="button" onClick={copy} className={buttonClass(variant, size, className)}>
+        <IconSwap swapped={state === "copied"} from={<Icon name="copy" className="size-4" strokeWidth={2} />} to={<Icon name="check" className="size-4" strokeWidth={2} />} />
         {iconOnlyBelowSm ? (
           <>
             <span className="hidden sm:inline">{shown}</span>
@@ -54,7 +75,7 @@ export function CopyButton({
         {srSuffix ? <span className="sr-only">{srSuffix}</span> : null}
       </button>
       <span className="sr-only" aria-live="polite">
-        {state === "copied" ? "Link copied to clipboard" : state === "failed" ? "Could not copy the link" : ""}
+        {state === "copied" ? copiedMessage : state === "failed" ? failedMessage : ""}
       </span>
     </>
   );

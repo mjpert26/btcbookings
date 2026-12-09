@@ -3,6 +3,7 @@
 import { useActionState } from "react";
 import { importCalendlyAction, type ImportState } from "../../_actions/import";
 import { Badge } from "@/components/ui/Badge";
+import { Spinner } from "@/components/ui/Spinner";
 
 const IDLE: ImportState = { status: "idle" };
 
@@ -37,8 +38,9 @@ export function ImportForm() {
         <button
           type="submit"
           disabled={pending}
-          className="inline-flex h-10 items-center rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-60"
+          className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-60"
         >
+          {pending ? <Spinner /> : null}
           {pending ? "Running…" : "Run import"}
         </button>
       </form>

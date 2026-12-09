@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useFormStatus } from "react-dom";
 import { useRouter } from "next/navigation";
+import { Spinner } from "@/components/ui/Spinner";
 import { impersonationBannerIntro, minutesLeftWarning, wholeMinutes } from "@/lib/impersonation";
 import type { Role } from "@/lib/permissions";
 
@@ -79,14 +81,27 @@ export function ImpersonationBanner({
           {minutesLeftWarning(minutes)}
         </p>
         <form action={returnAction} className="shrink-0">
-          <button
-            type="submit"
-            className="inline-flex h-9 shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-white px-4 text-sm font-semibold text-warning hover:bg-surface-alt focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-white"
-          >
-            Return to admin
-          </button>
+          <ReturnButton />
         </form>
       </div>
     </div>
+  );
+}
+
+/** Return to admin, with a pending state while the server action signs the admin back in. */
+function ReturnButton() {
+  const { pending } = useFormStatus();
+  return (
+    <button
+      type="submit"
+      aria-disabled={pending || undefined}
+      onClick={(e) => {
+        if (pending) e.preventDefault();
+      }}
+      className="inline-flex h-10 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-white px-4 text-sm font-semibold text-warning hover:bg-surface-alt focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-white aria-disabled:opacity-80"
+    >
+      {pending ? <Spinner /> : null}
+      Return to admin
+    </button>
   );
 }

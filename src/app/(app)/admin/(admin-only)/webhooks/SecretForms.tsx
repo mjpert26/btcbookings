@@ -1,12 +1,13 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState } from "react";
+import { CopyButton } from "@/components/app/CopyButton";
+import { Spinner } from "@/components/ui/Spinner";
 import { createWebhookAction, rotateWebhookSecretAction, type SecretState } from "../../_actions/webhooks";
 
 const IDLE: SecretState = { status: "idle" };
 
 function SecretResult({ state }: { state: SecretState }) {
-  const [copied, setCopied] = useState(false);
   if (state.status === "error") {
     return (
       <p role="alert" className="text-sm text-danger">
@@ -20,13 +21,7 @@ function SecretResult({ state }: { state: SecretState }) {
       <p className="font-semibold text-ink">{state.message}</p>
       <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
         <code className="block flex-1 overflow-x-auto rounded bg-surface-alt px-3 py-2 font-mono text-xs">{state.secret}</code>
-        <button
-          type="button"
-          onClick={() => navigator.clipboard.writeText(state.secret!).then(() => setCopied(true))}
-          className="h-9 rounded-lg border border-border px-3 text-sm font-semibold hover:bg-surface-alt"
-        >
-          {copied ? "Copied" : "Copy"}
-        </button>
+        <CopyButton text={state.secret} label="Copy" size="md" copiedMessage="Signing secret copied to clipboard" failedMessage="Could not copy the signing secret" />
       </div>
     </div>
   );
@@ -80,7 +75,8 @@ export function NewWebhookForm({
             ))}
           </div>
         </fieldset>
-        <button type="submit" disabled={pending} className="h-10 rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-60">
+        <button type="submit" disabled={pending} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-60">
+          {pending ? <Spinner /> : null}
           {pending ? "Adding…" : "Add webhook"}
         </button>
       </form>
@@ -95,7 +91,8 @@ export function RotateSecretButton({ id }: { id: string }) {
     <div className="space-y-2">
       <form action={action}>
         <input type="hidden" name="id" value={id} />
-        <button type="submit" disabled={pending} className="h-8 rounded-lg border border-border px-3 text-xs font-semibold hover:bg-surface-alt disabled:opacity-60">
+        <button type="submit" disabled={pending} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-border px-3 text-xs font-semibold hover:bg-surface-alt disabled:opacity-60">
+          {pending ? <Spinner className="size-3.5" /> : null}
           {pending ? "Rotating…" : "Rotate secret"}
         </button>
       </form>

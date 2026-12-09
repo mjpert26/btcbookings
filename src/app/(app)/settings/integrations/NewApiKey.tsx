@@ -1,6 +1,8 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState } from "react";
+import { CopyButton } from "@/components/app/CopyButton";
+import { Spinner } from "@/components/ui/Spinner";
 import { IMPERSONATION_BLOCKED } from "@/lib/impersonation";
 import { createApiKeyAction, type NewKeyState } from "../../settings/_actions";
 
@@ -9,7 +11,6 @@ const IDLE: NewKeyState = { status: "idle" };
 /** Creates an API key. `blocked` disables the form while an admin is signed in as the user. */
 export function NewApiKey({ blocked = false }: { blocked?: boolean }) {
   const [state, action, pending] = useActionState(createApiKeyAction, IDLE);
-  const [copied, setCopied] = useState(false);
   return (
     <div className="space-y-4">
       <form action={action} className="flex flex-col gap-3 sm:flex-row sm:items-end">
@@ -35,8 +36,9 @@ export function NewApiKey({ blocked = false }: { blocked?: boolean }) {
         <button
           type="submit"
           disabled={pending || blocked}
-          className="h-10 rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-60"
+          className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-60"
         >
+          {pending ? <Spinner /> : null}
           {pending ? "Creating…" : "Create API key"}
         </button>
       </form>
@@ -51,13 +53,7 @@ export function NewApiKey({ blocked = false }: { blocked?: boolean }) {
           <p className="font-semibold text-ink">{state.message}</p>
           <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
             <code className="block flex-1 overflow-x-auto rounded bg-surface-alt px-3 py-2 font-mono text-xs">{state.key}</code>
-            <button
-              type="button"
-              onClick={() => navigator.clipboard.writeText(state.key!).then(() => setCopied(true))}
-              className="h-9 rounded-lg border border-border px-3 text-sm font-semibold hover:bg-surface-alt"
-            >
-              {copied ? "Copied" : "Copy"}
-            </button>
+            <CopyButton text={state.key} label="Copy" size="md" copiedMessage="API key copied to clipboard" failedMessage="Could not copy the API key" />
           </div>
         </div>
       ) : null}

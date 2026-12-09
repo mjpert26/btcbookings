@@ -49,6 +49,9 @@
   --radius-card: var(--btc-radius-card);
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   --font-heading: var(--font-montserrat), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  /* Motion: things entering ease out (ease-enter); things leaving ease in, faster (ease-exit). */
+  --ease-enter: cubic-bezier(0.2, 0, 0, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
 }
 
 /* Base element styles live in the base layer so Tailwind utilities can override them. */
@@ -82,6 +85,84 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/*
+ * Interaction motion (see src/lib/motion.ts). Transform, opacity and filter only, under 300 ms;
+ * the reduced-motion rule above shortens them to an instant change.
+ */
+
+/* Modal dialogs (Dialog): the panel rises and scales in from 96 %; the backdrop fades in. */
+@keyframes btc-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+}
+@keyframes btc-backdrop-in {
+  from {
+    opacity: 0;
+  }
+}
+.btc-dialog[open] {
+  animation: btc-dialog-in 220ms var(--ease-enter) both;
+}
+.btc-dialog[open]::backdrop {
+  animation: btc-backdrop-in 220ms var(--ease-enter) both;
+}
+
+/* Menus (Menu): the panel fades in and settles from 97 % each time it is shown. */
+@keyframes btc-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+.btc-menu:not([hidden]) {
+  transform-origin: top;
+  animation: btc-menu-in 140ms var(--ease-enter) both;
+}
+
+/* Toasts slide up a little and fade in. */
+@keyframes btc-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+.btc-toast-in {
+  animation: btc-toast-in 240ms var(--ease-enter) both;
+}
+
+/*
+ * Loading skeletons (loading.tsx). They stay invisible for the first 150 ms, so a fast navigation
+ * never flashes a loader, then fade in and shimmer gently.
+ */
+@keyframes btc-skeleton-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes btc-skeleton-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+.btc-skeleton {
+  animation: btc-skeleton-in 200ms 150ms var(--ease-enter) both;
+}
+.btc-skeleton-block {
+  border-radius: 0.5rem;
+  background-color: rgb(11 61 102 / 0.08);
+  animation: btc-skeleton-pulse 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .btc-skeleton-block {
+    animation: none !important;
   }
 }
 

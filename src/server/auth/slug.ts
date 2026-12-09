@@ -11,11 +11,17 @@ export function slugify(input: string): string {
   return s || "user";
 }
 
-// Paths that would collide with app routes at the root level.
+/**
+ * Words that can never be a person or team slug: top-level routes (src/app), locale codes and a
+ * few words kept for future pages. People and teams share the top-level namespace (/{slug}).
+ * Keep in sync with app.slug_is_reserved() (migration 20261209140000); a unit test compares them.
+ */
 export const RESERVED_SLUGS = new Set([
-  "api", "admin", "dashboard", "login", "logout", "t", "b", "_next", "static", "public", "settings",
-  "auth", "es", "en", "favicon-ico", "robots-txt", "sitemap-xml", "help", "support", "team", "teams",
-  "book", "booking", "bookings", "embed", "health", "status",
+  "_next", "about", "admin", "api", "auth", "availability", "b", "book", "booking", "bookings",
+  "dashboard", "embed", "en", "es", "event-types", "favicon", "favicon-ico", "health", "help",
+  "icon", "icon-png", "login", "logout", "manifest", "mcp", "not-found", "oauth", "public",
+  "robots", "robots-txt", "settings", "sitemap", "sitemap-xml", "static", "status", "support",
+  "t", "team", "teams", "well-known",
 ]);
 
 export function isReservedSlug(slug: string): boolean {

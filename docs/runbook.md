@@ -15,7 +15,7 @@ select attempt_no, response_code, error, created_at from app.job_attempts where 
 select source, route, error_name, message, occurrences, last_seen_at from app.error_log where resolved_at is null order by last_seen_at desc limit 50;
 ```
 
-Contents: [Launch cutover](#launch-cutover), [Applying migrations](#applying-migrations-that-lock-busy-tables), [Launch APIs release](#launch-apis-release-host-swap-salesforce-owner-sync-no-shows) (switches, migrations, order, rollback, host swap, owner sync, no-shows), [Monitoring](#monitoring), [Offboarding](#offboarding), [Sign in as](#sign-in-as-support), [Blocking time (agents)](#blocking-time-agents), [Booking pages for reps](#booking-pages-for-reps), [Promoting a user to admin](#promoting-a-user-to-admin), [Rollback](#rollback), [Restore](#restore), then incident procedures, including [All-day Outlook events on the wrong day](#all-day-outlook-events-on-the-wrong-day).
+Contents: [Launch cutover](#launch-cutover), [Applying migrations](#applying-migrations-that-lock-busy-tables), [Launch APIs release](#launch-apis-release-host-swap-salesforce-owner-sync-no-shows) (switches, migrations, order, rollback, verification script, host swap, owner sync, no-shows), [Monitoring](#monitoring), [Offboarding](#offboarding), [Sign in as](#sign-in-as-support), [Blocking time (agents)](#blocking-time-agents), [Booking pages for reps](#booking-pages-for-reps), [Promoting a user to admin](#promoting-a-user-to-admin), [Rollback](#rollback), [Restore](#restore), then incident procedures, including [All-day Outlook events on the wrong day](#all-day-outlook-events-on-the-wrong-day).
 
 ---
 
@@ -266,6 +266,21 @@ Leave Lead Create and Lead Actions inactive and all three switches off. The rele
    ```
 
    Retry the `email_send` rows with **Retry** in the "Dead jobs, last 7 days" list on `/admin` (see [Admin overview](#admin-overview); audited as `job.retry`). The list shows the 25 newest, so retry and reload until the query above is empty. The app has no retry for `slack_dm_send`: that button and `app.retry_dead_job` accept `graph_event_upsert`, `graph_event_delete` and `email_send` only. Decide per booking whether a late Slack message to the host or rep is still useful; if it is, ask an engineer to re-queue it, and do not edit `app.jobs` by hand.
+
+### Verifying the release with the script
+
+`scripts/verify-launch-apis.ts` checks the release without writing anything: that the launch migrations are recorded, the new tables, columns, views, indexes, functions and triggers exist with row-level security on, the switches are at their deploy values, no lane job is dead and no circuit breaker is open, and (with `BASE_URL`) that the API, MCP and cron routes answer as specified. Run it from the repository root:
+
+```bash
+DATABASE_URL=... pnpm exec tsx scripts/verify-launch-apis.ts
+DATABASE_URL=... BASE_URL=... ADMIN_API_KEY=... pnpm exec tsx scripts/verify-launch-apis.ts
+```
+
+- `DATABASE_URL` (required): the database to check. All database checks run in one transaction set to read only, with SELECT statements only. Migrations are read from `supabase_migrations.schema_migrations` when that table exists (production), else `public.app_migrations` (local databases), else the check prints SKIP.
+- `BASE_URL` (optional): the origin of the deployment, for example `https://scheduler.example.com`. Without it the HTTP checks print SKIP. The HTTP checks use GET requests, plus one POST to a random booking id that the API answers with 404 before it changes anything.
+- `ADMIN_API_KEY` (required with `BASE_URL`): the API key of an admin. It is sent as a Bearer token and never printed. Keep both values in the environment, not on the command line or in a file that is committed.
+- Output: one `PASS`, `FAIL` or `SKIP` line per check, then a summary line (`N passed, N failed, N skipped`). It prints counts and names of schema objects, never row contents, tokens, keys or connection strings.
+- Exit code: `1` when any check fails, otherwise `0`. A SKIP does not fail the run, so read the SKIP lines: a skipped HTTP check means the API was not checked. Switch values set in Vercel instead of Admin > Settings are not visible to it; confirm those in the Vercel project settings.
 
 ### Host swap and Salesforce owner sync
 

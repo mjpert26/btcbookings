@@ -19,7 +19,8 @@ export class LoginPendingLink extends LoginRejected {}
 async function uniqueSlug(tx: Tx, base: string): Promise<string> {
   let candidate = isReservedSlug(base) ? `${base}-btc` : base;
   for (let i = 2; i < 200; i++) {
-    const [taken] = await tx`select 1 from app.users where slug = ${candidate}`;
+    // People and teams share one address namespace.
+    const [taken] = await tx`select 1 from app.users where slug = ${candidate} union all select 1 from app.teams where slug = ${candidate}`;
     if (!taken) return candidate;
     candidate = `${base.slice(0, 56)}-${i}`;
   }

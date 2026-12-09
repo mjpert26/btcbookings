@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { service, withUser, type Tx } from "@/server/db/client";
 import { writeAudit, writeAuditDiff } from "@/server/audit";
+import { isReservedSlug } from "@/server/auth/slug";
 import { allowedEmailDomains, env } from "@/server/env";
 import { integrationSettings } from "@/server/settings/integrations";
 import { NONCE_HEADER, signRequest } from "@/server/crypto/hmac";
@@ -448,10 +449,14 @@ export async function createTeam(actor: Actor, input: CreateTeamInput): Promise<
   const parsed = createTeamSchema.safeParse(input);
   if (!parsed.success) throw new SyncAdminError("invalid", parsed.error.issues.map((i) => i.message).join("; "));
   const t = parsed.data;
+  if (isReservedSlug(t.slug)) throw new SyncAdminError("invalid", `/${t.slug} is reserved for the app; choose another slug`);
   const id = randomUUID();
   try {
     await withUser(actor, async (tx) => {
       await requireAdmin(tx);
+      // People and teams share one address namespace (/{slug}).
+      const [person] = await tx<{ name: string }[]>`select name from app.users where slug = ${t.slug}`;
+      if (person) throw new SyncAdminError("conflict", `a person already uses the address /${t.slug}; choose another slug`);
       await tx`
         insert into app.teams (id, name, slug, description, membership_source)
         values (${id}, ${t.name}, ${t.slug}, ${t.description}, ${t.membershipSource})
@@ -465,7 +470,10 @@ export async function createTeam(actor: Actor, input: CreateTeamInput): Promise<
       });
     });
   } catch (err) {
-    if ((err as { code?: string }).code === "23505") throw new SyncAdminError("conflict", "a team with that slug already exists");
+    if ((err as { code?: string }).code === "23505") {
+      const person = String((err as Error).message).includes("a person uses");
+      throw new SyncAdminError("conflict", person ? `a person already uses the address /${t.slug}; choose another slug` : "a team with that slug already exists");
+    }
     throw err;
   }
   return { id, slug: t.slug };

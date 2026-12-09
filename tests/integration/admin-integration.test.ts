@@ -233,6 +233,19 @@ describe("createTeam", () => {
     expect(await count("select count(*) as n from app.audit_log where action = 'team.create'")).toBe(1);
     await expect(createTeam(admin, { name: "Ops 2", slug: "ops" })).rejects.toMatchObject({ code: "conflict" });
   });
+
+  it("refuses a slug a person uses or the app reserves, with a clear message", async () => {
+    const { admin } = await actors();
+    const person = await makeUser(sql);
+    await sql`update app.users set slug = 'jane-doe' where id = ${person.id}`;
+    await expect(createTeam(admin, { name: "Jane", slug: "jane-doe" })).rejects.toMatchObject({
+      code: "conflict",
+      message: "a person already uses the address /jane-doe; choose another slug",
+    });
+    for (const reserved of ["admin", "event-types", "t", "es"]) {
+      await expect(createTeam(admin, { name: "R", slug: reserved })).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("reserved") });
+    }
+  });
 });
 
 describe("disconnectCalendar", () => {

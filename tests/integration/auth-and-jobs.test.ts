@@ -64,6 +64,13 @@ describe("first login", () => {
     expect(audit.map((r) => r.action)).toContain("user.created");
   });
 
+  it("skips slugs a team uses (people and teams share one namespace)", async () => {
+    await sql`insert into app.teams (name, slug) values ('Mike team', 'mike-perticone')`;
+    const id = await completeLogin(claims("one@bigthinkcapital.com"), tokens());
+    const [u] = await sql`select slug from app.users where id = ${id}`;
+    expect(u.slug).toBe("mike-perticone-2");
+  });
+
   it("rejects other domains and missing refresh tokens", async () => {
     await expect(completeLogin(claims("x@gmail.com"), tokens())).rejects.toBeInstanceOf(LoginRejected);
     await expect(completeLogin(claims("x@bigthinkcapital.com"), tokens({ refreshToken: null }))).rejects.toBeInstanceOf(LoginRejected);

@@ -199,7 +199,10 @@ export async function createUser(caller: Caller, raw: unknown): Promise<UserSumm
     const [exists] = await tx`select 1 from app.users where email = ${v.email}`;
     if (exists) throw new ApiError(409, "conflict", "A user with this email already exists.");
     let slug = slugify(v.name || v.email.split("@")[0]);
-    for (let i = 2; isReservedSlug(slug) || (await tx`select 1 from app.users where slug = ${slug}`).length; i++) slug = `${slugify(v.name).slice(0, 58)}-${i}`;
+    // People and teams share one address namespace.
+    for (let i = 2; isReservedSlug(slug) || (await tx`select 1 from app.users where slug = ${slug} union all select 1 from app.teams where slug = ${slug}`).length; i++) {
+      slug = `${slugify(v.name).slice(0, 58)}-${i}`;
+    }
     const [row] = await tx<{ id: string }[]>`
       insert into app.users (email, name, slug, timezone, role) values (${v.email}, ${v.name}, ${slug}, ${v.timezone}, ${v.role}) returning id
     `;

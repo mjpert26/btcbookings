@@ -235,6 +235,7 @@ async function runImport(tx: Tx, snap: CalendlySnapshot, report: ImportReport, w
     eventSlugs.set(key, (eventSlugs.get(key) ?? new Set()).add(t.slug));
   }
 
+  const namespace = new Set([...users.map((u) => u.slug), ...teams.map((t) => t.slug)]);
   const ctx: Ctx = {
     tx,
     warn,
@@ -245,8 +246,9 @@ async function runImport(tx: Tx, snap: CalendlySnapshot, report: ImportReport, w
     usersByRef: new Map(
       users.filter((u) => u.import_ref).map((u) => [u.import_ref!, { id: u.id, email: u.email.toLowerCase(), timezone: u.timezone, dormant: u.dormant }]),
     ),
-    userSlugs: new Set(users.map((u) => u.slug)),
-    teamSlugs: new Set(teams.map((t) => t.slug)),
+    // People and teams share one address namespace, so both allocate from one set.
+    userSlugs: namespace,
+    teamSlugs: namespace,
     teamsByRef: new Map(teams.filter((t) => t.import_ref).map((t) => [t.import_ref!, t.id])),
     teams: new Map(),
     members: new Map(),
@@ -422,7 +424,7 @@ async function importTeams(ctx: Ctx, types: CalendlyEventType[]): Promise<void> 
     if (teamId) {
       ctx.report.teams.existing++;
     } else {
-      const slug = allocate(ctx.teamSlugs, safeSlug(urlSegments(teamTypes[0].scheduling_url).owner, safeSlug(name, "team")));
+      const slug = allocate(ctx.teamSlugs, safeSlug(urlSegments(teamTypes[0].scheduling_url).owner, safeSlug(name, "team")), isReservedSlug);
       const [row] = await tx<{ id: string }[]>`
         insert into app.teams (name, slug, membership_source, import_source, import_ref)
         values (${name}, ${slug}, 'manual', ${IMPORT_SOURCE}, ${teamUri})

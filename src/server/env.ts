@@ -130,6 +130,9 @@ const schema = z.object({
   // "BTC Scheduler - SF Lead Actions" (owner sync, rep no-show reads and Tasks). Same base URL
   // and signing secret as the lead workflow.
   N8N_LEAD_ACTION_WEBHOOK_PATH: z.string().default("/webhook/btc-scheduler/lead-action"),
+  // "BTC Scheduler - SF User Headshots" (read-only list of active Salesforce users and their
+  // headshot URLs, n8n/sf-user-headshots.json). Same base URL and signing secret.
+  N8N_HEADSHOT_WEBHOOK_PATH: z.string().default("/webhook/btc-scheduler/user-headshots"),
   N8N_SIGNING_SECRET: rules.N8N_SIGNING_SECRET.optional(),
   // Account-manager lookup for the public home page (n8n workflow "BTC Scheduler - Account
   // Manager Lookup"). The app sends N8N_LOOKUP_TOKEN as a bearer token; without it the home

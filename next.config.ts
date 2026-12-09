@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 import createNextIntlPlugin from "next-intl/plugin";
+import { REMOTE_IMAGE_SOURCES } from "./src/lib/image-hosts";
 
 const withNextIntl = createNextIntlPlugin("./src/i18n/request.ts");
 
@@ -15,7 +16,8 @@ const securityHeaders = [
       "default-src 'self'",
       "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com",
       "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' data: blob: https://*.supabase.co",
+      // Remote image hosts are listed once, in src/lib/image-hosts.ts (shared with the headshot sync).
+      ["img-src 'self' data: blob:", ...REMOTE_IMAGE_SOURCES].join(" "),
       "font-src 'self' data:",
       "connect-src 'self'",
       "frame-src https://challenges.cloudflare.com",

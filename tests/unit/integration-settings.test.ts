@@ -82,7 +82,7 @@ describe("integration settings catalog", () => {
   });
 
   it("never manages bootstrap secrets or the URLs the app sends signed requests to", () => {
-    for (const name of ["DATABASE_URL", "TOKEN_ENCRYPTION_KEYS", "TOKEN_ENCRYPTION_ACTIVE_KID", "ENTRA_CLIENT_SECRET", "CRON_SECRET", "IP_HASH_SALT", "APP_BASE_URL", "MCP_BASE_URL", "ADMIN_EMAILS", "ALLOWED_EMAIL_DOMAINS", "N8N_BASE_URL", "N8N_LEAD_WEBHOOK_PATH", "N8N_LEAD_ACTION_WEBHOOK_PATH", "N8N_LOOKUP_WEBHOOK_PATH"]) {
+    for (const name of ["DATABASE_URL", "TOKEN_ENCRYPTION_KEYS", "TOKEN_ENCRYPTION_ACTIVE_KID", "ENTRA_CLIENT_SECRET", "CRON_SECRET", "IP_HASH_SALT", "APP_BASE_URL", "MCP_BASE_URL", "ADMIN_EMAILS", "ALLOWED_EMAIL_DOMAINS", "N8N_BASE_URL", "N8N_LEAD_WEBHOOK_PATH", "N8N_LEAD_ACTION_WEBHOOK_PATH", "N8N_LOOKUP_WEBHOOK_PATH", "N8N_HEADSHOT_WEBHOOK_PATH"]) {
       expect(isManagedKey(name)).toBe(false);
     }
     const managed = new Set<string>(MANAGED_KEYS);

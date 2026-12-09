@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { ActionButton } from "@/components/app/ActionButton";
 import { formatRelative } from "@/lib/format";
-import { decideLinkRequestAction } from "../../_actions/users";
+import { decideLinkRequestAction, syncHeadshotsAction } from "../../_actions/users";
 import { listPendingLinkRequests } from "@/server/auth/link-requests";
 import { upcomingHostedBookings } from "@/server/auth/admin";
 import { salesforceUserLinks } from "@/server/salesforce/user-links";
@@ -86,7 +86,15 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
 
   return (
     <>
-      <PageHeader title="Users" description="Roles, Outlook connections and access for everyone who signs in." />
+      <PageHeader
+        title="Users"
+        description="Roles, Outlook connections and access for everyone who signs in. Photos are copied from Salesforce every day."
+        actions={
+          <ActionButton action={syncHeadshotsAction} variant="secondary" pendingLabel="Syncing headshots…">
+            Sync headshots now
+          </ActionButton>
+        }
+      />
       {linkRequests.length ? (
         <Card className="mb-6">
           <CardHeader

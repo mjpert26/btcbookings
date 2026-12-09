@@ -429,7 +429,12 @@ describe(`migration ${MIGRATION}`, () => {
     // The default before this migration was email only.
     expect((await rows()).find((r) => r.slug === "a-default")!.merchant_reminder_channels).toEqual(["email"]);
     // Let updated_at of changed rows move.
-    await db`update app.event_types set updated_at = now() - interval '1 day'`;
+    // The touch trigger would reset updated_at to now(), so it is bypassed for this setup step;
+    // otherwise a fast run can see the same millisecond before and after the migration.
+    await db.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update app.event_types set updated_at = now() - interval '1 day'`;
+    });
     const before = await rows();
 
     await db.unsafe(migrationSql());

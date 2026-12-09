@@ -162,6 +162,7 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
           : tx`(
               et.owner_user_id = ${user.id}
               or (et.team_id is not null and ${teamVisibleTo(tx, user)})
+              or (et.owner_user_id is null and et.team_id is null and app.is_assigned_to_event_type(et.id))
               or exists (
                 select 1 from app.booking_hosts vh join app.bookings vb on vb.id = vh.booking_id
                 where vh.user_id = ${user.id} and vb.event_type_id = et.id

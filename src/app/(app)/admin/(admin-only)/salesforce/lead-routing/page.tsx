@@ -96,6 +96,8 @@ export default async function LeadRoutingPage() {
     left join app.event_type_sf_settings par
       on par.event_type_id = et.parent_event_type_id
      and not (${SF_SETTINGS_OVERRIDE_KEY} = any (et.overrides))
+    -- Personal pages merged into a meeting type are history.
+    where et.merged_into_event_type_id is null
     order by coalesce(t.name, u.name), et.name, et.language
   `,
   }));
@@ -174,7 +176,7 @@ export default async function LeadRoutingPage() {
                       ) : null}
                       {inherited ? <div className="text-xs text-muted">Inherits from parent</div> : null}
                     </TD>
-                    <TD>{r.team_name ? `Team: ${r.team_name}` : (r.owner_name ?? "")}</TD>
+                    <TD>{r.team_name ? `Team: ${r.team_name}` : (r.owner_name ?? "Meeting type")}</TD>
                     <TD>{r.create_sf_lead ? <Badge tone="success">On</Badge> : <Badge>Off</Badge>}</TD>
                     <TD>
                       {r.lead_mode ? (LEAD_MODE_LABEL[r.lead_mode] ?? r.lead_mode) : <span className="text-muted">Default</span>}

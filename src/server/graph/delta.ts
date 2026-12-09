@@ -324,14 +324,24 @@ async function detectConflicts(
   return actions;
 }
 
-/** Team event types use the team's policy; individual ones use the owner's user_settings. */
+/**
+ * Team event types use the team's policy; individual ones use the owner's user_settings, and
+ * meeting types (no owner, no team) the booking's primary host's.
+ */
 async function conflictPolicyFor(tx: Tx, bookingId: string): Promise<"auto_cancel" | "flag"> {
   const [row] = await tx<{ policy: "auto_cancel" | "flag" | null }[]>`
     select coalesce(t.outlook_conflict_policy, us.outlook_conflict_policy) as policy
     from app.bookings b
     join app.event_types et on et.id = b.event_type_id
     left join app.teams t on t.id = et.team_id
-    left join app.user_settings us on us.user_id = et.owner_user_id
+    left join app.user_settings us on us.user_id = coalesce(
+      et.owner_user_id,
+      case when et.team_id is null then (
+        select bh.user_id from app.booking_hosts bh
+        where bh.booking_id = b.id and bh.role = 'primary'
+        order by bh.active desc, bh.assigned_at desc nulls last limit 1
+      ) end
+    )
     where b.id = ${bookingId}
   `;
   return row?.policy ?? "flag";

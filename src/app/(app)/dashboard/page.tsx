@@ -54,7 +54,12 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
         (select count(*)::int from app.bookings b
            join app.booking_hosts bh on bh.booking_id = b.id and bh.user_id = ${user.id} and bh.active
            where b.status = 'flagged' and b.start_at >= now()) as flagged,
-        (select count(*)::int from app.event_types where owner_user_id = ${user.id} and is_active) as event_types
+        (select count(*)::int from app.event_types e where e.is_active and (
+           e.owner_user_id = ${user.id}
+           or (e.owner_user_id is null and e.team_id is null and exists (
+             select 1 from app.event_type_assignments a where a.event_type_id = e.id and a.user_id = ${user.id} and a.is_active
+           ))
+         )) as event_types
     `;
     const [calendar] = await tx<{ status: string; last_synced_at: Date | null; last_error: string | null; broken_at: Date | null }[]>`
       select status, last_synced_at, last_error, broken_at from app.calendar_connections where user_id = ${user.id}

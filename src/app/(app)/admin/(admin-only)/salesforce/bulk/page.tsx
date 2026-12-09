@@ -21,6 +21,7 @@ export default async function BulkSfSettingsPage() {
     const owners = await tx<{ id: string; name: string; pages: number }[]>`
       select u.id, u.name, count(*)::int as pages
       from app.event_types et join app.users u on u.id = et.owner_user_id
+      where et.merged_into_event_type_id is null
       group by u.id, u.name
       order by u.name, u.id
     `;

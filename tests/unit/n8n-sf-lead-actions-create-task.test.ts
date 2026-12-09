@@ -131,6 +131,18 @@ describe("n8n/sf-lead-actions.json: create_task", () => {
     expect(JSON.parse(redis.store.get(KEY)!)).toMatchObject({ status: "skipped", reason: "converted_lead" });
   });
 
+  it("answers existing for this booking's Task even when the Lead has been converted since", async () => {
+    // The Task was created, the Redis record was lost and the Lead was converted before the re-send.
+    const converted = { "Read Lead For Task": rows([leadRow({ IsConverted: true })]) };
+    const open = await ask({ ...converted, "Find Existing Task": rows([{ Id: "00THp00000EarlyAAA", Subject: OPEN }]) });
+    expect(open.body).toMatchObject({ status: "existing", taskId: "00THp00000EarlyAAA", cleared: false, reason: null });
+    expect(open.insert).toBeUndefined();
+    expect(JSON.parse(open.redis.store.get(KEY)!)).toMatchObject({ status: "existing", taskId: "00THp00000EarlyAAA" });
+    const cleared = await ask({ ...converted, "Find Existing Task": rows([{ Id: "00THp00000EarlyAAA", Subject: CLEARED }]) });
+    expect(cleared.body).toMatchObject({ status: "existing", taskId: "00THp00000EarlyAAA", cleared: true });
+    expect(cleared.insert).toBeUndefined();
+  });
+
   it("refuses a Lead that no longer exists, without a write", async () => {
     for (const lead of [rows([]), rows([leadRow({ IsDeleted: true })])]) {
       const { run, body, insert, redis } = await ask({ "Read Lead For Task": lead });

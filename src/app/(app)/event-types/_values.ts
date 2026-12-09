@@ -61,7 +61,7 @@ export const NEW_EVENT_TYPE: EventTypeValues = {
   descriptionEs: "",
   durations: [30],
   defaultDuration: 30,
-  locationType: "teams",
+  locationType: "phone",
   locationDetail: "",
   scheduleId: "",
   bufferBefore: 0,

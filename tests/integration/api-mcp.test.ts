@@ -255,8 +255,19 @@ describe("MCP server", () => {
     expect(booked.result.isError).toBe(false);
     expect(booked.result.structuredContent.createdVia).toBe("mcp");
 
+    // A phone call page with no number set needs the invitee phone.
+    const evPhone = await makeEvent(sql, { userId: a.id }, { locationType: "phone" });
+    const phoneArgs = { eventTypeId: evPhone.id, start: futureSlot(4), invitee: { name: "Merchant", email: "merchant2@example.com", timezone: "America/New_York" } };
+    const refused = (await rpcAs(a.id, "tools/call", { name: "schedule_meeting", arguments: phoneArgs })).body as { result: { isError: boolean } };
+    expect(refused.result.isError).toBe(true);
+    const withPhone = (await rpcAs(a.id, "tools/call", {
+      name: "schedule_meeting",
+      arguments: { ...phoneArgs, invitee: { ...phoneArgs.invitee, phone: "(212) 555-0142" } },
+    })).body as { result: { isError: boolean; structuredContent: { id: string } } };
+    expect(withPhone.result.isError).toBe(false);
+
     const list = (await rpcAs(a.id, "tools/call", { name: "list_bookings", arguments: {} })).body as { result: { structuredContent: { result: { id: string }[] } } };
-    expect(list.result.structuredContent.result.map((x) => x.id)).toEqual([booked.result.structuredContent.id]);
+    expect(list.result.structuredContent.result.map((x) => x.id)).toEqual(expect.arrayContaining([booked.result.structuredContent.id, withPhone.result.structuredContent.id]));
   });
 });
 
@@ -356,6 +367,23 @@ describe("REST API", () => {
     const [consent] = await sql<{ sms_consent_at: Date | null }[]>`select sms_consent_at from app.bookings where id = ${bookedData.id}`;
     expect(consent.sms_consent_at).toBeInstanceOf(Date);
 
+    // The page defaults to a phone call with no number set, so the invitee phone is required.
+    const noPhone = await bookingsPOST(
+      req("/api/v1/bookings", {
+        method: "POST",
+        token: key,
+        body: JSON.stringify({
+          eventTypeId: page.id,
+          start: futureSlot(2, 16),
+          invitee: { name: "N", email: "n@example.com", timezone: "America/New_York" },
+          answers: { company: "Acme" },
+        }),
+      }),
+      ctx({}),
+    );
+    expect(noPhone.status).toBe(400);
+    expect(JSON.stringify(await noPhone.json())).toContain("phone");
+
     // An idempotency key replays the same booking instead of failing validation or double-booking.
     const withKey = () =>
       bookingsPOST(
@@ -365,7 +393,7 @@ describe("REST API", () => {
           body: JSON.stringify({
             eventTypeId: page.id,
             start: futureSlot(3),
-            invitee: { name: "N", email: "n@example.com", timezone: "America/New_York" },
+            invitee: { name: "N", email: "n@example.com", phone: "(212) 555-0142", timezone: "America/New_York" },
             answers: { company: "Acme" },
             idempotencyKey: "crm:order/42 retry",
           }),

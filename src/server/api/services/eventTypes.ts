@@ -258,7 +258,7 @@ export const createEventTypeSchema = z
     description: fields.description.default({}),
     durations: fields.durations.default([30]),
     defaultDuration: fields.defaultDuration.optional(),
-    locationType: fields.locationType.default("teams"),
+    locationType: fields.locationType.default("phone"),
     locationDetail: fields.locationDetail.default(null),
     scheduleId: fields.scheduleId.default(null),
     bufferBeforeMin: fields.bufferBeforeMin.default(0),

@@ -1,7 +1,7 @@
 import "server-only";
 import type { Db } from "@/server/db/client";
 import type { Locale } from "@/i18n/locales";
-import { eventPath, loadEventTypeById, loadPool } from "@/server/booking/load";
+import { bookable, eventPath, loadEventTypeById, loadPool } from "@/server/booking/load";
 import { DEFAULT_EXCLUDED_OWNER_EMAILS, DEFAULT_PAGE_SLUGS } from "@/lib/home-routing";
 import type { RouteDecision } from "@/server/home/decide";
 
@@ -66,7 +66,7 @@ async function ownerOf(db: Db, row: EventRow): Promise<{ kind: "user" | "team"; 
     return u ? { kind: "user", slug: u.slug } : null;
   }
   if (row.team_id) {
-    const [t] = await db<{ slug: string }[]>`select slug from app.teams where id = ${row.team_id}`;
+    const [t] = await db<{ slug: string }[]>`select slug from app.teams where id = ${row.team_id} and archived_at is null`;
     return t ? { kind: "team", slug: t.slug } : null;
   }
   return null;
@@ -158,7 +158,7 @@ async function sharedTypePath(db: Db, eventTypeId: string, userId: string, local
 export async function isEligibleHost(db: Db, eventTypeId: string, userId: string): Promise<boolean> {
   // A meeting type is loaded for the person: eligible when assigned (on) with a healthy calendar.
   const loaded = await loadEventTypeById(db, eventTypeId, { hostUserId: userId });
-  if (!loaded || !loaded.active) return false;
+  if (!loaded || !bookable(loaded)) return false;
   const pool = await loadPool(db, loaded);
   return pool.some((h) => h.userId === userId && h.eligible);
 }

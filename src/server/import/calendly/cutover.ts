@@ -62,10 +62,11 @@ async function assertAdmin(tx: Tx): Promise<void> {
   if (!r?.ok) throw new CutoverForbiddenError();
 }
 
-/** Pages that may go live: active in Calendly, and (for team pages) with hosts to offer. */
+/** Pages that may go live: active in Calendly, not archived, and (for team pages) with hosts to offer. */
 function eligible(tx: Tx) {
   return tx`
     coalesce((et.import_meta ->> 'active')::boolean, false)
+    and et.archived_at is null
     and not (
       coalesce((et.import_meta ->> 'needsHosts')::boolean, false)
       and not exists (select 1 from app.event_type_hosts h where h.event_type_id = et.id)

@@ -18,10 +18,11 @@ import { Input } from "@/components/ui/Field";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Notice } from "@/components/ui/Toast";
 import { ActionButton } from "@/components/app/ActionButton";
+import { ConfirmAction } from "@/components/app/ConfirmAction";
 import { formatDateTime } from "@/lib/format";
 import { MemberEditDialog, MemberRemoveButton, MemberStatusButton } from "./MemberControls";
 import { AddAdminForm, AddMemberForm, TeamSettingsForm } from "./TeamForms";
-import { addMemberAction, addTeamAdminAction, removeMemberAction, removeTeamAdminAction, saveTeamSettingsAction, setMemberStatusAction, updateMemberAction } from "../_actions";
+import { addMemberAction, addTeamAdminAction, archiveTeamAction, removeMemberAction, removeTeamAdminAction, restoreTeamAction, saveTeamSettingsAction, setMemberStatusAction, updateMemberAction } from "../_actions";
 
 export const metadata: Metadata = { title: "Team" };
 
@@ -37,6 +38,7 @@ type Team = {
   last_synced_at: Date | null;
   sync_health: string;
   is_team_admin: boolean;
+  archived_at: Date | null;
 };
 
 type Member = {
@@ -78,12 +80,13 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
     if (!(await canViewTeam(tx, user, id))) return null;
     const [team] = await tx<Team[]>`
       select id, name, slug, description, membership_source, outlook_conflict_policy, removal_policy,
-             mass_removal_threshold_pct, last_synced_at, sync_health, app.is_team_admin(id) as is_team_admin
+             mass_removal_threshold_pct, last_synced_at, sync_health, app.is_team_admin(id) as is_team_admin, archived_at
       from app.teams where id = ${id}
     `;
     if (!team) return null;
-    const eventTypes = await tx<{ id: string; name: string; slug: string; language: string; is_active: boolean; scheduling_mode: string }[]>`
-      select id, name, slug, language, is_active, scheduling_mode from app.event_types where team_id = ${id} order by name, language
+    const eventTypes = await tx<{ id: string; name: string; slug: string; language: string; is_active: boolean; scheduling_mode: string; archived: boolean }[]>`
+      select id, name, slug, language, is_active, scheduling_mode, archived_at is not null as archived
+      from app.event_types where team_id = ${id} order by name, language
     `;
     const [mine] = await tx<{ status: string }[]>`select status from app.team_members where team_id = ${id} and user_id = ${user.id}`;
     if (!team.is_team_admin) {
@@ -134,7 +137,16 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
     <>
       <PageHeader
         breadcrumbs={[{ href: "/teams", label: "Teams" }]}
-        title={team.name}
+        title={
+          team.archived_at ? (
+            <span className="flex flex-wrap items-center gap-2">
+              {team.name}
+              <Badge tone="warning">Archived</Badge>
+            </span>
+          ) : (
+            team.name
+          )
+        }
         description={team.description ?? undefined}
         actions={
           <>
@@ -156,12 +168,33 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
                 <ButtonLink href={`/admin/teams/${team.id}/slack`} variant="subtle" size="sm">
                   Slack
                 </ButtonLink>
+                {team.archived_at ? (
+                  <ActionButton action={restoreTeamAction.bind(null, team.id)} size="sm" pendingLabel="Restoring…">
+                    Restore
+                  </ActionButton>
+                ) : (
+                  <ConfirmAction
+                    action={archiveTeamAction.bind(null, team.id)}
+                    trigger="Archive"
+                    triggerVariant="subtle"
+                    triggerSize="sm"
+                    title={`Archive ${team.name}?`}
+                    description={`${team.name} will be hidden from Teams and its public booking pages will not be found. Its booking pages, roster and existing bookings are not changed. You can restore it later.`}
+                    confirmLabel="Archive"
+                    variant="primary"
+                  />
+                )}
               </>
             ) : null}
           </>
         }
       />
 
+      {team.archived_at ? (
+        <Notice tone="info" title="This team is archived" className="mb-6">
+          Its public booking pages are not found and it is hidden from Teams. Existing bookings keep their reminders and links.
+        </Notice>
+      ) : null}
       {sp.created ? (
         <Notice tone="success" title="Team created" className="mb-6">
           Add members below, then create the team&apos;s booking pages with New team booking page.
@@ -187,7 +220,7 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
                       <span className="font-semibold text-navy">{et.name}</span>
                     )}
                     <Badge tone="primary">{et.language.toUpperCase()}</Badge>
-                    {!et.is_active ? <Badge>Off</Badge> : null}
+                    {et.archived ? <Badge tone="warning">Archived</Badge> : !et.is_active ? <Badge>Off</Badge> : null}
                   </span>
                   <span className="font-mono text-xs text-muted">{eventPath("team", team.slug, et.slug, et.language)}</span>
                 </li>

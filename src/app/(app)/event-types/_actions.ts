@@ -14,6 +14,7 @@ import { can } from "@/lib/permissions";
 import { isReservedSlug } from "@/server/auth/slug";
 import { AGENT_REMINDER_CHANNELS, AGENT_REMINDER_CHOICES, DEFAULT_AGENT_CHANNELS, DEFAULT_MERCHANT_CHANNELS, MERCHANT_REMINDER_CHANNELS, SMS_CHANNEL, SMS_UNAVAILABLE_MESSAGE, turnsOnSms } from "@/lib/reminders";
 import { smsChannelsAvailable } from "@/server/sms/readiness";
+import { ArchiveError, setEventTypeArchived } from "@/server/archive";
 import { auditSnapshot, canWrite, loadBundle } from "./_data";
 
 /**
@@ -422,6 +423,9 @@ export async function updateEventTypeAction(id: string, _prev: ActionState, fd: 
     if (err instanceof HostError) return fail(err.message, { hosts: err.message });
     if (err instanceof SmsUnavailableError || err instanceof FieldError) return fail(err.message, err.fieldErrors);
     if (slugConflict(err)) return fail("That slug is already used.", { slug: "Another booking page of the same owner (or another meeting type) uses this slug in the same language." });
+    if (pgCode(err) === "23514" && pgConstraint(err) === "event_types_archived_check") {
+      return fail("This booking page is archived. Restore it before turning it on.", { isActive: "Restore the page first." });
+    }
     if (pgCode(err) === "23514" && pgConstraint(err) === "event_types_merged_check") {
       return fail("This page was merged into a meeting type and cannot be turned on. Turn the person on in the meeting type's People instead.");
     }
@@ -461,6 +465,40 @@ export async function deleteEventTypeAction(id: string): Promise<ActionState> {
   redirect("/event-types?deleted=1");
 }
 
+/**
+ * Archives a booking page with its language variants (turned off, hidden from the list), or
+ * restores it. A restored page stays off until an admin turns it on. Admins only.
+ */
+async function setArchived(id: string, archive: boolean): Promise<ActionState> {
+  const user = await requireUser();
+  if (!managesPages(user)) return fail(PAGES_ADMIN_ONLY);
+  if (!isUuid(id)) return fail("Booking page not found.");
+  const ipHash = await requestIpHash();
+  let res;
+  try {
+    res = await withSessionUser(user, async (tx) => {
+      if (!(await canWrite(tx, id))) return null;
+      return setEventTypeArchived(tx, id, archive, { actorUserId: user.id, ipHash });
+    });
+  } catch (err) {
+    if (err instanceof ArchiveError) return fail(err.message);
+    throw err;
+  }
+  if (!res) return fail("Booking page not found or you cannot change it.");
+  revalidatePath(`/event-types/${id}`);
+  revalidatePath("/event-types");
+  if (!res.changed) return ok(archive ? `"${res.name}" is already archived.` : `"${res.name}" is not archived.`);
+  return ok(archive ? `"${res.name}" archived. It is off and hidden from the list.` : `"${res.name}" restored. Turn on Accepting bookings when it is ready.`);
+}
+
+export async function archiveEventTypeAction(id: string): Promise<ActionState> {
+  return setArchived(id, true);
+}
+
+export async function restoreEventTypeAction(id: string): Promise<ActionState> {
+  return setArchived(id, false);
+}
+
 /** Creates the Spanish variant of an English event type: same slug, language "es", nothing overridden. */
 export async function createSpanishVariantAction(parentId: string): Promise<ActionState> {
   const user = await requireUser();
@@ -481,13 +519,13 @@ export async function createSpanishVariantAction(parentId: string): Promise<Acti
           default_duration, location_type, location_detail, schedule_id, buffer_before_min, buffer_after_min,
           min_notice_min, max_per_day, booking_window_days, slot_interval_min, scheduling_mode, rr_strategy,
           rr_sticky_returning_invitee, reminder_offsets_min, is_active, is_listed, brand_accent,
-          merchant_reminder_channels, agent_reminder_channels, agent_reminder_offsets_min
+          merchant_reminder_channels, agent_reminder_channels, agent_reminder_offsets_min, archived_at, archived_by
         )
         select ${row.id}, owner_user_id, team_id, slug, 'es', id, '{}', name, description, durations,
                default_duration, location_type, location_detail, schedule_id, buffer_before_min, buffer_after_min,
                min_notice_min, max_per_day, booking_window_days, slot_interval_min, scheduling_mode, rr_strategy,
                rr_sticky_returning_invitee, reminder_offsets_min, false, is_listed, brand_accent,
-               merchant_reminder_channels, agent_reminder_channels, agent_reminder_offsets_min
+               merchant_reminder_channels, agent_reminder_channels, agent_reminder_offsets_min, archived_at, archived_by
         from app.event_types where id = ${parentId}
       `;
       await writeAudit(tx, { actorUserId: user.id, action: "event_type.create_variant", entityType: "event_type", entityId: row.id, after: { parentId, language: "es" } });

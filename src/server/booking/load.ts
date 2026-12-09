@@ -151,7 +151,7 @@ export async function findOwner(db: Db, ref: OwnerRef): Promise<Owner | null> {
     return u ? { kind: "user", id: u.id, slug: u.slug, name: u.name, photoUrl: u.photo_url, timezone: u.timezone } : null;
   }
   const [t] = await db<{ id: string; slug: string; name: string; description: string | null }[]>`
-    select id, slug, name, description from app.teams where slug = ${ref.slug}
+    select id, slug, name, description from app.teams where slug = ${ref.slug} and archived_at is null
   `;
   return t ? { kind: "team", ...t } : null;
 }
@@ -323,12 +323,15 @@ export async function mergedEventRedirect(db: Db, userSlug: string, eventSlug: s
  * Loads an event type by id, for manage flows. Inactive types load too (callers decide).
  * A shared meeting type needs `hostUserId` (the person it is booked with) and is null without
  * one; `active` then also requires that person's assignment to be on.
+ *
+ * `teamArchived` is set for a page of an archived team. Its public pages are not found, so new
+ * bookings check bookable(); existing bookings (reschedule, reminders) use `active` only.
  */
 export async function loadEventTypeById(
   db: Db,
   id: string,
   opts: { hostUserId?: string | null } = {},
-): Promise<(LoadedEventType & { active: boolean }) | null> {
+): Promise<(LoadedEventType & { active: boolean; teamArchived?: boolean }) | null> {
   const row = await eventRowById(db, id);
   if (!row) return null;
   if (isSharedRow(row)) {
@@ -348,19 +351,26 @@ export async function loadEventTypeById(
     };
   }
   let owner: Owner | null;
+  let teamArchived = false;
   if (row.owner_user_id) {
     const [u] = await db<UserRow[]>`
       select id, slug, name, photo_url, timezone from app.users where id = ${row.owner_user_id}
     `;
     owner = u ? userOwner(u) : null;
   } else {
-    const [t] = await db<{ id: string; slug: string; name: string; description: string | null }[]>`
-      select id, slug, name, description from app.teams where id = ${row.team_id}
+    const [t] = await db<{ id: string; slug: string; name: string; description: string | null; archived: boolean }[]>`
+      select id, slug, name, description, archived_at is not null as archived from app.teams where id = ${row.team_id}
     `;
-    owner = t ? { kind: "team", ...t } : null;
+    owner = t ? { kind: "team", id: t.id, slug: t.slug, name: t.name, description: t.description } : null;
+    teamArchived = t?.archived ?? false;
   }
   if (!owner) return null;
-  return { owner, resolved: await resolveRow(db, row), active: row.is_active };
+  return { owner, resolved: await resolveRow(db, row), active: row.is_active, ...(teamArchived ? { teamArchived } : {}) };
+}
+
+/** Whether a page loaded by id takes new bookings: it is active and its team is not archived. */
+export function bookable(loaded: { active: boolean; teamArchived?: boolean }): boolean {
+  return loaded.active && !loaded.teamArchived;
 }
 
 /**

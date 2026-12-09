@@ -5,7 +5,7 @@ import { service, type Tx } from "@/server/db/client";
 import { env } from "@/server/env";
 import { changedFields, writeAudit } from "@/server/audit";
 import { isReservedSlug } from "@/server/auth/slug";
-import { eventPath, loadEventTypeById } from "@/server/booking/load";
+import { bookable, eventPath, loadEventTypeById } from "@/server/booking/load";
 import { pickDuration, slotsFor } from "@/server/booking/slots";
 import { BookingValidationError } from "@/server/booking/types";
 import { HEX_COLOR_RE, hostSchema, PAGES_ADMIN_ONLY, questionsSchema, REMINDER_CHOICES, SLUG_RE, type Question, type VariantGroupKey } from "@/lib/event-types";
@@ -33,6 +33,8 @@ export type EventTypeSummary = {
   /** The public address; null for a meeting type (each assigned person has their own). */
   url: string | null;
   importedFrom: string | null;
+  /** When an admin archived the page (it is then off and cannot be turned on until restored), else null. */
+  archivedAt: string | null;
 };
 
 type SummaryRow = {
@@ -53,6 +55,7 @@ type SummaryRow = {
   location_type: string;
   location_detail: string | null;
   import_source: string | null;
+  archived_at: Date | null;
 };
 
 function publicUrl(r: Pick<SummaryRow, "team_id" | "owner_slug" | "slug" | "language">): string | null {
@@ -79,6 +82,7 @@ function toSummary(r: SummaryRow): EventTypeSummary {
     location: { type: r.location_type, detail: r.location_detail },
     url: publicUrl(r),
     importedFrom: r.import_source,
+    archivedAt: r.archived_at ? r.archived_at.toISOString() : null,
   };
 }
 
@@ -86,7 +90,7 @@ const SUMMARY_COLUMNS = (tx: Tx) => tx`
   et.id, et.name, et.slug, et.language, et.owner_user_id, et.team_id,
   coalesce(t.name, u.name) as owner_name, coalesce(t.slug, u.slug) as owner_slug, et.parent_event_type_id,
   et.is_active, et.is_listed, et.scheduling_mode::text as scheduling_mode, et.durations, et.default_duration,
-  et.location_type::text as location_type, et.location_detail, et.import_source
+  et.location_type::text as location_type, et.location_detail, et.import_source, et.archived_at
 `;
 
 export const listEventTypesSchema = z.object({
@@ -437,6 +441,7 @@ export async function updateEventType(caller: Caller, id: string, raw: unknown):
       const before = await loadDetail(tx, id);
       const [w] = await tx<{ ok: boolean }[]>`select app.can_write_event_type(${id}) as ok`;
       if (!w?.ok) throw forbidden("You cannot edit this booking page.");
+      if (v.isActive && before.archivedAt) throw invalid("This booking page is archived. An admin restores it before turning it on.");
       if (before.parentId) {
         const inherited = (Object.keys(v) as (keyof typeof v)[]).filter((k) => FIELD_GROUP[k] && !before.overrides.includes(FIELD_GROUP[k]!));
         if (inherited.length) throw invalid(`These fields are inherited from the parent page; edit the parent instead: ${inherited.join(", ")}.`);
@@ -634,8 +639,8 @@ export async function availableSlots(caller: Caller, eventTypeId: string, raw: u
     if (row?.shared && !parsed.data.hostUserId) throw invalid("This booking page is a meeting type: give hostUserId, an assigned person.");
     throw notFound("Booking page");
   }
-  if (!loaded.active) {
-    // Inactive pages have no public slots, but their owners and managers may still look.
+  if (!bookable(loaded)) {
+    // Inactive pages (and pages of archived teams) have no public slots, but their owners and managers may still look.
     const visible = await asCaller(caller, async (tx) => (await tx<{ ok: boolean }[]>`select app.can_read_event_type(${eventTypeId}) as ok`)[0]?.ok);
     if (!visible) throw notFound("Booking page");
   }

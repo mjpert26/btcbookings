@@ -10,6 +10,7 @@ import { addManualMember, manualMemberOverride, removeManualMember } from "@/ser
 import type { ActionState } from "@/lib/form-state";
 import { fail, invalid, isUuid, ok, pgCode, requestIpHash, str } from "@/server/ui/form";
 import { adminError, audited } from "@/server/ui/admin";
+import { setTeamArchived } from "@/server/archive";
 
 /*
  * Roster changes (add, pause, unpause, remove) go through src/server/sync/admin.ts so that the
@@ -218,4 +219,29 @@ export async function removeTeamAdminAction(teamId: string, _prev: ActionState, 
   if (!removed) return fail("Team admin not found.");
   revalidatePath(`/teams/${teamId}`);
   return ok("Team admin removed.");
+}
+
+/**
+ * Archives a team (hidden from /teams, its public pages not found) or restores it. Its booking
+ * pages and roster are not changed. Global admins only.
+ */
+async function setArchived(teamId: string, archive: boolean): Promise<ActionState> {
+  const user = await requireUser();
+  if (user.role !== "admin") return fail("Only admins can archive teams.");
+  if (!isUuid(teamId)) return fail("Team not found.");
+  const ipHash = await requestIpHash();
+  const res = await withSessionUser(user, (tx) => setTeamArchived(tx, teamId, archive, { actorUserId: user.id, ipHash }));
+  if (!res) return fail("Team not found.");
+  revalidatePath(`/teams/${teamId}`);
+  revalidatePath("/teams");
+  if (!res.changed) return ok(archive ? `${res.name} is already archived.` : `${res.name} is not archived.`);
+  return ok(archive ? `${res.name} archived. Its public pages are no longer found.` : `${res.name} restored.`);
+}
+
+export async function archiveTeamAction(teamId: string): Promise<ActionState> {
+  return setArchived(teamId, true);
+}
+
+export async function restoreTeamAction(teamId: string): Promise<ActionState> {
+  return setArchived(teamId, false);
 }

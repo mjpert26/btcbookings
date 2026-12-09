@@ -14,7 +14,7 @@ import { env } from "@/server/env";
 import { smsChannelsAvailable } from "@/server/sms/readiness";
 import { VARIANT_GROUPS, type VariantGroupKey } from "@/lib/event-types";
 import { EventTypeForm } from "../EventTypeForm";
-import { createSpanishVariantAction, deleteEventTypeAction, updateEventTypeAction } from "../_actions";
+import { archiveEventTypeAction, createSpanishVariantAction, deleteEventTypeAction, restoreEventTypeAction, updateEventTypeAction } from "../_actions";
 import { canWrite, loadBundle, scheduleOptions, teamMembers } from "../_data";
 import { requirePageAdmin } from "../_access";
 import { PeopleSection } from "../PeopleSection";
@@ -47,7 +47,8 @@ export default async function EditEventTypePage({ params, searchParams }: { para
       ? await scheduleOptions(tx, { ownerUserId: null, teamId: null, scheduleId: et.schedule_id, onlyCurrent: true })
       : await scheduleOptions(tx, { ownerUserId: et.owner_user_id, teamId: et.team_id, scheduleId: et.schedule_id });
     const people = shared ? { assigned: await listAssignments(tx, id), candidates: await assignableUsers(tx, id) } : null;
-    return { bundle, parent, children, team, ownerSlug: owner?.slug ?? null, members, schedules, people };
+    const [archive] = await tx<{ archived_at: Date | null }[]>`select archived_at from app.event_types where id = ${id}`;
+    return { bundle, parent, children, team, ownerSlug: owner?.slug ?? null, members, schedules, people, archivedAt: archive?.archived_at ?? null };
   });
   if (!data) notFound();
 
@@ -62,6 +63,7 @@ export default async function EditEventTypePage({ params, searchParams }: { para
   const familyId = parent ? parent.eventType.id : id;
   const hasSpanish = children.some((c) => c.language === "es");
   const isAdmin = user.role === "admin";
+  const archived = Boolean(data.archivedAt);
   const smsAvailable = await smsChannelsAvailable();
 
   // Public URLs of the family: the English page at the base path and the Spanish variant at /es.
@@ -93,7 +95,7 @@ export default async function EditEventTypePage({ params, searchParams }: { para
             <Badge tone={et.language === "es" ? "warning" : "primary"}>{et.language.toUpperCase()}</Badge>
             {team ? <Badge>{team.name}</Badge> : null}
             {data.people ? <Badge tone="navy">Meeting type</Badge> : null}
-            {!et.is_active ? <Badge>Off</Badge> : null}
+            {archived ? <Badge tone="warning">Archived</Badge> : !et.is_active ? <Badge>Off</Badge> : null}
           </span>
         }
         description={
@@ -120,6 +122,24 @@ export default async function EditEventTypePage({ params, searchParams }: { para
                 Salesforce settings
               </ButtonLink>
             ) : null}
+            {/* The English page archives and restores its whole family. */}
+            {!isChild && archived ? (
+              <ActionButton action={restoreEventTypeAction.bind(null, id)} size="sm" pendingLabel="Restoring…">
+                Restore
+              </ActionButton>
+            ) : null}
+            {!isChild && !archived ? (
+              <ConfirmAction
+                action={archiveEventTypeAction.bind(null, id)}
+                trigger="Archive"
+                triggerVariant="subtle"
+                triggerSize="sm"
+                title={`Archive "${et.name}"?`}
+                description={`"${et.name}"${children.length ? " and its language variants" : ""} will be turned off and hidden from Booking pages. Existing bookings keep their reminders and links. You can restore it later.`}
+                confirmLabel="Archive"
+                variant="primary"
+              />
+            ) : null}
           </>
         }
       />
@@ -128,7 +148,13 @@ export default async function EditEventTypePage({ params, searchParams }: { para
           Review the settings below. {team ? "Choose the host pool under Team routing." : ""}
         </Notice>
       ) : null}
-      {isChild && !et.is_active ? (
+      {archived ? (
+        <Notice tone="info" title="This booking page is archived" className="mb-6">
+          It is off and hidden from Booking pages, and its public address is not found. Existing bookings are not changed.{" "}
+          {isChild ? "Restore the English page to bring it back." : "Restore it, then turn on Accepting bookings when it is ready."}
+        </Notice>
+      ) : null}
+      {isChild && !et.is_active && !archived ? (
         <Notice tone="info" title="This variant is off" className="mb-6">
           New variants start turned off so you can translate the name and description first. Turn on Accepting bookings when ready.
         </Notice>

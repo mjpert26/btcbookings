@@ -39,6 +39,8 @@ export type BookingPageCardData = {
   upcoming: number;
   /** Whether `upcoming` counts every booking of the page, or only those the viewer hosts. */
   upcomingAll: boolean;
+  /** Archived by an admin: off and hidden from the default list. */
+  archived?: boolean;
 };
 
 /**
@@ -66,12 +68,18 @@ function Details({ page }: { page: BookingPageCardData }) {
 }
 
 /**
- * Off, the languages (admins see EN too), Unlisted and upcoming bookings. A variant that is off
+ * Archived or Off, the languages (admins see EN too), Unlisted and upcoming bookings. A variant that is off
  * is marked "ES off": its page is not found until it is turned on.
  */
 function statusBadges(page: BookingPageCardData, english: boolean): ReactNode[] {
   return [
-    !page.isActive ? <Badge key="off">Off</Badge> : null,
+    page.archived ? (
+      <Badge key="archived" tone="warning">
+        Archived
+      </Badge>
+    ) : !page.isActive ? (
+      <Badge key="off">Off</Badge>
+    ) : null,
     english ? (
       <Badge key="en" tone="primary">
         EN

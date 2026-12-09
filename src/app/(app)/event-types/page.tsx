@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { requireUser } from "@/server/auth/session";
 import { withSessionUser } from "@/server/db/client";
 import { env } from "@/server/env";
@@ -15,6 +16,7 @@ import { PAGES_ADMIN_ONLY } from "@/lib/event-types";
 import { can } from "@/lib/permissions";
 import { bookingPageElementId } from "@/lib/search";
 import { SMS_CHANNEL } from "@/lib/reminders";
+import { filterArchived, showsArchived } from "@/lib/archive";
 import { ADMINS_ONLY_NOTICE } from "./_access";
 
 export const metadata: Metadata = { title: "Booking pages" };
@@ -27,6 +29,8 @@ type Row = {
   parent_event_type_id: string | null;
   is_active: boolean;
   is_listed: boolean;
+  /** Set on an archived page and its variants (hidden unless ?archived=1). */
+  archived_at: Date | null;
   durations: number[];
   location_type: string;
   scheduling_mode: string;
@@ -61,15 +65,16 @@ const GRID = "grid grid-cols-1 gap-4 md:grid-cols-2";
  * editor, New booking page and Variants. Everyone else views and copies: managers see every page
  * grouped by team and owner; agents and team admins see their own pages and the pages of the
  * teams they see on /teams, in one grid. Which pages appear is bookingPagesVisibleTo(), the rule
- * quick search uses too. `#page-<id>` (from quick search) focuses that page's card.
+ * quick search uses too. `#page-<id>` (from quick search) focuses that page's card. Archived pages
+ * are hidden; `?archived=1` lists only them.
  */
-export default async function EventTypesPage({ searchParams }: { searchParams: Promise<{ deleted?: string; notice?: string }> }) {
+export default async function EventTypesPage({ searchParams }: { searchParams: Promise<{ deleted?: string; notice?: string; archived?: string }> }) {
   const user = await requireUser();
   const sp = await searchParams;
   const manage = can(user.role, "pages.manage_all");
   const readAll = can(user.role, "pages.read_all");
   const rows = await withSessionUser(user, (tx) => tx<Row[]>`
-    select et.id, et.name, et.slug, et.language, et.parent_event_type_id, et.is_active, et.is_listed, et.durations,
+    select et.id, et.name, et.slug, et.language, et.parent_event_type_id, et.is_active, et.is_listed, et.archived_at, et.durations,
            et.location_type, et.scheduling_mode, ${SMS_CHANNEL} = any (et.merchant_reminder_channels) as text_reminders,
            et.team_id, t.name as team_name, t.slug as team_slug,
            et.owner_user_id, u.name as owner_name, u.slug as owner_slug,
@@ -89,7 +94,12 @@ export default async function EventTypesPage({ searchParams }: { searchParams: P
   `);
 
   const base = env().APP_BASE_URL.replace(/\/$/, "");
-  const parents = rows.filter((r) => !r.parent_event_type_id || !rows.some((p) => p.id === r.parent_event_type_id));
+  const archivedView = showsArchived(sp);
+  // A page is archived with its variants, so the filter applies to the family's English page.
+  const { rows: parents, archivedCount } = filterArchived(
+    rows.filter((r) => !r.parent_event_type_id || !rows.some((p) => p.id === r.parent_event_type_id)),
+    archivedView,
+  );
   const card = (r: Row): BookingPageCardData => {
     const variants = rows.filter((v) => v.parent_event_type_id === r.id);
     // A shared meeting type has an address per person: the viewer's own when it is assigned to them.
@@ -111,6 +121,7 @@ export default async function EventTypesPage({ searchParams }: { searchParams: P
       variants: variants.map((v) => ({ id: v.id, language: v.language, isActive: v.is_active })),
       upcoming: r.upcoming,
       upcomingAll: r.upcoming_all,
+      archived: Boolean(r.archived_at),
     };
   };
 
@@ -147,6 +158,20 @@ export default async function EventTypesPage({ searchParams }: { searchParams: P
         }
         actions={manage ? <ButtonLink href="/event-types/new">New booking page</ButtonLink> : undefined}
       />
+      {archivedView ? (
+        <p className="mb-6 text-sm">
+          <Link href="/event-types" className="font-semibold text-primary hover:underline">
+            Back to booking pages
+          </Link>
+          <span className="text-muted"> · Archived pages are off and hidden. An admin restores one from its editor.</span>
+        </p>
+      ) : archivedCount ? (
+        <p className="mb-6 text-sm">
+          <Link href="/event-types?archived=1" className="font-semibold text-primary hover:underline">
+            Show archived ({archivedCount})
+          </Link>
+        </p>
+      ) : null}
       {/* Keyed by the query, so it runs again after a navigation that only changes the query and the hash. */}
       <HashTargetFocus key={JSON.stringify(sp)} prefix={bookingPageElementId("")} />
       {sp.deleted ? (
@@ -160,7 +185,18 @@ export default async function EventTypesPage({ searchParams }: { searchParams: P
         </Notice>
       ) : null}
 
-      {grouped ? (
+      {archivedView ? (
+        parents.length === 0 ? (
+          <EmptyState title="No archived booking pages" description="Archived booking pages appear here." />
+        ) : (
+          <section aria-labelledby="archived-h" className="mb-10">
+            <h2 id="archived-h" className="mb-3 text-lg font-semibold">
+              Archived booking pages
+            </h2>
+            <CardGrid pages={parents.map(card)} manage={manage} />
+          </section>
+        )
+      ) : grouped ? (
         <>
           <section aria-labelledby="mine-h" className="mb-10">
             <h2 id="mine-h" className="mb-3 text-lg font-semibold">

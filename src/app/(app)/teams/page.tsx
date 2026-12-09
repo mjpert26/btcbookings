@@ -6,6 +6,7 @@ import { listTeamsForViewer, seesAllTeams } from "@/server/teams/access";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { filterArchived, showsArchived } from "@/lib/archive";
 
 export const metadata: Metadata = { title: "Teams" };
 
@@ -15,18 +16,35 @@ const SOURCE_LABELS: Record<string, string> = {
   queue_plus_manual: "Queue + manual",
 };
 
-export default async function TeamsPage() {
+export default async function TeamsPage({ searchParams }: { searchParams: Promise<{ archived?: string }> }) {
   const user = await requireUser();
+  const archivedView = showsArchived(await searchParams);
   // Agents see only the teams they are an active member or team admin of; managers and admins
-  // see every team (src/server/teams/access.ts).
-  const teams = await withSessionUser(user, (tx) => listTeamsForViewer(tx, user));
+  // see every team (src/server/teams/access.ts). Archived teams are hidden; ?archived=1 lists only them.
+  const { rows: teams, archivedCount } = filterArchived(await withSessionUser(user, (tx) => listTeamsForViewer(tx, user)), archivedView);
   const seesAll = seesAllTeams(user);
 
   return (
     <>
       <PageHeader title="Teams" description="Teams share booking pages and distribute meetings by round-robin or collective scheduling." />
+      {archivedView ? (
+        <p className="mb-6 text-sm">
+          <Link href="/teams" className="font-semibold text-primary hover:underline">
+            Back to teams
+          </Link>
+          <span className="text-muted"> · Archived teams&apos; public pages are not found. An admin restores a team from its page.</span>
+        </p>
+      ) : archivedCount ? (
+        <p className="mb-6 text-sm">
+          <Link href="/teams?archived=1" className="font-semibold text-primary hover:underline">
+            Show archived ({archivedCount})
+          </Link>
+        </p>
+      ) : null}
       {teams.length === 0 ? (
-        seesAll ? (
+        archivedView ? (
+          <EmptyState title="No archived teams" description="Archived teams appear here." />
+        ) : seesAll ? (
           <EmptyState title="No teams yet" description="Admins create teams and link them to Salesforce Queues." />
         ) : (
           <EmptyState title="You are not on a team yet" description="Teams you are an active member of, or manage, appear here." />
@@ -42,7 +60,10 @@ export default async function TeamsPage() {
                       {t.name}
                     </Link>
                   </h2>
-                  {t.is_team_admin ? <Badge tone="navy">You manage</Badge> : null}
+                  <span className="flex flex-wrap justify-end gap-1.5">
+                    {t.archived_at ? <Badge tone="warning">Archived</Badge> : null}
+                    {t.is_team_admin ? <Badge tone="navy">You manage</Badge> : null}
+                  </span>
                 </div>
                 {t.description ? <p className="text-sm text-muted">{t.description}</p> : null}
                 <div className="mt-auto flex flex-wrap items-center gap-1.5 text-sm">

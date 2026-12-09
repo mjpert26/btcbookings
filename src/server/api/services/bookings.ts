@@ -6,7 +6,7 @@ import { decryptSecret } from "@/server/crypto/aes";
 import { createBooking } from "@/server/booking/create";
 import { rescheduleByInvitee } from "@/server/booking/manage";
 import { bookingOptions } from "@/server/booking/providers";
-import { loadEventTypeById } from "@/server/booking/load";
+import { bookable, loadEventTypeById } from "@/server/booking/load";
 import { BookingError, BookingNotFoundError, BookingValidationError, SlotTakenError } from "@/server/booking/types";
 import { ApiError, asCaller, inCallerContext, invalid, notFound, type Caller } from "@/server/api/context";
 import { apiIdempotencyKey } from "@/server/api/idempotency";
@@ -255,7 +255,7 @@ export async function scheduleBooking(caller: Caller, raw: unknown): Promise<Boo
   if (!loaded && !v.hostUserId && (await isMeetingType(v.eventTypeId))) {
     throw new ApiError(400, "invalid_request", "This booking page is a meeting type: give hostUserId, an assigned person.", { fields: { hostUserId: "required" } });
   }
-  if (!loaded || !loaded.active) throw notFound("Active booking page");
+  if (!loaded || !bookable(loaded)) throw notFound("Active booking page");
   const et = loaded.resolved.eventType;
   let bookingId: string;
   try {

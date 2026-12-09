@@ -29,6 +29,8 @@ export type TeamListItem = {
   is_team_admin: boolean;
   active_members: number;
   total_members: number;
+  /** Set when an admin archived the team (hidden from /teams unless ?archived=1). */
+  archived_at: Date | null;
 };
 
 /** Admins and managers see every team. */
@@ -56,7 +58,7 @@ export function teamVisibleTo(tx: Tx, viewer: TeamViewer, teamId = tx`t.id`) {
  */
 export async function listTeamsForViewer(tx: Tx, viewer: TeamViewer): Promise<TeamListItem[]> {
   return tx<TeamListItem[]>`
-    select t.id, t.name, t.slug, t.description, t.membership_source,
+    select t.id, t.name, t.slug, t.description, t.membership_source, t.archived_at,
            (select tm.status from app.team_members tm where tm.team_id = t.id and tm.user_id = ${viewer.id} limit 1) as my_status,
            app.is_team_admin(t.id) as is_team_admin,
            (select count(*) from app.team_members c where c.team_id = t.id and c.status = 'active')::int as active_members,

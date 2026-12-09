@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { outlookOrgConnectionOn } from "@/server/graph/org-access";
 import { requireAdmin } from "@/server/auth/session";
 import { withSessionUser } from "@/server/db/client";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -54,9 +55,13 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
   const filter = parseUserFilter(sp.role);
   const like = `%${q.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
 
+  const orgOn = await outlookOrgConnectionOn();
   const { users, adminCount, linkRequests, upcoming, sfLinks } = await withSessionUser(user, async (tx) => {
     const users = await tx<UserRow[]>`
-      select u.id, u.name, u.email, u.role, u.is_active, u.last_login_at, u.photo_url, cc.status as calendar,
+      select u.id, u.name, u.email, u.role, u.is_active, u.last_login_at, u.photo_url,
+             case when cc.status = 'healthy' then 'healthy'
+                  when app.calendar_connected(u.id, ${orgOn}) then 'organization'
+                  else cc.status::text end as calendar,
              exists (select 1 from app.admin_seeds s where s.email = u.email) as seeded
       from app.users u left join app.calendar_connections cc on cc.user_id = u.id
       ${q ? tx`where u.name ilike ${like} or u.email ilike ${like}` : tx``}

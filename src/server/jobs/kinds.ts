@@ -10,6 +10,7 @@ import type { PartnerEmailTemplate } from "@/server/salesforce/partner-extras";
  * | graph_event_delete        | graph                | booking (cancel, host change)       |
  * | graph_subscription_ensure | graph                | sign-in, renewal cron               |
  * | graph_delta_sync          | graph                | notifications, delta cron           |
+ * | org_calendar_check        | graph                | delta cron, Admin > Settings button |
  * | email_send                | email                | booking, graph conflict detection   |
  * | sf_lead_create            | salesforce (lane)    | booking (confirm, reschedule; if on)|
  * | sf_lead_owner_sync        | salesforce (lane)    | host swap, Re-sync Salesforce owner |
@@ -37,6 +38,8 @@ export type JobPayloads = {
   graph_event_delete: { bookingId: string; userId: string; graphEventId: string | null; role?: "primary" | "collective" };
   graph_subscription_ensure: { userId: string };
   graph_delta_sync: { userId: string };
+  /** Probes mailboxes for the Outlook organization connection (src/server/graph/org-access.ts). */
+  org_calendar_check: { scope: "all" | "stale" };
   email_send: {
     template:
       | "booking_confirmed"

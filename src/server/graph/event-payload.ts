@@ -27,6 +27,11 @@ export type EventPayloadInput = {
    * this body, so its text follows the booking's language. Unknown values fall back to English.
    */
   locale?: string;
+  /**
+   * A Teams join link created separately (the Outlook organization connection's fallback when
+   * Exchange does not attach a Teams meeting to the event). Shown as a link in the body.
+   */
+  teamsJoinUrl?: string | null;
 };
 
 export function escapeHtml(s: string): string {
@@ -66,6 +71,9 @@ export function buildEventBody(i: EventPayloadInput): string {
   return [
     `<p>${escapeHtml(t("intro", { event: i.eventTypeName, brand: brand.name }))}</p>`,
     `<table>${table}</table>`,
+    ...(i.teamsJoinUrl && /^https:\/\//i.test(i.teamsJoinUrl)
+      ? [`<p><a href="${escapeHtml(i.teamsJoinUrl)}">${escapeHtml(t("teamsJoin"))}</a></p>`]
+      : []),
     // The invitee's manage link is deliberately not included: this event lives in the host's
     // mailbox, where delegates, shared calendars and retention could expose it.
     `<p>${escapeHtml(t("manage"))}</p>`,

@@ -1,4 +1,5 @@
 import "server-only";
+import { outlookOrgConnectionOn } from "@/server/graph/org-access";
 import { withUser, type DbActor, type Tx } from "@/server/db/client";
 import { writeAudit } from "@/server/audit";
 
@@ -45,12 +46,12 @@ async function sharedType(tx: Tx, eventTypeId: string): Promise<{ id: string; na
 
 /** People assigned to a shared meeting type, by name. */
 export async function listAssignments(tx: Tx, eventTypeId: string): Promise<Assignment[]> {
+  const orgOn = await outlookOrgConnectionOn();
   return tx<Assignment[]>`
     select u.id as "userId", u.name, u.email::text as email, u.slug, u.is_active as "userActive", a.is_active as "isActive",
-           coalesce(cc.status = 'healthy', false) as "calendarHealthy"
+           app.calendar_connected(u.id, ${orgOn}) as "calendarHealthy"
     from app.event_type_assignments a
     join app.users u on u.id = a.user_id
-    left join app.calendar_connections cc on cc.user_id = u.id
     where a.event_type_id = ${eventTypeId}
     order by u.name, u.email
   `;

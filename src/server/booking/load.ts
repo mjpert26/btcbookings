@@ -1,4 +1,5 @@
 import "server-only";
+import { outlookOrgConnectionOn } from "@/server/graph/org-access";
 import { DateTime } from "luxon";
 import type { Db } from "@/server/db/client";
 import { isLocale, pickLocalized, type Locale } from "@/i18n/locales";
@@ -46,7 +47,8 @@ import type {
  * - Host pool: active team members (status 'active') with an active app user. When the
  *   event type has event_type_hosts rows, only those members, with their weight and tier
  *   overrides. Paused and pending members are not in the pool at all, so they never
- *   block a collective event. Eligibility additionally requires a healthy calendar.
+ *   block a collective event. Eligibility additionally requires a usable calendar: a healthy
+ *   delegated connection or the Outlook organization connection (app.calendar_connected).
  * - Busy blocks that belong to the app's own bookings (busy_blocks.booking_id set) are
  *   ignored; active booking_hosts rows are authoritative for those.
  * - Time off (app.time_off) blocks a host on every event type, like an Outlook busy event
@@ -625,6 +627,8 @@ type PoolRow = {
   photo_url: string | null;
   timezone: string;
   calendar_status: string | null;
+  /** app.calendar_connected: delegated connection healthy, or the Outlook organization connection. */
+  calendar_ok: boolean;
   weight: number;
   priority_tier: number;
   member_daily_cap: number | null;
@@ -649,11 +653,12 @@ export async function loadPool(db: Db, loaded: LoadedEventType, opts: { lockMemb
   const et = loaded.resolved.eventType;
   const individual = individualHostId(loaded);
   const pinned = pinnedMemberId(loaded);
+  const orgOn = await outlookOrgConnectionOn();
   let rows: PoolRow[];
   if (individual) {
     rows = await db<PoolRow[]>`
       select u.id as user_id, null::uuid as team_member_id, u.name, u.photo_url, u.timezone,
-             cc.status::text as calendar_status, 1 as weight, 1 as priority_tier, null::int as member_daily_cap,
+             cc.status::text as calendar_status, app.calendar_connected(u.id, ${orgOn}) as calendar_ok, 1 as weight, 1 as priority_tier, null::int as member_daily_cap,
              0::bigint as rr_assignment_count, null::timestamptz as rr_last_assigned_at,
              us.unavailable_show_as, us.daily_booking_cap
       from app.users u
@@ -679,7 +684,7 @@ export async function loadPool(db: Db, loaded: LoadedEventType, opts: { lockMemb
     }
     rows = await db<PoolRow[]>`
       select u.id as user_id, tm.id as team_member_id, u.name, u.photo_url, u.timezone,
-             cc.status::text as calendar_status, tm.weight, tm.priority_tier, tm.daily_cap as member_daily_cap,
+             cc.status::text as calendar_status, app.calendar_connected(u.id, ${orgOn}) as calendar_ok, tm.weight, tm.priority_tier, tm.daily_cap as member_daily_cap,
              tm.rr_assignment_count, tm.rr_last_assigned_at, us.unavailable_show_as, us.daily_booking_cap
       from app.team_members tm
       join app.users u on u.id = tm.user_id
@@ -700,7 +705,7 @@ export async function loadPool(db: Db, loaded: LoadedEventType, opts: { lockMemb
       name: r.name,
       photoUrl: r.photo_url,
       timezone: r.timezone,
-      eligible: r.calendar_status === "healthy",
+      eligible: r.calendar_ok,
       isRequired: o ? o.is_required : true,
       weight: o?.weight_override ?? r.weight,
       priorityTier: o?.priority_tier_override ?? r.priority_tier,
@@ -720,9 +725,10 @@ export async function loadPool(db: Db, loaded: LoadedEventType, opts: { lockMemb
  * the user is unknown or inactive. The host swap check and pinned hosts on reschedule use it.
  */
 export async function loadPoolHost(db: Db, userId: string, teamId: string | null): Promise<PoolHost | null> {
+  const orgOn = await outlookOrgConnectionOn();
   const [r] = await db<PoolRow[]>`
     select u.id as user_id, tm.id as team_member_id, u.name, u.photo_url, u.timezone,
-           cc.status::text as calendar_status, coalesce(tm.weight, 1) as weight, coalesce(tm.priority_tier, 1) as priority_tier,
+           cc.status::text as calendar_status, app.calendar_connected(u.id, ${orgOn}) as calendar_ok, coalesce(tm.weight, 1) as weight, coalesce(tm.priority_tier, 1) as priority_tier,
            tm.daily_cap as member_daily_cap, coalesce(tm.rr_assignment_count, 0)::bigint as rr_assignment_count,
            tm.rr_last_assigned_at, us.unavailable_show_as, us.daily_booking_cap
     from app.users u
@@ -739,7 +745,7 @@ export async function loadPoolHost(db: Db, userId: string, teamId: string | null
     name: r.name,
     photoUrl: r.photo_url,
     timezone: r.timezone,
-    eligible: r.calendar_status === "healthy",
+    eligible: r.calendar_ok,
     isRequired: true,
     weight: r.weight,
     priorityTier: r.priority_tier,

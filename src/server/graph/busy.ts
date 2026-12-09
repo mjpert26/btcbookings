@@ -11,6 +11,7 @@ import {
   type GraphPage,
 } from "@/server/graph/client";
 import { windowsToIana } from "@/server/graph/timezones";
+import { outlookOrgConnectionOn } from "@/server/graph/org-access";
 import { allDayBoundary } from "@/server/scheduling";
 import type { BusyBlock } from "@/server/scheduling/types";
 
@@ -303,7 +304,8 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 export type LiveBusyResult = { blocks: Record<string, BusyBlock[]>; source: Record<string, "live" | "cache"> };
 
 /**
- * Live free/busy for the booking pre-check. Calls getSchedule with each host's own token in
+ * Live free/busy for the booking pre-check. Calls getSchedule with each host's own token (or
+ * the app-only token on the Outlook organization connection) in
  * parallel (each bounded by a 2-second timeout, including any token refresh) and falls back
  * to the busy_blocks cache for any host whose call fails or times out. All-day items are
  * anchored to the host's local days in users.timezone, as in the cache.
@@ -317,10 +319,11 @@ export async function liveFreeBusyDetailed(
   const blocks: Record<string, BusyBlock[]> = {};
   const source: Record<string, "live" | "cache"> = {};
   if (userIds.length === 0) return { blocks, source };
+  const orgOn = await outlookOrgConnectionOn();
+  // Hosts reachable on either path; graphClient picks the delegated or the org path per host.
   const users = await service()<{ id: string; email: string; timezone: string }[]>`
     select u.id, u.email, u.timezone from app.users u
-    join app.calendar_connections c on c.user_id = u.id and c.status = 'healthy'
-    where u.id = any(${userIds}::uuid[])
+    where u.id = any(${userIds}::uuid[]) and app.calendar_connected(u.id, ${orgOn})
   `;
   const hosts = new Map(users.map((u) => [u.id, u]));
   const results = await Promise.allSettled(

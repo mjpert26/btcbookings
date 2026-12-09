@@ -37,6 +37,7 @@ const STATUS: Record<string, { tone: BadgeTone; label: string }> = {
   paused: { tone: "warning", label: "Paused" },
   pending_onboarding: { tone: "primary", label: "Pending onboarding" },
   healthy: { tone: "success", label: "Connected" },
+  organization: { tone: "success", label: "Connected (organization)" },
   broken: { tone: "danger", label: "Needs reconnect" },
   disconnected: { tone: "danger", label: "Disconnected" },
   pending: { tone: "primary", label: "Pending" },

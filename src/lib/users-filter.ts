@@ -17,7 +17,8 @@ export const USER_FILTER_LABEL: Record<UserFilter, string> = {
   attention: "Needs attention",
 };
 
-export type CalendarStatus = "healthy" | "broken" | "disconnected" | null;
+/** "organization": no healthy delegated connection, but the Outlook organization connection serves the calendar. */
+export type CalendarStatus = "healthy" | "organization" | "broken" | "disconnected" | null;
 
 /** What the filter needs to know about one user. */
 export type UserFilterRow = { role: Role; isActive: boolean; calendar: CalendarStatus; upcoming: number };
@@ -41,7 +42,7 @@ export function parseUserSearch(value: unknown): string {
 }
 
 export function needsAttention(row: UserFilterRow): boolean {
-  return row.isActive ? row.calendar !== "healthy" : row.upcoming > 0;
+  return row.isActive ? row.calendar !== "healthy" && row.calendar !== "organization" : row.upcoming > 0;
 }
 
 export function matchesUserFilter(row: UserFilterRow, filter: UserFilter): boolean {
@@ -71,6 +72,8 @@ export function outlookState(calendar: CalendarStatus): { tone: OutlookTone; lab
   switch (calendar) {
     case "healthy":
       return { tone: "healthy", label: "Connected" };
+    case "organization":
+      return { tone: "healthy", label: "Connected (organization)" };
     case "broken":
       return { tone: "warning", label: "Needs reconnect" };
     case "disconnected":

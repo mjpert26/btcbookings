@@ -8,6 +8,7 @@ import { cancelPendingReminders } from "@/server/booking/side-effects";
 import { enqueueBookingSlackNotices } from "@/server/slack/booking-notices";
 import { GraphError, graphQuery, type GraphEvent } from "@/server/graph/client";
 import { CalendarConnectionBroken } from "@/server/graph/tokens";
+import { calendarAccessFor, outlookOrgConnectionOn } from "@/server/graph/org-access";
 import {
   collectPages,
   graphUtc,
@@ -76,22 +77,40 @@ function initialDeltaUrl(start: Date, end: Date): string {
   return `/me/calendarView/delta?${qs}`;
 }
 
-export async function syncDelta(userId: string, now = new Date()): Promise<DeltaReport> {
-  const [conn] = await service()<
-    {
-      status: string;
-      delta_link_enc: string | null;
-      delta_window_start: Date | null;
-      delta_window_end: Date | null;
-      timezone: string;
-    }[]
-  >`
+type DeltaState = {
+  delta_link_enc: string | null;
+  delta_window_start: Date | null;
+  delta_window_end: Date | null;
+  timezone: string;
+};
+
+/**
+ * Where the delta state lives: app.calendar_connections for a healthy delegated connection
+ * (it always wins), app.org_calendar_access on the Outlook organization connection.
+ */
+type DeltaStore = "delegated" | "org";
+
+async function loadDeltaState(userId: string): Promise<{ store: DeltaStore; state: DeltaState }> {
+  const [conn] = await service()<(DeltaState & { status: string })[]>`
     select c.status, c.delta_link_enc, c.delta_window_start, c.delta_window_end, u.timezone
     from app.calendar_connections c join app.users u on u.id = c.user_id
     where c.user_id = ${userId}
   `;
+  if (conn?.status === "healthy") return { store: "delegated", state: conn };
+  if ((await calendarAccessFor(userId)) === "org") {
+    const [org] = await service()<DeltaState[]>`
+      select o.delta_link_enc, o.delta_window_start, o.delta_window_end, u.timezone
+      from app.org_calendar_access o join app.users u on u.id = o.user_id
+      where o.user_id = ${userId}
+    `;
+    if (org) return { store: "org", state: org };
+  }
   if (!conn) throw new CalendarConnectionBroken(userId, "No Outlook connection");
-  if (conn.status !== "healthy") throw new CalendarConnectionBroken(userId, `Outlook connection is ${conn.status}`);
+  throw new CalendarConnectionBroken(userId, `Outlook connection is ${conn.status}`);
+}
+
+export async function syncDelta(userId: string, now = new Date()): Promise<DeltaReport> {
+  const { store, state: conn } = await loadDeltaState(userId);
 
   const window = deltaWindow(now, await longestBookingWindowDays());
   const sameWindow =
@@ -140,9 +159,14 @@ export async function syncDelta(userId: string, now = new Date()): Promise<Delta
 
   const startedFrom = conn.delta_link_enc;
   return serviceTx(async (tx) => {
-    const [locked] = await tx<{ delta_link_enc: string | null }[]>`
-      select delta_link_enc from app.calendar_connections where user_id = ${userId} for update
-    `;
+    const [locked] =
+      store === "delegated"
+        ? await tx<{ delta_link_enc: string | null }[]>`
+            select delta_link_enc from app.calendar_connections where user_id = ${userId} for update
+          `
+        : await tx<{ delta_link_enc: string | null }[]>`
+            select delta_link_enc from app.org_calendar_access where user_id = ${userId} for update
+          `;
     if ((locked?.delta_link_enc ?? null) !== (startedFrom ?? null)) {
       // Another sync for this user committed first; its state is at least as new.
       return { mode, upserted: 0, deleted: 0, conflicts: [], skipped: "superseded" as const };
@@ -167,15 +191,26 @@ export async function syncDelta(userId: string, now = new Date()): Promise<Delta
 
     const conflicts = await detectConflicts(tx, userId, mode, window, latest, now);
 
-    await tx`
-      update app.calendar_connections set
-        delta_link_enc = ${encryptSecret(result.deltaLink!, userId)},
-        delta_window_start = ${window.start},
-        delta_window_end = ${window.end},
-        last_synced_at = now(),
-        last_error = null
-      where user_id = ${userId}
-    `;
+    if (store === "delegated") {
+      await tx`
+        update app.calendar_connections set
+          delta_link_enc = ${encryptSecret(result.deltaLink!, userId)},
+          delta_window_start = ${window.start},
+          delta_window_end = ${window.end},
+          last_synced_at = now(),
+          last_error = null
+        where user_id = ${userId}
+      `;
+    } else {
+      await tx`
+        update app.org_calendar_access set
+          delta_link_enc = ${encryptSecret(result.deltaLink!, userId)},
+          delta_window_start = ${window.start},
+          delta_window_end = ${window.end},
+          last_synced_at = now()
+        where user_id = ${userId}
+      `;
+    }
     return { mode, upserted, deleted, conflicts };
   });
 }
@@ -238,12 +273,18 @@ export const PERIODIC_SPREAD_MS = 10 * 60_000;
 
 /**
  * Enqueues graph_delta_sync for every healthy connection (the 15-minute cron), skipping
- * users who already have a waiting delta job. Due times are spread evenly over
- * PERIODIC_SPREAD_MS. Returns the number of jobs enqueued.
+ * users who already have a waiting delta job. While the Outlook organization connection is
+ * on, active users whose mailbox is accessible on the org path are included. Due times are
+ * spread evenly over PERIODIC_SPREAD_MS. Returns the number of jobs enqueued.
  */
 export async function enqueueDeltaForHealthy(now = Date.now()): Promise<number> {
+  const orgOn = await outlookOrgConnectionOn();
   const rows = await service()<{ user_id: string }[]>`
-    select user_id from app.calendar_connections where status = 'healthy' order by user_id
+    select user_id from app.calendar_connections where status = 'healthy'
+    union
+    select o.user_id from app.org_calendar_access o join app.users u on u.id = o.user_id and u.is_active
+    where ${orgOn}::boolean and o.status = 'ok'
+    order by user_id
   `;
   const key = `periodic:${Math.floor(now / PERIODIC_DELTA_MS)}`;
   let n = 0;

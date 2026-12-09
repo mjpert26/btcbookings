@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { DateTime } from "luxon";
+import { outlookOrgConnectionOn } from "@/server/graph/org-access";
 import { requireUser } from "@/server/auth/session";
 import { service, withSessionUser } from "@/server/db/client";
 import { canViewTeam } from "@/server/teams/access";
@@ -126,10 +127,17 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
   if (data.kind === "full") {
     const ids = data.members.map((m) => m.user_id).filter((v): v is string => Boolean(v));
     if (ids.length) {
-      const rows = await service()<{ user_id: string; status: string }[]>`
-        select user_id, status from app.calendar_connections where user_id = any(${ids})
+      const orgOn = await outlookOrgConnectionOn();
+      // "organization": served by the Outlook organization connection.
+      const rows = await service()<{ user_id: string; status: string | null }[]>`
+        select u.id as user_id,
+               case when cc.status = 'healthy' then 'healthy'
+                    when app.calendar_connected(u.id, ${orgOn}) then 'organization'
+                    else cc.status::text end as status
+        from app.users u left join app.calendar_connections cc on cc.user_id = u.id
+        where u.id = any(${ids}::uuid[])
       `;
-      for (const r of rows) health.set(r.user_id, r.status);
+      for (const r of rows) if (r.status) health.set(r.user_id, r.status);
     }
   }
 
@@ -296,7 +304,7 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
                 <TBody>
                   {data.members.map((m) => {
                     const cal = m.user_id ? (health.get(m.user_id) ?? "disconnected") : null;
-                    const broken = cal !== null && cal !== "healthy";
+                    const broken = cal !== null && cal !== "healthy" && cal !== "organization";
                     const name = m.name ?? m.email;
                     return (
                       <TR key={m.id}>

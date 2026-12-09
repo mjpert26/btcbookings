@@ -21,6 +21,8 @@ import { partnerDisplayName } from "@/server/email/partner";
 import { buildCreatePayload, buildUpdatePayload, type EventPayloadInput, type LocationType } from "@/server/graph/event-payload";
 import { ensureSubscription } from "@/server/graph/subscriptions";
 import { syncDelta } from "@/server/graph/delta";
+import { logError } from "@/server/errors/log";
+import { outlookOrgConnectionOn, runOrgCalendarCheck } from "@/server/graph/org-access";
 
 /** 4xx statuses that can succeed on a later attempt. */
 const TRANSIENT_4XX = new Set([408, 409, 412, 423, 429]);
@@ -97,6 +99,7 @@ type BookingRow = {
   event_type_name: string;
   team_name: string | null;
   team_display_name: string | null;
+  online_meeting_url: string | null;
 };
 type HostRow = { user_id: string; role: "primary" | "collective"; active: boolean; graph_event_id: string | null; email: string; name: string };
 
@@ -105,7 +108,7 @@ async function loadBooking(bookingId: string) {
   const [booking] = await sql<BookingRow[]>`
     select b.id, b.status, b.language, b.start_at, b.end_at, b.invitee_name, b.invitee_email, b.invitee_phone,
            b.invitee_timezone, b.location_type, b.location_detail, et.name as event_type_name, t.name as team_name,
-           t.page_settings->>'displayName' as team_display_name
+           t.page_settings->>'displayName' as team_display_name, b.online_meeting_url
     from app.bookings b join app.event_types et on et.id = b.event_type_id
     left join app.teams t on t.id = et.team_id
     where b.id = ${bookingId}
@@ -165,6 +168,8 @@ async function upsertEvent(job: JobRow, ctx: JobContext) {
 
   const client = graphClient(primary.user_id);
   const input = payloadInput(data, primary.user_id);
+  const route = await client.resolveRoute();
+  if (route.kind === "org" && input.locationType === "teams") input.teamsJoinUrl = data.booking.online_meeting_url;
   let event: GraphEvent | null = null;
   let op: "update" | "create" = "update";
 
@@ -181,9 +186,17 @@ async function upsertEvent(job: JobRow, ctx: JobContext) {
       event = null;
     }
   }
+  let teams: "event" | "online_meeting" | "missing" | null = null;
   if (!event) {
     op = "create";
-    event = (await client.post<GraphEvent>("/me/events", buildCreatePayload(input))).data;
+    try {
+      event = (await client.post<GraphEvent>("/me/events", buildCreatePayload(input))).data;
+    } catch (err) {
+      // On the org path, Exchange may refuse the Teams meeting for an app-only request. The
+      // event is created without it and the Teams link is made separately below.
+      if (!(route.kind === "org" && input.locationType === "teams" && isGraphStatus(err, 400))) throw err;
+      event = (await client.post<GraphEvent>("/me/events", { ...buildCreatePayload(input), isOnlineMeeting: undefined, onlineMeetingProvider: undefined })).data;
+    }
   }
   if (!event?.id) throw new Error("Microsoft Graph returned no event id");
 
@@ -192,7 +205,19 @@ async function upsertEvent(job: JobRow, ctx: JobContext) {
     const fresh = await client.get<GraphEvent>(`/me/events/${encodeURIComponent(event.id)}?$select=${EVENT_SELECT}`);
     joinUrl = fresh.data?.onlineMeeting?.joinUrl ?? null;
   }
-  ctx.log({ request: { op, locationType: input.locationType, attendees: 1 + input.coHosts.length }, responseCode: 200 });
+  if (input.locationType === "teams") teams = joinUrl ? "event" : null;
+  if (route.kind === "org" && input.locationType === "teams" && !joinUrl) {
+    joinUrl = input.teamsJoinUrl ?? (await orgTeamsMeeting(client, input));
+    teams = joinUrl ? "online_meeting" : "missing";
+    if (joinUrl && !input.teamsJoinUrl) {
+      // Put the link in the invitation the invitee receives.
+      await client.patch<GraphEvent>(`/me/events/${encodeURIComponent(event.id)}`, buildUpdatePayload({ ...input, teamsJoinUrl: joinUrl }));
+    }
+    if (!joinUrl) {
+      await logError(new OrgTeamsMeetingMissing(), { source: "job", context: { bookingId, hostUserId: primary.user_id } });
+    }
+  }
+  ctx.log({ request: { op, locationType: input.locationType, attendees: 1 + input.coHosts.length, route: route.kind }, responseCode: 200 });
 
   await serviceTx(async (tx) => {
     await tx`
@@ -206,7 +231,42 @@ async function upsertEvent(job: JobRow, ctx: JobContext) {
       await tx`update app.bookings set online_meeting_url = ${joinUrl} where id = ${bookingId}`;
     }
   });
-  return { result: { op, graphEventId: event.id, hasJoinUrl: Boolean(joinUrl) } };
+  return {
+    result: {
+      op,
+      graphEventId: event.id,
+      hasJoinUrl: Boolean(joinUrl),
+      ...(route.kind === "org" ? { route: "org", ...(teams ? { teams } : {}) } : {}),
+    },
+  };
+}
+
+class OrgTeamsMeetingMissing extends Error {
+  constructor() {
+    super(
+      "A Teams booking was written through the Outlook organization connection, but Microsoft 365 attached no Teams meeting and the app could not create one. The host should call the invitee or send a Teams link. See docs/outlook-org-connection-admin-steps.md (Teams).",
+    );
+    this.name = "OrgTeamsMeetingMissing";
+  }
+}
+
+/**
+ * Fallback on the org path: creates a Teams meeting with POST /users/{mailbox}/onlineMeetings.
+ * This needs the OnlineMeetings.ReadWrite.All application permission and a Teams application
+ * access policy granted to the host; without them Graph answers 403 and null is returned.
+ */
+async function orgTeamsMeeting(client: ReturnType<typeof graphClient>, input: EventPayloadInput): Promise<string | null> {
+  try {
+    const res = await client.post<{ joinWebUrl?: string | null }>(
+      "/me/onlineMeetings",
+      { startDateTime: input.startAt.toISOString(), endDateTime: input.endAt.toISOString(), subject: input.eventTypeName },
+      { orgDeniedMarks: false, maxRetries: 1 },
+    );
+    return res.data?.joinWebUrl ?? null;
+  } catch (err) {
+    if (err instanceof GraphError && err.status >= 400 && err.status < 500) return null;
+    throw err;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -298,7 +358,7 @@ const RECONCILE_WINDOW_MS = 6 * 3600_000;
 
 /**
  * Re-queues graph_event_upsert for confirmed future bookings whose primary host has a
- * healthy Outlook connection but no Outlook event, when no upsert job for the booking is
+ * healthy Outlook connection (or the Outlook organization connection) but no Outlook event, when no upsert job for the booking is
  * open (pending, running or waiting to retry). This repairs bookings whose upsert job died,
  * for example during a long Graph outage. Imported bookings are left alone. Bookings already
  * re-queued in the current window are left out of the selection, so when the nearest
@@ -307,12 +367,12 @@ const RECONCILE_WINDOW_MS = 6 * 3600_000;
  */
 export async function reconcileMissingEvents(db: Db = service(), now = Date.now()): Promise<number> {
   const window = Math.floor(now / RECONCILE_WINDOW_MS);
+  const orgOn = await outlookOrgConnectionOn();
   const rows = await db<{ id: string }[]>`
     select b.id
     from app.bookings b
     join app.booking_hosts bh on bh.booking_id = b.id and bh.role = 'primary' and bh.active
-    join app.calendar_connections cc on cc.user_id = bh.user_id and cc.status = 'healthy'
-    where b.status = 'confirmed' and b.start_at > ${new Date(now)} and b.import_source is null
+    where app.calendar_connected(bh.user_id, ${orgOn}) and b.status = 'confirmed' and b.start_at > ${new Date(now)} and b.import_source is null
       and bh.graph_event_id is null
       and not exists (
         select 1 from app.jobs j
@@ -360,10 +420,23 @@ export async function outlookJobHostId(
   return host?.user_id ?? null;
 }
 
+// ---------------------------------------------------------------------------
+// org_calendar_check
+// ---------------------------------------------------------------------------
+
+const orgCheckPayload = z.object({ scope: z.enum(["all", "stale"]) });
+
+async function orgCalendarCheck(job: JobRow) {
+  const { scope } = parsePayload(orgCheckPayload, job);
+  const report = await runOrgCalendarCheck(scope);
+  return { result: { scope, ...report } };
+}
+
 /** Job handlers owned by the graph module. Keys are job kinds. */
 export const graphHandlers: Record<string, JobHandler> = {
   graph_event_upsert: wrap((job, ctx) => runWithGraphLimits(OUTLOOK_WRITE_GRAPH_LIMITS, () => upsertEvent(job, ctx))),
   graph_event_delete: wrap((job, ctx) => runWithGraphLimits(OUTLOOK_WRITE_GRAPH_LIMITS, () => deleteEvent(job, ctx))),
   graph_subscription_ensure: wrap(ensureSub),
   graph_delta_sync: wrap(deltaSync),
+  org_calendar_check: orgCalendarCheck,
 };

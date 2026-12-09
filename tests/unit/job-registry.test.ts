@@ -36,6 +36,7 @@ const KINDS = {
   rep_no_show_check: true,
   rep_no_show_followup: true,
   sf_rep_no_show_task: true,
+  org_calendar_check: true,
 } as const satisfies Record<JobKind, true>;
 
 const ALL_KINDS = Object.keys(KINDS).sort();

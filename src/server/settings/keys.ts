@@ -7,7 +7,8 @@ import { integrationValueRules } from "@/server/env";
  * how a submitted value is validated. The list must match the check constraints of
  * app.integration_settings (migrations 20261112120000_integration_settings.sql,
  * 20261113120000_twilio_settings.sql, 20261116120000_home_routing.sql,
- * 20261202150000_slack_booking_notices.sql and 20261209120700_launch_settings_keys.sql).
+ * 20261202150000_slack_booking_notices.sql, 20261209120700_launch_settings_keys.sql and
+ * 20261209170000_org_calendar_access.sql).
  *
  * URLs the app sends signed requests to (N8N_BASE_URL, N8N_LEAD_WEBHOOK_PATH,
  * N8N_LEAD_ACTION_WEBHOOK_PATH, N8N_LOOKUP_WEBHOOK_PATH) and bootstrap
@@ -44,6 +45,7 @@ export const PLAIN_KEYS = [
   "REP_NO_SHOW_SF_TASK",
   "SF_LEAD_OWNER_SYNC",
   "SF_LEAD_ID_MATCH",
+  "OUTLOOK_ORG_CONNECTION",
 ] as const;
 
 export const MANAGED_KEYS = [...SECRET_KEYS, ...PLAIN_KEYS] as const;
@@ -202,6 +204,15 @@ export const KEY_INFO: Record<ManagedKey, KeyInfo> = {
       { value: "off", label: "Off" },
     ],
   },
+  OUTLOOK_ORG_CONNECTION: {
+    label: "Outlook organization connection",
+    hint: "On: people without their own Outlook connection are booked through the app's organization-wide Outlook access, for mailboxes the Microsoft 365 admin allowed (see docs/outlook-org-connection-admin-steps.md). A person's own connection, when healthy, is always used first. Off: only people who connected Outlook themselves can be booked. Unset: off.",
+    invalid: "Choose On or Off.",
+    options: [
+      { value: "on", label: "On" },
+      { value: "off", label: "Off" },
+    ],
+  },
   SF_LEAD_ID_MATCH: {
     label: "Match API bookings by Salesforce Lead Id",
     hint: "On: an API booking with a Salesforce Lead Id is sent to Lead Create with that Id, which updates that Lead only. Turn on only after the updated Lead Create workflow passed its tests, and off before Lead Create is restored from a backup. Unset: off.",
@@ -213,7 +224,7 @@ export const KEY_INFO: Record<ManagedKey, KeyInfo> = {
   },
 };
 
-export type SettingGroupId = "email" | "twilio" | "sms" | "slack" | "turnstile" | "salesforce" | "launch";
+export type SettingGroupId = "email" | "twilio" | "sms" | "slack" | "turnstile" | "salesforce" | "launch" | "outlook";
 
 export type SettingGroup = { id: SettingGroupId; title: string; description: string; keys: readonly ManagedKey[] };
 
@@ -254,6 +265,13 @@ export const SETTING_GROUPS: readonly SettingGroup[] = [
     title: "Salesforce owner sync and no-shows",
     description: "Switches for features that write to Salesforce or judge reps. Each can be turned off at any time without a deploy.",
     keys: ["SF_LEAD_OWNER_SYNC", "SF_LEAD_ID_MATCH", "REP_NO_SHOW_MODE", "REP_NO_SHOW_SINCE", "REP_NO_SHOW_SF_TASK"],
+  },
+  {
+    id: "outlook",
+    title: "Outlook organization connection",
+    description:
+      "Books people through the app's organization-wide Outlook access when they have not connected Outlook themselves. Can be turned off at any time without a deploy.",
+    keys: ["OUTLOOK_ORG_CONNECTION"],
   },
 ];
 
@@ -307,7 +325,13 @@ export function parseSettingValue(key: ManagedKey, raw: unknown, opts: { product
     const now = (opts.now ?? new Date()).getTime();
     if (Date.parse(base.data) < now - REP_NO_SHOW_SINCE_MAX_AGE_MS) return { ok: false, error: REP_NO_SHOW_SINCE_TOO_OLD_MESSAGE };
   }
-  if (key === "REP_NO_SHOW_MODE" || key === "REP_NO_SHOW_SF_TASK" || key === "SF_LEAD_OWNER_SYNC" || key === "SF_LEAD_ID_MATCH") {
+  if (
+    key === "REP_NO_SHOW_MODE" ||
+    key === "REP_NO_SHOW_SF_TASK" ||
+    key === "SF_LEAD_OWNER_SYNC" ||
+    key === "SF_LEAD_ID_MATCH" ||
+    key === "OUTLOOK_ORG_CONNECTION"
+  ) {
     return { ok: true, value: base.data.toLowerCase() };
   }
   return { ok: true, value: base.data };

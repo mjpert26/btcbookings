@@ -43,6 +43,7 @@ export type IntegrationConfig = {
   REP_NO_SHOW_SF_TASK: string | undefined;
   SF_LEAD_OWNER_SYNC: string | undefined;
   SF_LEAD_ID_MATCH: string | undefined;
+  OUTLOOK_ORG_CONNECTION: string | undefined;
   /**
    * Keys whose Admin > Settings value could not be determined on this instance: the table
    * could not be read and no earlier read had succeeded, or the stored secret does not
@@ -264,6 +265,7 @@ export async function integrationSettings(opts: { fresh?: boolean } = {}): Promi
     REP_NO_SHOW_SF_TASK: p.REP_NO_SHOW_SF_TASK ?? e.REP_NO_SHOW_SF_TASK,
     SF_LEAD_OWNER_SYNC: p.SF_LEAD_OWNER_SYNC ?? e.SF_LEAD_OWNER_SYNC,
     SF_LEAD_ID_MATCH: p.SF_LEAD_ID_MATCH ?? e.SF_LEAD_ID_MATCH,
+    OUTLOOK_ORG_CONNECTION: p.OUTLOOK_ORG_CONNECTION ?? e.OUTLOOK_ORG_CONNECTION,
     unavailable: panel.known ? panel.unreadable : MANAGED_KEYS,
   };
 }

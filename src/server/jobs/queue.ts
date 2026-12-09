@@ -17,6 +17,7 @@ export const KIND_MAX_ATTEMPTS: Readonly<Record<string, number>> = {
   graph_event_upsert: 14,
   graph_event_delete: 14,
   graph_delta_sync: 3,
+  org_calendar_check: 3,
 };
 
 export function maxAttemptsFor(kind: string): number {

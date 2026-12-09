@@ -45,6 +45,7 @@ export const integrationValueRules = {
   REP_NO_SHOW_SF_TASK: z.string().regex(ON_OFF_RE),
   SF_LEAD_OWNER_SYNC: z.string().regex(ON_OFF_RE),
   SF_LEAD_ID_MATCH: z.string().regex(ON_OFF_RE),
+  OUTLOOK_ORG_CONNECTION: z.string().regex(ON_OFF_RE),
 } as const;
 
 const rules = integrationValueRules;
@@ -145,6 +146,9 @@ const schema = z.object({
   REP_NO_SHOW_SF_TASK: z.preprocess(trimmedOrUndefined, rules.REP_NO_SHOW_SF_TASK.optional()),
   SF_LEAD_OWNER_SYNC: z.preprocess(trimmedOrUndefined, rules.SF_LEAD_OWNER_SYNC.optional()),
   SF_LEAD_ID_MATCH: z.preprocess(trimmedOrUndefined, rules.SF_LEAD_ID_MATCH.optional()),
+  // Outlook organization connection (src/server/graph/org-access.ts). Admin > Settings
+  // overrides it; unset means off.
+  OUTLOOK_ORG_CONNECTION: z.preprocess(trimmedOrUndefined, rules.OUTLOOK_ORG_CONNECTION.optional()),
   QUEUE_POLL_STALE_MINUTES: z.coerce.number().int().positive().default(10),
 });
 

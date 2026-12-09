@@ -1,4 +1,5 @@
 import "server-only";
+import { isCalendarConnected } from "@/server/graph/org-access";
 import { z } from "zod";
 import { service } from "@/server/db/client";
 import { changedFields, writeAudit } from "@/server/audit";
@@ -33,7 +34,7 @@ export async function whoAmI(caller: Caller) {
     role: caller.user.role,
     roleLabel: ROLE_LABEL[caller.user.role],
     capabilities: (Object.keys(CAPABILITIES) as Capability[]).filter((c) => can(caller.user.role, c)),
-    calendarConnected: caller.user.calendarStatus === "healthy",
+    calendarConnected: caller.user.calendarStatus === "healthy" || (await isCalendarConnected(caller.user.id)),
     teams: teams.map((t) => ({ id: t.id, name: t.name, slug: t.slug, teamAdmin: t.is_admin })),
     via: caller.via,
   };

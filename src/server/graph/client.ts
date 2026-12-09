@@ -1,13 +1,20 @@
 import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { service } from "@/server/db/client";
-import { getGraphAccessToken } from "@/server/graph/tokens";
+import { CalendarConnectionBroken, getGraphAccessToken } from "@/server/graph/tokens";
+import { appTokenProvider } from "@/server/graph/app-token";
+import { markOrgDenied, orgMailboxFor } from "@/server/graph/org-access";
 import { BOOKING_PROPERTY_ID } from "@/server/graph/event-payload";
 
 /**
  * Minimal typed Microsoft Graph REST client.
  *
  * - One client per user: requests use that user's delegated token (getGraphAccessToken).
+ *   When the user has no healthy delegated connection and the Outlook organization connection
+ *   is on and allowed for their mailbox (orgMailboxFor), requests use the app-only token
+ *   instead and "/me" paths are rewritten to "/users/{mailbox}". A healthy delegated
+ *   connection always wins. A 403 access-denied answer on the org path marks the mailbox
+ *   denied (markOrgDenied), so the user stops being offered as a host.
  * - 429, 503 and 504 are retried a bounded number of times, honoring Retry-After. A wait
  *   longer than maxInlineWaitSeconds is not slept in-process; a GraphThrottledError carrying
  *   retryAfterSeconds is thrown instead so the job worker can reschedule.
@@ -21,10 +28,17 @@ const GRAPH_ORIGIN = "https://graph.microsoft.com";
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 export type TokenProvider = (userId: string, opts: { forceRefresh: boolean }) => Promise<string>;
+/** App-only token for the organization connection. */
+export type AppTokenSource = (opts: { forceRefresh: boolean }) => Promise<string>;
 
 export type GraphConfig = {
   fetch: FetchLike;
   tokenProvider: TokenProvider;
+  appTokenProvider: AppTokenSource;
+  /** The mailbox to use on the org path for a user, or null when it may not be used. */
+  orgMailbox: (userId: string) => Promise<string | null>;
+  /** Records that Graph refused the org path for this user's mailbox. */
+  onOrgDenied: (userId: string, code: string | null) => Promise<void>;
   sleep: (ms: number) => Promise<void>;
   /** Retries for 429/503/504 and network errors. */
   maxRetries: number;
@@ -78,6 +92,9 @@ export async function forceTokenRefresh(userId: string): Promise<string> {
 const defaultConfig = (): GraphConfig => ({
   fetch: (input, init) => fetch(input, init),
   tokenProvider: (userId, { forceRefresh }) => (forceRefresh ? forceTokenRefresh(userId) : getGraphAccessToken(userId)),
+  appTokenProvider: ({ forceRefresh }) => appTokenProvider().getToken({ forceRefresh }),
+  orgMailbox: (userId) => orgMailboxFor(userId),
+  onOrgDenied: (userId, code) => markOrgDenied(userId, code),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   maxRetries: 3,
   maxInlineWaitSeconds: 20,
@@ -86,7 +103,7 @@ const defaultConfig = (): GraphConfig => ({
 
 let override: Partial<GraphConfig> | null = null;
 
-/** For tests: replace the fetch implementation, token provider or sleep. Pass null to reset. */
+/** For tests: replace the fetch implementation, token providers, org lookups or sleep. Pass null to reset. */
 export function configureGraph(cfg: Partial<GraphConfig> | null): void {
   override = cfg;
 }
@@ -115,7 +132,31 @@ export type GraphRequest = {
   timeoutMs?: number;
   /** Overrides config.maxRetries (e.g. 0 for latency-sensitive calls). */
   maxRetries?: number;
+  /**
+   * On the org path, whether a 403 access-denied answer marks the mailbox denied (default
+   * true). Off for endpoints whose 403 says nothing about calendar access, such as
+   * /onlineMeetings.
+   */
+  orgDeniedMarks?: boolean;
 };
+
+/** How a client reaches the mailbox: the user's delegated token, or the app-only token. */
+export type GraphRoute = { kind: "delegated" } | { kind: "org"; mailbox: string };
+
+/** Graph error codes that mean the app may not access the mailbox. */
+const ACCESS_DENIED_CODES = new Set(["ErrorAccessDenied", "AccessDenied", "ErrorAccessDeniedForUser", "Authorization_RequestDenied"]);
+
+export function isAccessDenied(err: unknown): err is GraphError {
+  return err instanceof GraphError && err.status === 403 && (err.code === null || ACCESS_DENIED_CODES.has(err.code));
+}
+
+/** Rewrites a "/me" path for the org path. Absolute URLs (next and delta links) are kept. */
+export function orgPath(pathOrUrl: string, mailbox: string): string {
+  if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
+  const path = pathOrUrl.startsWith("/") ? pathOrUrl : `/${pathOrUrl}`;
+  const m = /^\/me(?=$|[/?])/.exec(path);
+  return m ? `/users/${encodeURIComponent(mailbox)}${path.slice(3)}` : path;
+}
 
 export type GraphResponse<T> = { status: number; data: T; headers: Headers };
 
@@ -151,16 +192,53 @@ async function readError(res: Response): Promise<{ code: string | null; message:
 const RETRYABLE = new Set([429, 503, 504]);
 
 export class GraphClient {
-  constructor(readonly userId: string) {}
+  private route: GraphRoute | null;
+
+  /** `route` forces a path (the org access probe); otherwise it is resolved on the first request. */
+  constructor(
+    readonly userId: string,
+    route: GraphRoute | null = null,
+  ) {
+    this.route = route;
+  }
+
+  /** The path this client uses, resolving it when needed. */
+  async resolveRoute(): Promise<GraphRoute> {
+    await this.token(false);
+    return this.route!;
+  }
+
+  /**
+   * A token for this client's path. The first call tries the delegated token; when the user
+   * has no healthy delegated connection (CalendarConnectionBroken) it falls back to the org
+   * path if orgMailbox allows it, and rethrows otherwise.
+   */
+  private async token(forceRefresh: boolean): Promise<string> {
+    const cfg = config();
+    if (this.route?.kind === "org") return cfg.appTokenProvider({ forceRefresh });
+    if (this.route?.kind === "delegated") return cfg.tokenProvider(this.userId, { forceRefresh });
+    try {
+      const token = await cfg.tokenProvider(this.userId, { forceRefresh });
+      this.route = { kind: "delegated" };
+      return token;
+    } catch (err) {
+      if (!(err instanceof CalendarConnectionBroken)) throw err;
+      const mailbox = await cfg.orgMailbox(this.userId);
+      if (!mailbox) throw err;
+      this.route = { kind: "org", mailbox };
+      return cfg.appTokenProvider({ forceRefresh });
+    }
+  }
 
   async request<T = unknown>(method: string, pathOrUrl: string, req: GraphRequest = {}): Promise<GraphResponse<T>> {
     const cfg = config();
     const limits = limitsScope.getStore();
-    const url = resolveUrl(pathOrUrl);
     const maxRetries = capped(req.maxRetries ?? cfg.maxRetries, limits?.maxRetries);
     const timeoutMs = capped(req.timeoutMs ?? cfg.timeoutMs, limits?.timeoutMs);
     const maxInlineWaitSeconds = capped(cfg.maxInlineWaitSeconds, limits?.maxInlineWaitSeconds);
-    let token = await cfg.tokenProvider(this.userId, { forceRefresh: false });
+    let token = await this.token(false);
+    const route = this.route!;
+    const url = resolveUrl(route.kind === "org" ? orgPath(pathOrUrl, route.mailbox) : pathOrUrl);
     let refreshed = false;
     let attempt = 0;
 
@@ -190,7 +268,7 @@ export class GraphClient {
       if (res.status === 401 && !refreshed) {
         refreshed = true;
         void res.body?.cancel().catch(() => {});
-        token = await cfg.tokenProvider(this.userId, { forceRefresh: true });
+        token = await this.token(true);
         continue;
       }
 
@@ -209,7 +287,11 @@ export class GraphClient {
       if (!res.ok) {
         const { code, message } = await readError(res);
         const detail = message ? `: ${message.slice(0, 300)}` : "";
-        throw new GraphError(`Microsoft Graph ${method} failed with HTTP ${res.status}${code ? ` (${code})` : ""}${detail}`, res.status, code, requestId);
+        const err = new GraphError(`Microsoft Graph ${method} failed with HTTP ${res.status}${code ? ` (${code})` : ""}${detail}`, res.status, code, requestId);
+        if (route.kind === "org" && req.orgDeniedMarks !== false && isAccessDenied(err)) {
+          await cfg.onOrgDenied(this.userId, code);
+        }
+        throw err;
       }
 
       if (res.status === 204 || res.status === 202) {

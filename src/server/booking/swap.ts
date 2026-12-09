@@ -1,4 +1,5 @@
 import "server-only";
+import { outlookOrgConnectionOn } from "@/server/graph/org-access";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { service, withSessionUser, type Db, type Tx } from "@/server/db/client";
@@ -117,7 +118,7 @@ type HostRow = {
   graph_event_id: string | null;
 };
 
-type TargetRow = { id: string; name: string; is_active: boolean; calendar_status: string | null; team_member_id: string | null };
+type TargetRow = { id: string; name: string; is_active: boolean; calendar_ok: boolean; team_member_id: string | null };
 
 /** Everything a check or a swap knows before its transaction. */
 type Prepared = {
@@ -171,10 +172,10 @@ async function pageSwapRole(db: Db, actorId: string, pageTeamId: string | null):
 
 /** The target user, with their active member row on the page's team. */
 async function loadTarget(db: Db, userId: string, pageTeamId: string | null): Promise<TargetRow | null> {
+  const orgOn = await outlookOrgConnectionOn();
   const [t] = await db<TargetRow[]>`
-    select u.id, u.name, u.is_active, cc.status::text as calendar_status, tm.id as team_member_id
+    select u.id, u.name, u.is_active, app.calendar_connected(u.id, ${orgOn}) as calendar_ok, tm.id as team_member_id
     from app.users u
-    left join app.calendar_connections cc on cc.user_id = u.id
     left join app.team_members tm on tm.team_id = ${pageTeamId}::uuid and tm.user_id = u.id and tm.status = 'active'
     where u.id = ${userId}
     limit 1
@@ -363,7 +364,7 @@ async function prepareAuthorized(auth: Authorized, req: HostCheckRequest, opts: 
   else p.hardBlocks.push("host_not_on_booking");
 
   if (!p.alreadyApplied && active.some((h) => h.user_id === target.id)) p.hardBlocks.push("target_already_host");
-  if (target.calendar_status !== "healthy") p.hardBlocks.push("target_no_calendar");
+  if (!target.calendar_ok) p.hardBlocks.push("target_no_calendar");
   if (p.hardBlocks.length || p.alreadyApplied) return p;
 
   await checkTarget(p, opts);
@@ -598,10 +599,9 @@ async function swapInTransaction(tx: Tx, t: SwapTx): Promise<Reassignment> {
   if (p.alreadyApplied) throw refuse("host_changed");
   if (!from.active) throw refuse("host_changed");
   if (active.some((h) => h.user_id === to)) throw refuse("target_already_host");
-  const [cal] = await tx<{ healthy: boolean }[]>`
-    select exists (select 1 from app.calendar_connections where user_id = ${to} and status = 'healthy') as healthy
-  `;
-  if (!cal.healthy) throw refuse("target_no_calendar");
+  const orgOn = await outlookOrgConnectionOn();
+  const [cal] = await tx<{ ok: boolean }[]>`select app.calendar_connected(${to}::uuid, ${orgOn}) as ok`;
+  if (!cal.ok) throw refuse("target_no_calendar");
 
   const range = blockedRange(loaded, b.start_at.getTime(), b.end_at.getTime());
   const timeOff = (await loadTimeOffRanges(tx, [to], range.from, range.to)).get(to) ?? [];

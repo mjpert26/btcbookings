@@ -1,4 +1,5 @@
 import "server-only";
+import { outlookOrgConnectionOn } from "@/server/graph/org-access";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { service, withUser, type Tx } from "@/server/db/client";
@@ -227,7 +228,8 @@ async function lockMemberForChange(tx: Tx, teamMemberId: string, teamId?: string
 
 /**
  * Status a member gets when they are (re)activated (PLAN 4.5): active only with an active
- * app user and a healthy Outlook connection, otherwise pending_onboarding. Team admins cannot
+ * app user and a usable Outlook calendar (a healthy connection, or the Outlook organization
+ * connection: app.calendar_connected), otherwise pending_onboarding. Team admins cannot
  * read other users' calendar rows under RLS, so only the status column is read with the
  * service connection, after the caller's team-admin check.
  */
@@ -235,8 +237,9 @@ async function activationStatus(tx: Tx, userId: string | null): Promise<"active"
   if (!userId) return "pending_onboarding";
   const [u] = await tx<{ id: string }[]>`select id from app.users where id = ${userId} and is_active`;
   if (!u) return "pending_onboarding";
-  const [cc] = await service()<{ status: string }[]>`select status from app.calendar_connections where user_id = ${userId}`;
-  return cc?.status === "healthy" ? "active" : "pending_onboarding";
+  const orgOn = await outlookOrgConnectionOn();
+  const [cc] = await service()<{ ok: boolean }[]>`select app.calendar_connected(${userId}::uuid, ${orgOn}) as ok`;
+  return cc?.ok ? "active" : "pending_onboarding";
 }
 
 export type MemberOverrideOptions = {

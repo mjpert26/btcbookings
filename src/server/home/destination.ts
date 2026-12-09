@@ -1,4 +1,5 @@
 import "server-only";
+import { outlookOrgConnectionOn } from "@/server/graph/org-access";
 import type { Db } from "@/server/db/client";
 import type { Locale } from "@/i18n/locales";
 import { bookable, eventPath, loadEventTypeById, loadPool } from "@/server/booking/load";
@@ -99,14 +100,17 @@ export async function eventTypePath(db: Db, eventTypeId: string, locale: Locale)
   return eventPath(owner.kind, owner.slug, row.slug, row.language);
 }
 
-/** An active app user with this email (case-insensitive) and a healthy calendar connection. */
+/**
+ * An active app user with this email (case-insensitive) whose calendar can be used: a healthy
+ * delegated connection, or the Outlook organization connection (app.calendar_connected).
+ */
 export async function bookableUserByEmail(db: Db, email: string): Promise<{ id: string; email: string } | null> {
   if (!email || email.length > 254) return null;
+  const orgOn = await outlookOrgConnectionOn();
   const [u] = await db<{ id: string; email: string }[]>`
     select u.id, u.email::text as email
     from app.users u
-    join app.calendar_connections cc on cc.user_id = u.id
-    where u.email = ${email} and u.is_active and cc.status = 'healthy'
+    where u.email = ${email} and u.is_active and app.calendar_connected(u.id, ${orgOn})
   `;
   return u ?? null;
 }

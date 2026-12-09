@@ -209,7 +209,12 @@ async function recordLinkRequest(tx: Tx, importedUserId: string, claims: Identit
  * Links queue-sourced members who had never signed in, and returns pending members to
  * active now that the calendar connection is healthy.
  */
-export async function activatePendingMemberships(tx: Tx, userId: string, email: string): Promise<void> {
+export async function activatePendingMemberships(
+  tx: Tx,
+  userId: string,
+  email: string,
+  reason: "signed_in_and_connected_outlook" | "outlook_org_connection" = "signed_in_and_connected_outlook",
+): Promise<void> {
   await tx`update app.team_members set user_id = ${userId} where email = ${email} and user_id is null`;
   const activated = await tx<{ id: string; team_id: string }[]>`
     update app.team_members set status = 'active', paused_reason = null
@@ -220,7 +225,7 @@ export async function activatePendingMemberships(tx: Tx, userId: string, email: 
     await tx`
       insert into app.membership_events (team_id, team_member_id, email, old_status, new_status, source, detail)
       values (${m.team_id}, ${m.id}, ${email}, 'pending_onboarding', 'active', 'system',
-              ${tx.json({ reason: "signed_in_and_connected_outlook" })})
+              ${tx.json({ reason })})
     `;
     await enqueueMemberSlackJobs(tx, { teamId: m.team_id, teamMemberId: m.id, idempotencyKey: `activate:${m.id}:${Date.now()}` });
   }

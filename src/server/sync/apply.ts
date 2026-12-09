@@ -1,4 +1,5 @@
 import "server-only";
+import { outlookOrgConnectionOn } from "@/server/graph/org-access";
 import { createHash } from "node:crypto";
 import { service, type Tx } from "@/server/db/client";
 import { writeAudit } from "@/server/audit";
@@ -402,10 +403,10 @@ async function loadMembers(tx: Tx, teamId: string, email?: string): Promise<Curr
 async function loadAppUsers(tx: Tx, emails: string[]): Promise<Map<string, AppUserInfo>> {
   const out = new Map<string, AppUserInfo>();
   if (emails.length === 0) return out;
+  const orgOn = await outlookOrgConnectionOn();
   const rows = await tx<{ id: string; email: string; healthy: boolean }[]>`
-    select u.id, lower(u.email::text) as email, coalesce(cc.status = 'healthy', false) as healthy
+    select u.id, lower(u.email::text) as email, app.calendar_connected(u.id, ${orgOn}) as healthy
     from app.users u
-    left join app.calendar_connections cc on cc.user_id = u.id
     where u.is_active and u.email = any(${emails}::citext[])
   `;
   for (const r of rows) out.set(r.email, { userId: r.id, calendarHealthy: r.healthy });

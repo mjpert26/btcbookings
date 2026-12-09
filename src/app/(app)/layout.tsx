@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { requireUser } from "@/server/auth/session";
 import { env } from "@/server/env";
+import { isCalendarConnected } from "@/server/graph/org-access";
 import { AppShell } from "@/components/app/AppShell";
 import { ImpersonationBanner } from "@/components/app/ImpersonationBanner";
 import { ReconnectBanner } from "@/components/app/ReconnectBanner";
@@ -14,7 +15,8 @@ export const dynamic = "force-dynamic";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
-  const needsReconnect = user.calendarStatus !== "healthy";
+  // Not shown while the Outlook organization connection serves the user's calendar.
+  const needsReconnect = user.calendarStatus !== "healthy" && !(await isCalendarConnected(user.id));
   // While an admin is signed in as this user, every page says so and offers the way back. The
   // banner counts down on the client, because this layout does not re-render on navigation. It
   // is keyed by the end time: a refresh (new msLeft) updates it in place and keeps focus on

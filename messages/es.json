@@ -160,6 +160,7 @@
     "email": "Correo electrónico",
     "phone": "Teléfono",
     "inviteeTimezone": "Zona horaria del invitado",
+    "teamsJoin": "Unirse a la reunión de Microsoft Teams",
     "manage": "¿Necesita hacer un cambio? Use el enlace para reprogramar o cancelar que aparece en el correo de confirmación."
   },
   "clock": {

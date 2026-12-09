@@ -1,4 +1,5 @@
 import "server-only";
+import { outlookOrgConnectionOn } from "@/server/graph/org-access";
 import { withUser, type Tx } from "@/server/db/client";
 import { writeAudit } from "@/server/audit";
 import { IMPORT_SOURCE } from "@/server/import/calendly/map";
@@ -76,29 +77,27 @@ function eligible(tx: Tx) {
 
 /**
  * Whether the page can offer times: for a personal page its owner, for a team page at least
- * one of its hosts (every active member when it lists none), is active and has a healthy
- * Outlook connection. A collective page needs every required host in that pool connected,
+ * one of its hosts (every active member when it lists none), is active and has a usable
+ * Outlook calendar (app.calendar_connected: a healthy connection, or the Outlook organization
+ * connection when `orgOn`). A collective page needs every required host in that pool connected,
  * and at least one required host. Mirrors loadPool() and the slot rules of the booking engine.
  */
-function hostConnected(tx: Tx) {
+function hostConnected(tx: Tx, orgOn: boolean) {
   return tx`
     case when et.team_id is null then exists (
       select 1 from app.users u
-      join app.calendar_connections cc on cc.user_id = u.id and cc.status = 'healthy'
-      where u.id = et.owner_user_id and u.is_active
+      where u.id = et.owner_user_id and u.is_active and app.calendar_connected(u.id, ${orgOn})
     ) when et.scheduling_mode = 'collective' then coalesce((
-      select bool_and(coalesce(cc.status = 'healthy', false)) filter (where coalesce(h.is_required, true))
+      select bool_and(app.calendar_connected(u.id, ${orgOn})) filter (where coalesce(h.is_required, true))
       from app.team_members tm
       join app.users u on u.id = tm.user_id and u.is_active
       left join app.event_type_hosts h on h.event_type_id = et.id and h.team_member_id = tm.id
-      left join app.calendar_connections cc on cc.user_id = u.id
       where tm.team_id = et.team_id and tm.status = 'active'
         and (h.team_member_id is not null or not exists (select 1 from app.event_type_hosts h2 where h2.event_type_id = et.id))
     ), false) else exists (
       select 1 from app.team_members tm
       join app.users u on u.id = tm.user_id and u.is_active
-      join app.calendar_connections cc on cc.user_id = u.id and cc.status = 'healthy'
-      where tm.team_id = et.team_id and tm.status = 'active'
+      where tm.team_id = et.team_id and tm.status = 'active' and app.calendar_connected(u.id, ${orgOn})
         and (
           exists (select 1 from app.event_type_hosts h where h.event_type_id = et.id and h.team_member_id = tm.id)
           or not exists (select 1 from app.event_type_hosts h where h.event_type_id = et.id)
@@ -108,12 +107,13 @@ function hostConnected(tx: Tx) {
 }
 
 export async function listImportedPages(actor: Actor): Promise<ImportedPagesRow[]> {
+  const orgOn = await outlookOrgConnectionOn();
   return withUser(actor.id, async (tx) => {
     await assertAdmin(tx);
     return tx<ImportedPagesRow[]>`
       with imported as (
         select et.id, et.team_id, et.owner_user_id, et.is_active, (${eligible(tx)}) as eligible,
-               (${hostConnected(tx)}) as host_connected,
+               (${hostConnected(tx, orgOn)}) as host_connected,
                coalesce((et.import_meta ->> 'needsHosts')::boolean, false)
                  and not exists (select 1 from app.event_type_hosts h where h.event_type_id = et.id) as needs_hosts
         from app.event_types et
@@ -122,7 +122,7 @@ export async function listImportedPages(actor: Actor): Promise<ImportedPagesRow[
       -- Assignments that stand for merged imported personal pages.
       assigned as (
         select a.user_id, a.is_active, a.import_ready,
-               exists (select 1 from app.calendar_connections cc where cc.user_id = a.user_id and cc.status = 'healthy') as host_connected
+               app.calendar_connected(a.user_id, ${orgOn}) as host_connected
         from app.event_type_assignments a
         join app.event_types et on et.id = a.event_type_id and et.merge_key is not null
       ),
@@ -140,8 +140,7 @@ export async function listImportedPages(actor: Actor): Promise<ImportedPagesRow[
              count(*) filter (where i.needs_hosts)::int as "needsHosts",
              count(*) filter (where i.is_active)::int as live,
              (select count(*) from team_hosts th
-                join app.calendar_connections cc on cc.user_id = th.user_id and cc.status = 'healthy'
-              where th.team_id = t.id)::int as connected,
+              where th.team_id = t.id and app.calendar_connected(th.user_id, ${orgOn}))::int as connected,
              (select count(*) from team_hosts th where th.team_id = t.id)::int as hosts,
              count(*) filter (where i.eligible and not i.is_active and not i.host_connected)::int as "readyNotConnected"
       from imported i join app.teams t on t.id = i.team_id
@@ -151,7 +150,7 @@ export async function listImportedPages(actor: Actor): Promise<ImportedPagesRow[
              count(*) filter (where p.eligible and not p.is_active)::int,
              0,
              count(*) filter (where p.is_active)::int,
-             (case when bool_or(cc.status = 'healthy') then 1 else 0 end)::int,
+             (case when app.calendar_connected(u.id, ${orgOn}) then 1 else 0 end)::int,
              1,
              count(*) filter (where p.eligible and not p.is_active and not p.host_connected)::int
       from (
@@ -160,7 +159,6 @@ export async function listImportedPages(actor: Actor): Promise<ImportedPagesRow[
         select a.user_id, a.import_ready, a.is_active, a.host_connected from assigned a
       ) p
       join app.users u on u.id = p.user_id
-      left join app.calendar_connections cc on cc.user_id = u.id
       group by u.id, u.name, u.slug
       order by kind, name
     `;
@@ -188,10 +186,11 @@ function scopeFilter(tx: Tx, scope: CutoverScope) {
  * rep or team they go live and are counted in liveWithoutCalendar, so the caller can warn.
  */
 export async function goLiveImportedPages(actor: Actor, scope: CutoverScope): Promise<GoLiveResult> {
+  const orgOn = await outlookOrgConnectionOn();
   return withUser(actor.id, async (tx) => {
     await assertAdmin(tx);
     const candidates = await tx<{ id: string; team: boolean; connected: boolean }[]>`
-      select et.id, et.team_id is not null as team, (${hostConnected(tx)}) as connected
+      select et.id, et.team_id is not null as team, (${hostConnected(tx, orgOn)}) as connected
       from app.event_types et
       where et.import_source = ${IMPORT_SOURCE} and not et.is_active and et.merged_into_event_type_id is null
         and ${eligible(tx)}
@@ -201,8 +200,8 @@ export async function goLiveImportedPages(actor: Actor, scope: CutoverScope): Pr
     const assignmentCandidates = await tx<{ event_type_id: string; user_id: string; connected: boolean }[]>`
       select a.event_type_id, a.user_id,
              exists (
-               select 1 from app.users u join app.calendar_connections cc on cc.user_id = u.id and cc.status = 'healthy'
-               where u.id = a.user_id and u.is_active
+               select 1 from app.users u
+               where u.id = a.user_id and u.is_active and app.calendar_connected(u.id, ${orgOn})
              ) as connected
       from app.event_type_assignments a
       where a.import_ready and not a.is_active and ${assignmentScope(tx, scope)}

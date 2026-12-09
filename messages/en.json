@@ -160,6 +160,7 @@
     "email": "Email",
     "phone": "Phone",
     "inviteeTimezone": "Invitee time zone",
+    "teamsJoin": "Join the Microsoft Teams meeting",
     "manage": "Need to make a change? Use the reschedule or cancel link in the confirmation email."
   },
   "clock": {

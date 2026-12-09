@@ -207,6 +207,90 @@ describe("SF_LEAD_ID_MATCH on", () => {
   });
 });
 
+describe("reschedules on a create-mode page", () => {
+  const settings = { create_sf_lead: true, lead_mode: "create" as const };
+
+  /** A first booking linked to its requested Lead, rescheduled once. */
+  async function linkedChain() {
+    const p = await page({ leadMode: "create" });
+    const first = await booking(p, { requested: LEAD18 });
+    await sql`update app.bookings set status = 'rescheduled', sf_lead_id = ${LEAD18}, sf_lead_status = 'updated', sf_lead_matched_by = 'lead_id' where id = ${first}`;
+    const moved = await booking(p, { requested: LEAD18, rescheduledFrom: first });
+    // insertBooking copies the Lead and its status along the chain.
+    await sql`update app.bookings set sf_lead_id = ${LEAD18}, sf_lead_status = 'updated' where id = ${moved}`;
+    await sql.begin((tx) => enqueueSfLeadOnReschedule(tx, { oldBookingId: first, newBookingId: moved, settings }));
+    return { p, first, moved };
+  }
+
+  it("sends leadId on the reschedule job while the switch is on, so the Lead gets the new time", async () => {
+    const { moved } = await linkedChain();
+    expect(await jobOf(moved)).toBeDefined();
+    const http = mockFetch([UPDATED_BY_ID]);
+    await run({ fetch: http.fn, switches: switchAt(true).switches });
+    expect(http.sent()).toHaveLength(1);
+    expect(http.sent()[0]).toMatchObject({ bookingId: moved, leadId: LEAD18, contract: 2, isReschedule: true, mode: "create" });
+    const [b] = await sql`select sf_lead_id, sf_lead_status, sf_lead_matched_by from app.bookings where id = ${moved}`;
+    expect(b).toEqual({ sf_lead_id: LEAD18, sf_lead_status: "updated", sf_lead_matched_by: "lead_id" });
+  });
+
+  it("calls nothing and changes nothing while the switch is off, as today", async () => {
+    const { moved } = await linkedChain();
+    const http = mockFetch([UPDATED_BY_ID]);
+    await run({ fetch: http.fn, switches: switchAt(false).switches });
+    expect(http.calls).toHaveLength(0);
+    expect(await jobOf(moved)).toMatchObject({ status: "succeeded" });
+    const [b] = await sql`select sf_lead_id, sf_lead_status from app.bookings where id = ${moved}`;
+    expect(b).toEqual({ sf_lead_id: LEAD18, sf_lead_status: "updated" });
+  });
+
+  it("leaves a waiting first-booking job to run as today while the switch is off", async () => {
+    const p = await page({ leadMode: "create" });
+    const first = await booking(p, { requested: LEAD18 });
+    await enqueueFor(first, p.eventTypeId);
+    await sql`update app.bookings set status = 'rescheduled' where id = ${first}`;
+    const moved = await booking(p, { requested: LEAD18, rescheduledFrom: first });
+    await sql`update app.bookings set sf_lead_status = 'pending' where id = ${moved}`;
+    await sql.begin((tx) => enqueueSfLeadOnReschedule(tx, { oldBookingId: first, newBookingId: moved, settings }));
+    expect(await jobOf(first)).toMatchObject({ status: "pending" });
+
+    const created = { status: 200, body: { status: "created", leadId: LEAD18, problems: [] } };
+    const http = mockFetch([created]);
+    await run({ fetch: http.fn, switches: switchAt(false).switches });
+    expect(http.sent()).toHaveLength(1);
+    expect(http.sent()[0]).toMatchObject({ bookingId: first, mode: "create", isReschedule: false });
+    expect(http.sent()[0]).not.toHaveProperty("leadId");
+    // As today, the first booking's outcome is copied to the booking it was rescheduled to.
+    const [b] = await sql`select sf_lead_id, sf_lead_status from app.bookings where id = ${moved}`;
+    expect(b).toEqual({ sf_lead_id: LEAD18, sf_lead_status: "created" });
+  });
+
+  it("takes over a waiting first-booking job with the Lead Id while the switch is on", async () => {
+    const p = await page({ leadMode: "create" });
+    const first = await booking(p, { requested: LEAD18 });
+    await enqueueFor(first, p.eventTypeId);
+    await sql`update app.bookings set status = 'rescheduled' where id = ${first}`;
+    const moved = await booking(p, { requested: LEAD18, rescheduledFrom: first });
+    await sql.begin((tx) => enqueueSfLeadOnReschedule(tx, { oldBookingId: first, newBookingId: moved, settings }));
+
+    const http = mockFetch([UPDATED_BY_ID]);
+    await run({ fetch: http.fn, switches: switchAt(true).switches });
+    expect(http.sent()).toHaveLength(1);
+    expect(http.sent()[0]).toMatchObject({ bookingId: moved, leadId: LEAD18, contract: 2, isReschedule: false });
+    expect(await jobOf(first)).toMatchObject({ status: "succeeded", result: { skipped: "superseded_by_reschedule" } });
+    const [b] = await sql`select sf_lead_id, sf_lead_matched_by from app.bookings where id = ${moved}`;
+    expect(b).toEqual({ sf_lead_id: LEAD18, sf_lead_matched_by: "lead_id" });
+  });
+
+  it("enqueues nothing for a booking without a requested Lead Id, as today", async () => {
+    const p = await page({ leadMode: "create" });
+    const first = await booking(p);
+    await sql`update app.bookings set status = 'rescheduled', sf_lead_id = ${LEAD18}, sf_lead_status = 'created' where id = ${first}`;
+    const moved = await booking(p, { rescheduledFrom: first });
+    expect(await sql.begin((tx) => enqueueSfLeadOnReschedule(tx, { oldBookingId: first, newBookingId: moved, settings }))).toBeNull();
+    expect(await jobOf(moved)).toBeUndefined();
+  });
+});
+
 describe("pages without Lead Create", () => {
   it("stores the requested Id only: no lead job without settings or with create_sf_lead off", async () => {
     vi.stubGlobal("fetch", async () => {

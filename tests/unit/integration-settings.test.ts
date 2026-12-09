@@ -74,6 +74,7 @@ describe("integration settings catalog", () => {
         "REP_NO_SHOW_SF_TASK",
         "SF_LEAD_OWNER_SYNC",
         "SF_LEAD_ID_MATCH",
+        "OUTLOOK_ORG_CONNECTION",
       ].sort(),
     );
     for (const k of SECRET_KEYS) expect(isSecretKey(k)).toBe(true);
@@ -106,6 +107,7 @@ describe("integration settings catalog", () => {
       "Bot protection (Turnstile)",
       "Salesforce and n8n",
       "Salesforce owner sync and no-shows",
+      "Outlook organization connection",
     ]);
   });
 });

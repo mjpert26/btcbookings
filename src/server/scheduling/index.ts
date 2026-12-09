@@ -5,9 +5,13 @@ export {
   allDayDateIn,
   defaultSlotInterval,
   expandSchedule,
+  explainHostAvailability,
   generateSlots,
   localToInstant,
   mergeRanges,
+  type HostConflict,
+  type HostExplanation,
+  type HostHardBlock,
 } from "./slots";
 export { assignHost, simulateAssignments, type SimulationOptions } from "./assign";
 export {

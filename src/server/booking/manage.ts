@@ -15,7 +15,9 @@ import {
   lockAssignment,
   pgCode,
   recordRoundRobin,
+  type BookingHostInsert,
 } from "@/server/booking/engine";
+import { loadPinnedHosts, pinnedPool, pinnedRows, pinnedSlots } from "@/server/booking/pinned-hosts";
 import { insertBooking } from "@/server/booking/create";
 import {
   enqueueBookingCancelled,
@@ -101,7 +103,11 @@ export async function cancelByInvitee(token: string, reason: string | undefined,
   return buildPublicView(sql, booking, now);
 }
 
-/** Slots for rescheduling: the booking's own hold does not block its new time. */
+/**
+ * Slots for rescheduling: the booking's own hold does not block its new time. A booking with a
+ * manually swapped host keeps its hosts (pinned-hosts.ts): only times when all of them are
+ * free by their own rules are offered.
+ */
 export async function rescheduleSlots(
   token: string,
   range: { from: Date; to: Date },
@@ -114,13 +120,19 @@ export async function rescheduleSlots(
   if (!booking || !isLive(booking, now)) throw new BookingError("not_allowed", "Booking cannot be rescheduled");
   const loaded = await loadEventTypeById(sql, booking.event_type_id);
   if (!loaded || !loaded.active) throw new BookingError("not_allowed", "Booking cannot be rescheduled");
-  return slotsFor(sql, loaded, {
+  const opts = {
     from: range.from.getTime(),
     to: range.to.getTime(),
     durationMin: Math.round((booking.end_at.getTime() - booking.start_at.getTime()) / MINUTE),
     now,
     excludeBookingId: id,
-  });
+  };
+  const pinned = await loadPinnedHosts(sql, id);
+  if (pinned) {
+    const pool = await pinnedPool(sql, loaded, pinned);
+    return pool ? pinnedSlots(sql, loaded, pool, opts) : [];
+  }
+  return slotsFor(sql, loaded, opts);
 }
 
 /**
@@ -153,6 +165,10 @@ function withoutOwnEvent(
  * sf_lead_create job for the new booking updates the Lead with the new time (see
  * enqueueSfLeadOnReschedule); in 'create' mode Salesforce is not called. The REST and MCP
  * reschedule (src/server/api/services/bookings.ts) goes through this function too.
+ *
+ * A booking with a manually swapped host keeps its active hosts (spec 2.8, pinned-hosts.ts):
+ * the new time must suit all of them by their own rules, their roles are kept, assigned_at is
+ * copied, and no host is chosen or credited.
  */
 export async function rescheduleByInvitee(
   token: string,
@@ -176,7 +192,8 @@ export async function rescheduleByInvitee(
   if (startMs === current.start_at.getTime()) throw new BookingError("invalid", "Choose a different time");
 
   const range = blockedRange(loaded, startMs, endMs);
-  const prePool = opts.liveBusy ? await loadPool(sql, loaded) : [];
+  const pinnedBefore = await loadPinnedHosts(sql, id);
+  const prePool = !opts.liveBusy ? [] : pinnedBefore ? ((await pinnedPool(sql, loaded, pinnedBefore)) ?? []) : await loadPool(sql, loaded);
   const liveBusy = await fetchLiveBusy(
     opts.liveBusy,
     prePool.filter((p) => p.eligible).map((p) => p.userId),
@@ -193,6 +210,10 @@ export async function rescheduleByInvitee(
       const old = await bookingById(tx, id, { forUpdate: true });
       if (!old || !isLive(old, now)) throw new BookingError("not_allowed", "Booking cannot be rescheduled");
       const oldHosts = await bookingHosts(tx, id, true);
+      // Read under the booking lock: a swap committed meanwhile is pinned too.
+      const pinned = await loadPinnedHosts(tx, id);
+      const pinnedHostPool = pinned ? await pinnedPool(tx, loaded, pinned) : null;
+      if (pinned && !pinnedHostPool) throw new SlotTakenError();
       await tx`update app.booking_hosts set active = false where booking_id = ${id}`;
 
       const confirmed = await confirmSlot(tx, loaded, {
@@ -202,13 +223,16 @@ export async function rescheduleByInvitee(
         liveBusy: withoutOwnEvent(liveBusy, oldHosts.map((h) => h.user_id), old.start_at.getTime(), old.end_at.getTime()),
         lockMembers: true,
         excludeBookingId: id,
+        ...(pinnedHostPool ? { pool: pinnedHostPool, hostSchedules: true, mode: "collective" as const } : {}),
       });
       if (!confirmed) throw new SlotTakenError();
 
       const original = oldHosts.find((h) => h.role === "primary")?.user_id;
       const exclude = new Set<string>();
       for (let attempt = 0; attempt < 2; attempt++) {
-        const hosts = chooseHosts(loaded, confirmed, { preferredUserIds: original ? [original] : [], exclude });
+        const hosts: BookingHostInsert[] | null = pinned
+          ? pinnedRows(pinned)
+          : chooseHosts(loaded, confirmed, { preferredUserIds: original ? [original] : [], exclude });
         if (!hosts) throw new SlotTakenError();
         const bookingId = randomUUID();
         const issued = issueManageToken(bookingId);
@@ -238,7 +262,7 @@ export async function rescheduleByInvitee(
             `;
           });
         } catch (err) {
-          if (pgCode(err) === EXCLUSION_VIOLATION && et.scheduling_mode === "round_robin" && attempt === 0) {
+          if (pgCode(err) === EXCLUSION_VIOLATION && !pinned && et.scheduling_mode === "round_robin" && attempt === 0) {
             exclude.add(hosts[0].userId);
             continue;
           }
@@ -267,7 +291,7 @@ export async function rescheduleByInvitee(
           },
         });
         // Round-robin credit goes to a newly assigned host only; keeping the same host is not a new assignment.
-        if (et.scheduling_mode === "round_robin" && hosts[0].userId !== original) {
+        if (!pinned && et.scheduling_mode === "round_robin" && hosts[0].userId !== original) {
           await recordRoundRobin(tx, hosts[0].teamMemberId);
         }
         await enqueueBookingRescheduled(tx, {

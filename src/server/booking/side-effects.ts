@@ -1,13 +1,13 @@
 import "server-only";
 import type { Db } from "@/server/db/client";
 import { enqueue } from "@/server/jobs/queue";
-import type { JobPayloads } from "@/server/jobs/kinds";
+import type { HostSwapRef, JobPayloads } from "@/server/jobs/kinds";
 import { encryptSecret } from "@/server/crypto/aes";
 import { randomToken, sha256Hex } from "@/server/crypto/random";
 import type { ResolvedEventType } from "@/server/scheduling";
 import { enqueueSfLeadOnReschedule } from "@/server/salesforce/jobs";
 import { sfLeadMaxAttempts } from "@/server/salesforce/retry";
-import { enqueueBookingSlackNotices } from "@/server/slack/booking-notices";
+import { bookingNotifyConfig, enqueueBookingSlackNotices } from "@/server/slack/booking-notices";
 import { DEFAULT_MERCHANT_CHANNELS } from "@/lib/reminders";
 
 /**
@@ -29,6 +29,16 @@ import { DEFAULT_MERCHANT_CHANNELS } from "@/lib/reminders";
  * A host reassignment (booking/jobs.ts) adds its booking_reassign job id as the suffix to
  * every key it enqueues (and to the host_notice event), so a booking that returns to a
  * previous host gets new jobs instead of colliding with that host's earlier, cancelled ones.
+ *
+ * A manual host swap (booking/swap.ts, enqueueHostSwapped) keys every job with its swap id:
+ *   graph_event_upsert  <bookingId>:upsert:swap:<to>:<swapId>
+ *   graph_event_delete  <bookingId>:delete:<from>:<swapId>          (primary changed only)
+ *   email_send          <bookingId>:host_changed:<swapId>             (invitee)
+ *                       <bookingId>:host_assigned:<to>:<swapId>
+ *                       <bookingId>:host_removed:<from>:<swapId>
+ *   slack_dm_send       <bookingId>:slack_removed:<from>:<swapId>     (SLACK_HOST_DMS on)
+ *   slack_admin_alert   <bookingId>:swap_admin_post:<swapId>
+ *   reminders and Slack booking notices with the swap id as suffix
  *
  * Every reminder job carries payload.bookingId and booking_id, so the
  * jobs_skip_imported_bookings trigger drops them for imported bookings.
@@ -58,20 +68,41 @@ export async function enqueueGraphUpsert(db: Db, bookingId: string, suffix?: str
   });
 }
 
+/**
+ * Removes a host's Outlook event of the booking. `role` (host swap) names the role the user
+ * lost, so the delete is skipped only when they hold that role again; `runAt` delays it.
+ */
 export async function enqueueGraphDelete(
   db: Db,
   bookingId: string,
   host: { userId: string; graphEventId: string | null },
   suffix?: string,
+  opts: { role?: "primary" | "collective"; runAt?: Date } = {},
 ): Promise<void> {
-  const payload: JobPayloads["graph_event_delete"] = { bookingId, userId: host.userId, graphEventId: host.graphEventId };
+  const payload: JobPayloads["graph_event_delete"] = {
+    bookingId,
+    userId: host.userId,
+    graphEventId: host.graphEventId,
+    ...(opts.role ? { role: opts.role } : {}),
+  };
   const key = `${bookingId}:delete:${host.userId}`;
   await enqueue(db, {
     kind: "graph_event_delete",
     payload,
     idempotencyKey: suffix ? `${key}:${suffix}` : key,
     bookingId,
+    runAt: opts.runAt,
   });
+}
+
+/**
+ * Forgets the Teams link of the previous primary host's event, which the graph_event_delete
+ * job is removing. Until the new host's upsert stores the new link, emails and the manage page
+ * say the link is in the host's Outlook invitation instead of offering a dead one. Used when
+ * the primary host changes (host reassignment and host swap).
+ */
+export async function clearOldTeamsLink(db: Db, bookingId: string): Promise<void> {
+  await db`update app.bookings set online_meeting_url = null where id = ${bookingId} and location_type = 'teams'`;
 }
 
 export type MerchantReminderChannel = "email" | "sms";
@@ -353,6 +384,76 @@ export async function enqueueBookingRescheduled(
     newBookingId: input.newBookingId,
     settings: input.resolved?.sfSettings,
   });
+}
+
+/** The host's Outlook removal after a swap waits this long, so the merchant gets the new invitation first. */
+export const SWAP_DELETE_DELAY_MS = 60_000;
+
+/**
+ * Jobs for a manual host swap (spec 2.5), inside the swap transaction, after the new host's
+ * row is in place and the old one is reassigned:
+ *
+ * - Outlook: the new primary's event is created, or the primary's event gets the new attendee
+ *   list; when the primary changed, the old primary's event is deleted a minute later with
+ *   role 'primary' (a former primary who comes back as a co-host still loses it).
+ * - Emails: the invitee (booking_host_changed), the new host (host_booking_assigned) and the
+ *   removed host (host_booking_removed), always, whatever notify_host_by_email says (A7).
+ * - The removed host's pending reminders end ("host removed"); the new host gets their own.
+ * - Slack: the bookings channel post and the new host's message (existing settings), and the
+ *   removed host's message when SLACK_HOST_DMS is on.
+ * - `adminPost`: the admin channel text, for forced swaps and team admin self-assignment.
+ *
+ * The Salesforce owner sync is not enqueued here: the swap calls enqueueOwnerSyncForSwap.
+ */
+export async function enqueueHostSwapped(
+  db: Db,
+  input: {
+    bookingId: string;
+    swapId: string;
+    actorUserId: string;
+    from: { userId: string; role: "primary" | "collective"; graphEventId: string | null };
+    toUserId: string;
+    startMs: number;
+    adminPost: string | null;
+    now?: number;
+  },
+): Promise<void> {
+  const { bookingId, swapId, toUserId: to } = input;
+  const from = input.from.userId;
+  const now = input.now ?? Date.now();
+  const swap: HostSwapRef = { swapId, actorUserId: input.actorUserId, fromUserId: from, toUserId: to };
+
+  await enqueueGraphUpsert(db, bookingId, `swap:${to}:${swapId}`);
+  if (input.from.role === "primary") {
+    await enqueueGraphDelete(db, bookingId, { userId: from, graphEventId: input.from.graphEventId }, swapId, {
+      role: "primary",
+      runAt: new Date(Date.now() + SWAP_DELETE_DELAY_MS),
+    });
+  }
+
+  await enqueueEmail(db, { template: "booking_host_changed", bookingId, recipient: "invitee", swap }, `${bookingId}:host_changed:${swapId}`);
+  await enqueueEmail(db, { template: "host_booking_assigned", bookingId, recipient: { userId: to }, swap }, `${bookingId}:host_assigned:${to}:${swapId}`);
+  await enqueueEmail(db, { template: "host_booking_removed", bookingId, recipient: { userId: from }, swap }, `${bookingId}:host_removed:${from}:${swapId}`);
+
+  await cancelPendingReminders(db, bookingId, { userId: from });
+  await enqueueAgentReminders(db, {
+    bookingId,
+    startMs: input.startMs,
+    settings: await loadReminderSettings(db, bookingId),
+    userIds: [to],
+    now,
+    keySuffix: swapId,
+  });
+
+  await enqueueBookingSlackNotices(db, { bookingId, event: "reassigned", hostUserIds: [to], startMs: input.startMs, now, keySuffix: swapId });
+  if ((await bookingNotifyConfig(db)).hostDms) {
+    const payload: JobPayloads["slack_dm_send"] = { template: "booking_removed", bookingId, userId: from };
+    await enqueue(db, { kind: "slack_dm_send", payload, idempotencyKey: `${bookingId}:slack_removed:${from}:${swapId}`, bookingId, maxAttempts: 5 });
+  }
+  if (input.adminPost) {
+    const payload: JobPayloads["slack_admin_alert"] = { text: input.adminPost };
+    await enqueue(db, { kind: "slack_admin_alert", payload, idempotencyKey: `${bookingId}:swap_admin_post:${swapId}`, bookingId });
+  }
 }
 
 /** Jobs for an invitee cancellation. The Salesforce lead is left untouched. */

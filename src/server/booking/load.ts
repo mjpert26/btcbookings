@@ -452,6 +452,44 @@ export async function loadPool(db: Db, loaded: LoadedEventType, opts: { lockMemb
   });
 }
 
+/**
+ * One user as a pool host (spec 2.2 and 2.8): the individual branch of loadPool, keyed by user
+ * id. On a team page (`teamId`), the user's active team_members row supplies teamMemberId,
+ * weight, tier, round-robin state and the member's daily cap; a user without one is still
+ * loaded (an admin may assign anyone), with teamMemberId null. isRequired is true. Null when
+ * the user is unknown or inactive. The host swap check and pinned hosts on reschedule use it.
+ */
+export async function loadPoolHost(db: Db, userId: string, teamId: string | null): Promise<PoolHost | null> {
+  const [r] = await db<PoolRow[]>`
+    select u.id as user_id, tm.id as team_member_id, u.name, u.photo_url, u.timezone,
+           cc.status::text as calendar_status, coalesce(tm.weight, 1) as weight, coalesce(tm.priority_tier, 1) as priority_tier,
+           tm.daily_cap as member_daily_cap, coalesce(tm.rr_assignment_count, 0)::bigint as rr_assignment_count,
+           tm.rr_last_assigned_at, us.unavailable_show_as, us.daily_booking_cap
+    from app.users u
+    left join app.team_members tm on tm.team_id = ${teamId}::uuid and tm.user_id = u.id and tm.status = 'active'
+    left join app.calendar_connections cc on cc.user_id = u.id
+    left join app.user_settings us on us.user_id = u.id
+    where u.id = ${userId} and u.is_active
+    limit 1
+  `;
+  if (!r) return null;
+  return {
+    userId: r.user_id,
+    teamMemberId: r.team_member_id,
+    name: r.name,
+    photoUrl: r.photo_url,
+    timezone: r.timezone,
+    eligible: r.calendar_status === "healthy",
+    isRequired: true,
+    weight: r.weight,
+    priorityTier: r.priority_tier,
+    rrAssignmentCount: Number(r.rr_assignment_count),
+    rrLastAssignedAt: r.rr_last_assigned_at ? r.rr_last_assigned_at.getTime() : null,
+    dailyCap: minCap(r.member_daily_cap, r.daily_booking_cap),
+    unavailableShowAs: r.unavailable_show_as ?? DEFAULT_SHOW_AS,
+  };
+}
+
 function normalizeWeekly(raw: unknown): WeeklyRules {
   const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   return Object.fromEntries(
@@ -496,13 +534,18 @@ export type AvailabilityContext = {
 /**
  * Builds engine inputs for [from, to). Busy data is loaded with a two-day margin so that
  * buffers and per-day caps at the edges are evaluated correctly.
+ *
+ * `hostSchedules`: every host gets their own default schedule (or the BTC default template),
+ * also on individual pages, and the page keeps a schedule only when it has one of its own (no
+ * fallback to the owner's). Used for hosts chosen by a person rather than by the page's pool:
+ * the host swap check and pinned hosts on reschedule (spec 2.2 and 2.8).
  */
 export async function loadAvailability(
   db: Db,
   loaded: LoadedEventType,
   pool: PoolHost[],
   range: { from: number; to: number },
-  opts: { liveBusy?: Record<string, LiveBusyBlock[]> | null; excludeBookingId?: string | null } = {},
+  opts: { liveBusy?: Record<string, LiveBusyBlock[]> | null; excludeBookingId?: string | null; hostSchedules?: boolean } = {},
 ): Promise<AvailabilityContext> {
   const et = loaded.resolved.eventType;
   const userIds = pool.map((p) => p.userId);
@@ -541,7 +584,7 @@ export async function loadAvailability(
 
   let schedule: Schedule | null;
   if (et.schedule_id && schedules.has(et.schedule_id)) schedule = schedules.get(et.schedule_id)!;
-  else if (et.owner_user_id) {
+  else if (et.owner_user_id && !opts.hostSchedules) {
     const own = defaultByUser.get(et.owner_user_id);
     schedule = (own && schedules.get(own)) || DEFAULT_TEMPLATE;
   } else schedule = null;
@@ -566,7 +609,7 @@ export async function loadAvailability(
     }
     eventBookingsPerDay[p.userId] = eventPerDay;
     let hostSchedule: Schedule | null = null;
-    if (!et.owner_user_id) {
+    if (!et.owner_user_id || opts.hostSchedules) {
       const own = defaultByUser.get(p.userId);
       hostSchedule = (own && schedules.get(own)) || DEFAULT_TEMPLATE;
     }

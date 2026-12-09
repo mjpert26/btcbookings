@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { service, type Sql } from "@/server/db/client";
 import { PermanentJobError, type JobHandler, type JobResult } from "@/server/jobs/types";
-import { loadEventTypeById } from "@/server/booking/load";
+import { loadEventTypeForBooking } from "@/server/booking/load";
 import {
   blockedRange,
   chooseHosts,
@@ -76,7 +76,7 @@ export async function reassignBooking(
   // Bookings imported from Calendly never produce outbound work (Calendly still owns them).
   const [origin] = await sql<{ import_source: string | null }[]>`select import_source from app.bookings where id = ${booking.id}`;
   if (origin?.import_source) return { result: { skipped: "imported_booking" } };
-  const loaded = await loadEventTypeById(sql, booking.event_type_id);
+  const loaded = await loadEventTypeForBooking(sql, booking);
   if (!loaded) throw new PermanentJobError("Event type not found");
   const et = loaded.resolved.eventType;
   const startMs = booking.start_at.getTime();

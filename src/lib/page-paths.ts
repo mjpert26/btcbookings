@@ -28,8 +28,8 @@ export function lowercasePagePath(pathname: string): string | null {
 
 /**
  * What decides the document language (<html lang>) of a page:
- * - url: event pages (/{user}/{event}[/es], /t/{team}/{event}[/es]) and listing pages
- *   (/{user}, /t/{team}, with ?lang=es for Spanish);
+ * - url: event pages (/{owner}/{event}[/es], /{team}/{person}[/es], /{team}/{person}/{event}[/es])
+ *   and listing pages (/{owner}, with ?lang=es for Spanish);
  * - visitor: the home page, which follows the btc_locale cookie and the browser language;
  * - booking: manage links, which use the booking's language;
  * - default: every other page (internal pages are English only).
@@ -46,14 +46,19 @@ export function documentLocaleSource(pathname: string, searchParams: URLSearchPa
   if (segments[0] === "b") {
     return segments.length === 2 && tokenSchema.safeParse(segments[1]).success ? { kind: "booking", token: segments[1] } : { kind: "default" };
   }
-  // [owner, event?, language?] for team pages (/t/...) and user pages (/{user}/...).
-  const page = segments[0] === "t" ? segments.slice(1) : isReservedSlug(segments[0]) ? [] : segments;
+  // [owner, event?, ...] for person and team pages; /t/ addresses redirect to the top level.
+  const page = isReservedSlug(segments[0]) ? [] : segments;
   if (!page.length || !page.slice(0, 2).every((s) => slugSchema.safeParse(s).success)) return { kind: "default" };
   if (page.length === 1) {
     const lang = searchParams.getAll("lang");
     return { kind: "url", locale: lang.length === 1 && isLocale(lang[0]) ? lang[0] : DEFAULT_LOCALE };
   }
   if (page.length === 2) return { kind: "url", locale: DEFAULT_LOCALE };
-  if (page.length === 3 && isLocale(page[2]) && page[2] !== DEFAULT_LOCALE) return { kind: "url", locale: page[2] };
+  const last = page[page.length - 1];
+  if (page.length === 3) {
+    if (isLocale(last)) return last === DEFAULT_LOCALE ? { kind: "default" } : { kind: "url", locale: last };
+    return slugSchema.safeParse(last).success ? { kind: "url", locale: DEFAULT_LOCALE } : { kind: "default" };
+  }
+  if (page.length === 4 && slugSchema.safeParse(page[2]).success && isLocale(last) && last !== DEFAULT_LOCALE) return { kind: "url", locale: last };
   return { kind: "default" };
 }

@@ -2,7 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { service } from "@/server/db/client";
 import { sha256Hex } from "@/server/crypto/random";
-import { loadEventTypeById, loadPool } from "@/server/booking/load";
+import { loadEventTypeForBooking, loadPool } from "@/server/booking/load";
 import { slotsFor } from "@/server/booking/slots";
 import { tokenSchema } from "@/server/booking/validation";
 import {
@@ -118,7 +118,7 @@ export async function rescheduleSlots(
   const sql = service();
   const booking = await bookingById(sql, id);
   if (!booking || !isLive(booking, now)) throw new BookingError("not_allowed", "Booking cannot be rescheduled");
-  const loaded = await loadEventTypeById(sql, booking.event_type_id);
+  const loaded = await loadEventTypeForBooking(sql, booking, { followMerge: true });
   if (!loaded || !loaded.active) throw new BookingError("not_allowed", "Booking cannot be rescheduled");
   const opts = {
     from: range.from.getTime(),
@@ -181,7 +181,7 @@ export async function rescheduleByInvitee(
   const sql = service();
   const current = await bookingById(sql, id);
   if (!current || !isLive(current, now)) throw new BookingError("not_allowed", "Booking cannot be rescheduled");
-  const loaded = await loadEventTypeById(sql, current.event_type_id);
+  const loaded = await loadEventTypeForBooking(sql, current, { followMerge: true });
   if (!loaded || !loaded.active) throw new BookingError("not_allowed", "Booking cannot be rescheduled");
   const et = loaded.resolved.eventType;
 

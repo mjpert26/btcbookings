@@ -1,11 +1,18 @@
-import { OwnerListingPage, redirectCalendlyAddress } from "@/components/public/pages";
+import { TopLevelPage, topLevelMetadata } from "@/components/public/pages";
 
 export const dynamic = "force-dynamic";
 
-/** A user's listed event types. Unknown or inactive users, and users who list nothing, get the shared 404. */
-export default async function UserPage(props: PageProps<"/[userSlug]">) {
+export async function generateMetadata(props: PageProps<"/[userSlug]">) {
   const { userSlug } = await props.params;
-  const searchParams = await props.searchParams;
-  await redirectCalendlyAddress(userSlug, [], searchParams);
-  return <OwnerListingPage kind="user" ownerSlug={userSlug} lang={searchParams.lang} />;
+  const { lang } = await props.searchParams;
+  return topLevelMetadata(userSlug, lang);
+}
+
+/**
+ * /{slug}: a person's or a team's listed meeting types (people and teams share one namespace).
+ * Unknown slugs, inactive people and owners that list nothing get the shared 404.
+ */
+export default async function OwnerPage(props: PageProps<"/[userSlug]">) {
+  const { userSlug } = await props.params;
+  return <TopLevelPage slug={userSlug} searchParams={await props.searchParams} />;
 }

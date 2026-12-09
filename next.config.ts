@@ -57,9 +57,12 @@ const nextConfig: NextConfig = {
     return { beforeFiles: [{ source: "/mcp", destination: "/api/mcp" }], afterFiles: [], fallback: [] };
   },
   async redirects() {
+    // Team pages moved from /t/{team}/... to /{team}/... (people and teams share one namespace).
+    // Permanent (308), query string kept.
+    const teamPages = { source: "/t/:path+", destination: "/:path+", permanent: true };
     const app = (process.env.APP_BASE_URL ?? "").replace(/\/+$/, "");
-    if (!app) return [];
-    const rules: { source: string; has: { type: "host"; value: string }[]; destination: string; permanent: boolean }[] = [];
+    if (!app) return [teamPages];
+    const rules: { source: string; has?: { type: "host"; value: string }[]; destination: string; permanent: boolean }[] = [];
     // A browser opening the MCP host lands on the connection instructions.
     const host = mcpHost();
     if (host) rules.push({ source: "/", has: [{ type: "host", value: host }], destination: `${app}/settings/integrations`, permanent: false });
@@ -75,6 +78,8 @@ const nextConfig: NextConfig = {
         permanent: false,
       });
     }
+    // After the legacy-host rules, so an old host still moves to APP_BASE_URL first.
+    rules.push(teamPages);
     return rules;
   },
   serverExternalPackages: ["postgres"],

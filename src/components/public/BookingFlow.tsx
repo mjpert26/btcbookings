@@ -19,7 +19,7 @@ export function useDetectedTimezone(): string | null {
 type Props = {
   event: Pick<
     PublicEventType,
-    "ownerKind" | "ownerSlug" | "eventSlug" | "language" | "durations" | "defaultDuration" | "questions" | "smsReminders" | "locationType" | "locationDetail"
+    "ownerKind" | "ownerSlug" | "ref" | "eventSlug" | "language" | "durations" | "defaultDuration" | "questions" | "smsReminders" | "locationType" | "locationDetail"
   >;
   windowEnd: string;
   turnstileSiteKey: string | null;
@@ -43,7 +43,7 @@ export function BookingFlow({ event, windowEnd, turnstileSiteKey }: Props) {
   const [slot, setSlot] = useState<ClientSlot | null>(null);
   // Set when the invitee leaves the form with "Change time", so the picker takes focus.
   const [focusPicker, setFocusPicker] = useState(false);
-  const ref = `${event.ownerKind}:${event.ownerSlug}`;
+  const ref = event.ref;
 
   const loadSlots = useCallback(
     async (from: string, to: string, d: number) => {
@@ -156,7 +156,7 @@ function IntakeForm(props: {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          ref: `${event.ownerKind}:${event.ownerSlug}`,
+          ref: event.ref,
           event: event.eventSlug,
           lang: event.language,
           start: slot.start,

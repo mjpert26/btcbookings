@@ -2,7 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { service, type Db } from "@/server/db/client";
 import { decryptSecret } from "@/server/crypto/aes";
-import { loadPool, loadPublicEventType, type LoadedEventType } from "@/server/booking/load";
+import { loadPool, loadPublicEventType, pinnedMemberId, type LoadedEventType } from "@/server/booking/load";
 import { pickDuration } from "@/server/booking/slots";
 import { bookingInputSchema, fieldErrors, locationNeedsInviteePhone, validateAnswers } from "@/server/booking/validation";
 import {
@@ -147,8 +147,10 @@ export async function createBooking(input: BookingInput, opts: BookingOptions = 
       });
       if (!confirmed) throw new SlotTakenError();
 
+      // A team page booked with one member (/{team}/{person}) has that member only: the
+      // sticky returning-invitee rule does not apply.
       const preferred =
-        et.scheduling_mode === "round_robin" && et.rr_sticky_returning_invitee && et.team_id
+        et.scheduling_mode === "round_robin" && et.rr_sticky_returning_invitee && et.team_id && !pinnedMemberId(loaded)
           ? await priorHostsForInvitee(tx, et.team_id, v.email)
           : [];
 
@@ -286,7 +288,8 @@ async function afterInsert(
   now: number,
 ): Promise<void> {
   const et = loaded.resolved.eventType;
-  if (et.scheduling_mode === "round_robin") await recordRoundRobin(db, hosts[0].teamMemberId);
+  // The invitee chose the member on /{team}/{person}: not a round-robin assignment.
+  if (et.scheduling_mode === "round_robin" && !pinnedMemberId(loaded)) await recordRoundRobin(db, hosts[0].teamMemberId);
   await enqueueBookingCreated(db, {
     bookingId,
     startMs,

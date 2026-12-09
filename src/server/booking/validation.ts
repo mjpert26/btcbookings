@@ -41,12 +41,17 @@ export const tokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
 export const slugSchema = z.string().regex(/^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$/);
 
+const SLUG_PART = "[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?";
+
+/** "user:{slug}", "team:{slug}" or "team:{slug}:{member}" (a team page booked with one member). */
 export const ownerRefSchema = z
   .string()
-  .regex(/^(user|team):[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$/)
+  .regex(new RegExp(`^(user:${SLUG_PART}|team:${SLUG_PART}(:${SLUG_PART})?)$`))
   .transform((v) => {
-    const [kind, slug] = v.split(":");
-    return { kind: kind as "user" | "team", slug };
+    const [kind, slug, memberSlug] = v.split(":");
+    return kind === "team" && memberSlug
+      ? { kind: "team" as const, slug, memberSlug }
+      : { kind: kind as "user" | "team", slug };
   });
 
 export const isoInstantSchema = z.iso.datetime({ offset: true });
@@ -74,7 +79,10 @@ export type BookingRequest = z.infer<typeof bookingRequestSchema>;
 
 /** The booking service's own input contract (createBooking validates with it again). */
 export const bookingInputSchema = z.object({
-  owner: z.object({ kind: z.enum(["user", "team"]), slug: slugSchema }),
+  owner: z.union([
+    z.object({ kind: z.literal("user"), slug: slugSchema }),
+    z.object({ kind: z.literal("team"), slug: slugSchema, memberSlug: slugSchema.optional() }),
+  ]),
   eventSlug: slugSchema,
   language: z.enum(LOCALES),
   start: isoInstantSchema,

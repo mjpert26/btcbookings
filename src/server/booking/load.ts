@@ -65,11 +65,40 @@ export type EventHostRow = {
   priority_tier_override: number | null;
 };
 
+/** The one person a page is booked with when the row itself does not name them. */
+export type FixedHost = { id: string; slug: string; name: string; photoUrl: string | null; timezone: string };
+
 export type LoadedEventType = {
   owner: Owner;
   /** The event type row that was addressed (the variant, when it is one). */
   resolved: ResolvedEventType<EventHostRow>;
+  /**
+   * Shared meeting types (no owner, no team): the assigned person the page is booked with
+   * (owner is that person too). Team types addressed as /{team}/{person}: that member, the only
+   * host in the pool. Null or absent otherwise.
+   */
+  fixedHost?: FixedHost | null;
 };
+
+/** A shared meeting type: defined once, assigned to people (app.event_type_assignments). */
+export function isSharedRow(et: { owner_user_id: string | null; team_id: string | null }): boolean {
+  return !et.owner_user_id && !et.team_id;
+}
+
+/**
+ * The single host of an individual booking: the owner of a personal page, or the assigned
+ * person of a shared meeting type. Null for team pages (also when a member is pinned).
+ */
+export function individualHostId(loaded: LoadedEventType): string | null {
+  const et = loaded.resolved.eventType;
+  if (et.team_id) return null;
+  return et.owner_user_id ?? loaded.fixedHost?.id ?? null;
+}
+
+/** The member a team page is booked with (/{team}/{person}), or null. */
+export function pinnedMemberId(loaded: LoadedEventType): string | null {
+  return loaded.resolved.eventType.team_id ? (loaded.fixedHost?.id ?? null) : null;
+}
 
 /** Pool member with what the engine needs plus display data. */
 export type PoolHost = {
@@ -125,6 +154,16 @@ export async function findOwner(db: Db, ref: OwnerRef): Promise<Owner | null> {
     select id, slug, name, description from app.teams where slug = ${ref.slug}
   `;
   return t ? { kind: "team", ...t } : null;
+}
+
+type UserRow = { id: string; slug: string; name: string; photo_url: string | null; timezone: string };
+
+function userOwner(u: UserRow): Owner {
+  return { kind: "user", id: u.id, slug: u.slug, name: u.name, photoUrl: u.photo_url, timezone: u.timezone };
+}
+
+function fixedHostOf(u: UserRow): FixedHost {
+  return { id: u.id, slug: u.slug, name: u.name, photoUrl: u.photo_url, timezone: u.timezone };
 }
 
 /**
@@ -184,6 +223,11 @@ export async function resolveRow(db: Db, row: EventTypeRow): Promise<ResolvedEve
 /**
  * Loads an active event type by public address. Secret (unlisted) event types are
  * returned too: they are reachable by direct URL, just not listed.
+ *
+ * - user: the person's active personal page with that slug, else the active shared meeting type
+ *   with that slug assigned to them (assignment on), booked with them.
+ * - team: the team's active page with that slug. With `memberSlug`, only a round-robin page
+ *   whose host pool includes that active member, booked with that member only.
  */
 export async function loadPublicEventType(
   db: Db,
@@ -194,25 +238,110 @@ export async function loadPublicEventType(
   if (!isLocale(language)) return null;
   const owner = await findOwner(db, ref);
   if (!owner) return null;
-  const ownerCol = owner.kind === "user" ? db`owner_user_id` : db`team_id`;
+  if (owner.kind === "user") {
+    const [row] = await db<EventTypeRow[]>`
+      select ${db(EVENT_COLUMNS as unknown as string[])} from app.event_types
+      where owner_user_id = ${owner.id} and slug = ${eventSlug} and language = ${language} and is_active
+    `;
+    if (row) return { owner, resolved: await resolveRow(db, row) };
+    const [shared] = await db<EventTypeRow[]>`
+      select ${db(EVENT_COLUMNS.map((c) => `e.${c}`) as unknown as string[])}
+      from app.event_types e
+      join app.event_type_assignments a on a.event_type_id = e.id and a.user_id = ${owner.id} and a.is_active
+      where e.owner_user_id is null and e.team_id is null and e.slug = ${eventSlug} and e.language = ${language} and e.is_active
+    `;
+    if (!shared) return null;
+    return {
+      owner,
+      resolved: await resolveRow(db, shared),
+      fixedHost: { id: owner.id, slug: owner.slug, name: owner.name, photoUrl: owner.photoUrl, timezone: owner.timezone },
+    };
+  }
   const [row] = await db<EventTypeRow[]>`
     select ${db(EVENT_COLUMNS as unknown as string[])} from app.event_types
-    where ${ownerCol} = ${owner.id} and slug = ${eventSlug} and language = ${language} and is_active
+    where team_id = ${owner.id} and slug = ${eventSlug} and language = ${language} and is_active
   `;
   if (!row) return null;
+  if (ref.kind === "team" && ref.memberSlug) {
+    if (row.scheduling_mode !== "round_robin") return null;
+    const member = await bookableMember(db, row, ref.memberSlug);
+    if (!member) return null;
+    return { owner, resolved: await resolveRow(db, row), fixedHost: member };
+  }
   return { owner, resolved: await resolveRow(db, row) };
 }
 
-/** Loads an event type by id, for manage flows. Inactive types load too (callers decide). */
-export async function loadEventTypeById(db: Db, id: string): Promise<(LoadedEventType & { active: boolean }) | null> {
+/**
+ * The member a team page can be booked with: an active user with that slug who is an active
+ * member of the page's team and, when the page lists hosts, one of them.
+ */
+async function bookableMember(db: Db, row: EventTypeRow, memberSlug: string): Promise<FixedHost | null> {
+  const [u] = await db<UserRow[]>`
+    select u.id, u.slug, u.name, u.photo_url, u.timezone
+    from app.users u
+    join app.team_members tm on tm.user_id = u.id and tm.team_id = ${row.team_id} and tm.status = 'active'
+    where u.slug = ${memberSlug} and u.is_active
+      and (
+        not exists (select 1 from app.event_type_hosts h where h.event_type_id = ${row.id})
+        or exists (select 1 from app.event_type_hosts h where h.event_type_id = ${row.id} and h.team_member_id = tm.id)
+      )
+  `;
+  return u ? fixedHostOf(u) : null;
+}
+
+/**
+ * Where an old personal address points after its page was merged into a shared meeting type:
+ * the person's address of the shared type, when the person is still assigned to it and the
+ * slug changed (an unchanged slug resolves directly). Null otherwise.
+ */
+export async function mergedEventRedirect(db: Db, userSlug: string, eventSlug: string, language: string): Promise<string | null> {
+  if (!isLocale(language)) return null;
+  const [row] = await db<{ slug: string; language: string }[]>`
+    select t.slug, t.language
+    from app.users u
+    join app.event_types old on old.owner_user_id = u.id and old.slug = ${eventSlug} and old.language = ${language}
+    join app.event_types t on t.id = old.merged_into_event_type_id
+    join app.event_type_assignments a on a.event_type_id = t.id and a.user_id = u.id
+    where u.slug = ${userSlug} and u.is_active
+  `;
+  if (!row || row.slug === eventSlug) return null;
+  return eventPath("user", userSlug, row.slug, row.language);
+}
+
+/**
+ * Loads an event type by id, for manage flows. Inactive types load too (callers decide).
+ * A shared meeting type needs `hostUserId` (the person it is booked with) and is null without
+ * one; `active` then also requires that person's assignment to be on.
+ */
+export async function loadEventTypeById(
+  db: Db,
+  id: string,
+  opts: { hostUserId?: string | null } = {},
+): Promise<(LoadedEventType & { active: boolean }) | null> {
   const row = await eventRowById(db, id);
   if (!row) return null;
+  if (isSharedRow(row)) {
+    if (!opts.hostUserId) return null;
+    const [u] = await db<(UserRow & { assigned: boolean | null })[]>`
+      select u.id, u.slug, u.name, u.photo_url, u.timezone, a.is_active as assigned
+      from app.users u
+      left join app.event_type_assignments a on a.event_type_id = ${row.id} and a.user_id = u.id
+      where u.id = ${opts.hostUserId}
+    `;
+    if (!u) return null;
+    return {
+      owner: userOwner(u),
+      resolved: await resolveRow(db, row),
+      fixedHost: fixedHostOf(u),
+      active: row.is_active && u.assigned === true,
+    };
+  }
   let owner: Owner | null;
   if (row.owner_user_id) {
-    const [u] = await db<{ id: string; slug: string; name: string; photo_url: string | null; timezone: string }[]>`
+    const [u] = await db<UserRow[]>`
       select id, slug, name, photo_url, timezone from app.users where id = ${row.owner_user_id}
     `;
-    owner = u ? { kind: "user", id: u.id, slug: u.slug, name: u.name, photoUrl: u.photo_url, timezone: u.timezone } : null;
+    owner = u ? userOwner(u) : null;
   } else {
     const [t] = await db<{ id: string; slug: string; name: string; description: string | null }[]>`
       select id, slug, name, description from app.teams where id = ${row.team_id}
@@ -223,27 +352,75 @@ export async function loadEventTypeById(db: Db, id: string): Promise<(LoadedEven
   return { owner, resolved: await resolveRow(db, row), active: row.is_active };
 }
 
-export function eventPath(ownerKind: "user" | "team", ownerSlug: string, eventSlug: string, language: string): string {
-  const base = ownerKind === "user" ? `/${ownerSlug}/${eventSlug}` : `/t/${ownerSlug}/${eventSlug}`;
+/**
+ * The event type of an existing booking. A shared meeting type is loaded for the booking's
+ * primary host. With `followMerge`, a personal page that was merged into a shared meeting type
+ * loads that shared type for the page's owner instead (reschedule and "book again" use the
+ * page as it is now; reminders and side effects keep the booking's own row).
+ */
+export async function loadEventTypeForBooking(
+  db: Db,
+  booking: { id: string; event_type_id: string },
+  opts: { followMerge?: boolean } = {},
+): Promise<(LoadedEventType & { active: boolean }) | null> {
+  const [row] = await db<{ id: string; owner_user_id: string | null; team_id: string | null; merged_into_event_type_id: string | null }[]>`
+    select id, owner_user_id, team_id, merged_into_event_type_id from app.event_types where id = ${booking.event_type_id}
+  `;
+  if (!row) return null;
+  if (opts.followMerge && row.merged_into_event_type_id) {
+    return loadEventTypeById(db, row.merged_into_event_type_id, { hostUserId: row.owner_user_id });
+  }
+  if (!isSharedRow(row)) return loadEventTypeById(db, row.id);
+  return loadEventTypeById(db, row.id, { hostUserId: await primaryHostOf(db, booking.id) });
+}
+
+/**
+ * The person a booking of a shared meeting type was booked with: its primary host, preferring
+ * a host the engine chose over one set by a manual host change, then the current one.
+ */
+export async function primaryHostOf(db: Db, bookingId: string): Promise<string | null> {
+  const [h] = await db<{ user_id: string }[]>`
+    select user_id from app.booking_hosts
+    where booking_id = ${bookingId} and role = 'primary'
+    order by (assignment is null) desc, active desc, assigned_at desc nulls last, user_id
+    limit 1
+  `;
+  return h?.user_id ?? null;
+}
+
+/**
+ * Public path of an event type: /{person}/{type} and /{team}/{type}, or /{team}/{person}/{type}
+ * for a team page booked with one member. Spanish and other variants add /{language}.
+ */
+export function eventPath(_ownerKind: "user" | "team", ownerSlug: string, eventSlug: string, language: string, memberSlug?: string | null): string {
+  const base = memberSlug ? `/${ownerSlug}/${memberSlug}/${eventSlug}` : `/${ownerSlug}/${eventSlug}`;
   return language === "en" ? base : `${base}/${language}`;
+}
+
+/** The public path of a loaded event type in another variant (slug and language). */
+export function loadedPath(loaded: LoadedEventType, eventSlug: string, language: string): string {
+  return eventPath(loaded.owner.kind, loaded.owner.slug, eventSlug, language, pinnedMemberId(loaded) ? loaded.fixedHost!.slug : null);
 }
 
 /** Active counterpart variants (parent and children) in other languages. */
 export async function loadAlternates(db: Db, loaded: LoadedEventType): Promise<{ language: Locale; path: string }[]> {
   const row = loaded.resolved.eventType;
   const familyRoot = row.parent_event_type_id ?? row.id;
+  // A shared type's variant is offered only when the same person's assignment to it is on.
+  const host = isSharedRow(row) ? (loaded.fixedHost?.id ?? null) : null;
   const rows = await db<{ language: string; slug: string }[]>`
-    select language, slug from app.event_types
-    where is_active and id <> ${row.id}
-      and (id = ${familyRoot} or parent_event_type_id = ${familyRoot})
-    order by language
+    select e.language, e.slug from app.event_types e
+    where e.is_active and e.id <> ${row.id}
+      and (e.id = ${familyRoot} or e.parent_event_type_id = ${familyRoot})
+      ${host ? db`and exists (select 1 from app.event_type_assignments a where a.event_type_id = e.id and a.user_id = ${host} and a.is_active)` : db``}
+    order by e.language
   `;
   const seen = new Set<string>([row.language]);
   const out: { language: Locale; path: string }[] = [];
   for (const r of rows) {
     if (!isLocale(r.language) || seen.has(r.language) || r.slug !== row.slug) continue;
     seen.add(r.language);
-    out.push({ language: r.language, path: eventPath(loaded.owner.kind, loaded.owner.slug, r.slug, r.language) });
+    out.push({ language: r.language, path: loadedPath(loaded, r.slug, r.language) });
   }
   return out;
 }
@@ -279,6 +456,7 @@ export async function toPublicEventType(db: Db, loaded: LoadedEventType): Promis
   const et = loaded.resolved.eventType;
   const language = (isLocale(et.language) ? et.language : "en") as Locale;
   const owner = loaded.owner;
+  const member = pinnedMemberId(loaded) ? loaded.fixedHost! : null;
   return {
     ownerKind: owner.kind,
     ownerSlug: owner.slug,
@@ -292,43 +470,25 @@ export async function toPublicEventType(db: Db, loaded: LoadedEventType): Promis
     locationDetail: et.location_type === "teams" ? null : et.location_detail,
     schedulingMode: et.scheduling_mode,
     questions: publicQuestions(loaded.resolved.questions, language),
-    host: owner.kind === "user" ? { name: owner.name, photoUrl: owner.photoUrl } : null,
+    host: member ? { name: member.name, photoUrl: member.photoUrl } : owner.kind === "user" ? { name: owner.name, photoUrl: owner.photoUrl } : null,
     team: owner.kind === "team" ? { name: owner.name, description: owner.description } : null,
     alternates: await loadAlternates(db, loaded),
-    path: eventPath(owner.kind, owner.slug, et.slug, language),
+    path: loadedPath(loaded, et.slug, language),
+    ref: member ? `team:${owner.slug}:${member.slug}` : `${owner.kind}:${owner.slug}`,
     smsReminders: await sendsMerchantSms(db, et.id),
   };
 }
 
-/**
- * Listed, active event types for a user or team page. Each family (parent and variants)
- * appears once, in the requested language when that variant exists and is active. Null when
- * the owner is unknown or inactive or lists nothing, so an empty page gets the shared 404.
- */
-export async function listPublicEventTypes(
-  db: Db,
-  ref: OwnerRef,
-  language: Locale,
-): Promise<{ owner: Owner; events: PublicEventCard[]; languages: Locale[] } | null> {
-  const owner = await findOwner(db, ref);
-  if (!owner) return null;
-  const ownerCol = owner.kind === "user" ? db`e.owner_user_id` : db`e.team_id`;
-  const rows = await db<{
-    id: string; parent_event_type_id: string | null; slug: string; language: string; name: string;
-    description: Record<string, string>; durations: number[]; location_type: PublicEventType["locationType"];
-    parent_durations: number[] | null; parent_description: Record<string, string> | null;
-    parent_location_type: PublicEventType["locationType"] | null; overrides: string[];
-  }[]>`
-    select e.id, e.parent_event_type_id, e.slug, e.language, e.name, e.description, e.durations,
-           e.location_type, e.overrides, p.durations as parent_durations,
-           p.description as parent_description, p.location_type as parent_location_type
-    from app.event_types e
-    left join app.event_types p on p.id = e.parent_event_type_id
-    where ${ownerCol} = ${owner.id} and e.is_active and e.is_listed
-    order by e.name, e.language
-  `;
-  type Row = (typeof rows)[number];
-  const families = new Map<string, Row[]>();
+type ListingRow = {
+  id: string; parent_event_type_id: string | null; slug: string; language: string; name: string;
+  description: Record<string, string>; durations: number[]; location_type: PublicEventType["locationType"];
+  parent_durations: number[] | null; parent_description: Record<string, string> | null;
+  parent_location_type: PublicEventType["locationType"] | null; overrides: string[];
+};
+
+/** One card per family (parent and variants), in the requested language when that variant is listed. */
+function listingCards(rows: ListingRow[], language: Locale, path: (slug: string, language: string) => string): PublicEventCard[] {
+  const families = new Map<string, ListingRow[]>();
   for (const r of rows) {
     if (!isLocale(r.language)) continue;
     const key = r.parent_event_type_id ?? r.id;
@@ -353,12 +513,84 @@ export async function listPublicEventTypes(
       durations: [...durations].sort((a, b) => a - b),
       locationType,
       language: pick.language as Locale,
-      path: eventPath(owner.kind, owner.slug, pick.slug, pick.language),
+      path: path(pick.slug, pick.language),
     });
   }
+  return events;
+}
+
+/**
+ * Listed, active event types for a user or team page. A person's page lists their personal
+ * pages and the shared meeting types assigned to them (assignment on); team types are not
+ * listed there (/{team}/{person} books those). Each family (parent and variants) appears once,
+ * in the requested language when that variant exists and is active. Null when the owner is
+ * unknown or inactive or lists nothing, so an empty page gets the shared 404.
+ */
+export async function listPublicEventTypes(
+  db: Db,
+  ref: OwnerRef,
+  language: Locale,
+): Promise<{ owner: Owner; events: PublicEventCard[]; languages: Locale[] } | null> {
+  const owner = await findOwner(db, ref);
+  if (!owner) return null;
+  const mine =
+    owner.kind === "user"
+      ? db`(e.owner_user_id = ${owner.id} or (e.owner_user_id is null and e.team_id is null and exists (
+          select 1 from app.event_type_assignments a where a.event_type_id = e.id and a.user_id = ${owner.id} and a.is_active
+        )))`
+      : db`e.team_id = ${owner.id}`;
+  const rows = await db<ListingRow[]>`
+    select e.id, e.parent_event_type_id, e.slug, e.language, e.name, e.description, e.durations,
+           e.location_type, e.overrides, p.durations as parent_durations,
+           p.description as parent_description, p.location_type as parent_location_type
+    from app.event_types e
+    left join app.event_types p on p.id = e.parent_event_type_id
+    where ${mine} and e.is_active and e.is_listed
+    order by e.name, e.language
+  `;
+  const events = listingCards(rows, language, (slug, lang) => eventPath(owner.kind, owner.slug, slug, lang));
   if (!events.length) return null;
   const languages = [...new Set(rows.map((r) => r.language).filter(isLocale))] as Locale[];
   return { owner, events, languages };
+}
+
+/**
+ * Team types that can be booked with one member (/{team}/{person}): active round-robin pages of
+ * the team (listed or not) whose host pool includes that active member. Collective pages need
+ * every host and are never offered. Null when the team, the member or the pages are missing.
+ */
+export async function listTeamMemberEventTypes(
+  db: Db,
+  teamSlug: string,
+  memberSlug: string,
+  language: Locale,
+): Promise<{ team: Owner & { kind: "team" }; member: FixedHost; events: PublicEventCard[]; languages: Locale[] } | null> {
+  const team = await findOwner(db, { kind: "team", slug: teamSlug });
+  if (!team || team.kind !== "team") return null;
+  const [u] = await db<(UserRow & { member_id: string })[]>`
+    select u.id, u.slug, u.name, u.photo_url, u.timezone, tm.id as member_id
+    from app.users u
+    join app.team_members tm on tm.user_id = u.id and tm.team_id = ${team.id} and tm.status = 'active'
+    where u.slug = ${memberSlug} and u.is_active
+  `;
+  if (!u) return null;
+  const rows = await db<ListingRow[]>`
+    select e.id, e.parent_event_type_id, e.slug, e.language, e.name, e.description, e.durations,
+           e.location_type, e.overrides, p.durations as parent_durations,
+           p.description as parent_description, p.location_type as parent_location_type
+    from app.event_types e
+    left join app.event_types p on p.id = e.parent_event_type_id
+    where e.team_id = ${team.id} and e.is_active and e.scheduling_mode = 'round_robin'
+      and (
+        not exists (select 1 from app.event_type_hosts h where h.event_type_id = e.id)
+        or exists (select 1 from app.event_type_hosts h where h.event_type_id = e.id and h.team_member_id = ${u.member_id})
+      )
+    order by e.name, e.language
+  `;
+  const events = listingCards(rows, language, (slug, lang) => eventPath("team", team.slug, slug, lang, u.slug));
+  if (!events.length) return null;
+  const languages = [...new Set(rows.map((r) => r.language).filter(isLocale))] as Locale[];
+  return { team, member: fixedHostOf(u), events, languages };
 }
 
 // ---------------------------------------------------------------------------
@@ -394,8 +626,10 @@ function minCap(a: number | null, b: number | null): number | null {
  */
 export async function loadPool(db: Db, loaded: LoadedEventType, opts: { lockMembers?: boolean } = {}): Promise<PoolHost[]> {
   const et = loaded.resolved.eventType;
+  const individual = individualHostId(loaded);
+  const pinned = pinnedMemberId(loaded);
   let rows: PoolRow[];
-  if (et.owner_user_id) {
+  if (individual) {
     rows = await db<PoolRow[]>`
       select u.id as user_id, null::uuid as team_member_id, u.name, u.photo_url, u.timezone,
              cc.status::text as calendar_status, 1 as weight, 1 as priority_tier, null::int as member_daily_cap,
@@ -404,8 +638,11 @@ export async function loadPool(db: Db, loaded: LoadedEventType, opts: { lockMemb
       from app.users u
       left join app.calendar_connections cc on cc.user_id = u.id
       left join app.user_settings us on us.user_id = u.id
-      where u.id = ${et.owner_user_id} and u.is_active
+      where u.id = ${individual} and u.is_active
     `;
+  } else if (!et.team_id) {
+    // A shared meeting type loaded without a person has no host.
+    rows = [];
   } else {
     const subset = loaded.resolved.hosts;
     const ids = subset.map((h) => h.team_member_id);
@@ -414,6 +651,7 @@ export async function loadPool(db: Db, loaded: LoadedEventType, opts: { lockMemb
         select tm.id from app.team_members tm
         where tm.team_id = ${et.team_id} and tm.status = 'active' and tm.user_id is not null
           ${ids.length ? db`and tm.id = any(${ids}::uuid[])` : db``}
+          ${pinned ? db`and tm.user_id = ${pinned}` : db``}
         order by tm.id
         for update
       `;
@@ -428,6 +666,7 @@ export async function loadPool(db: Db, loaded: LoadedEventType, opts: { lockMemb
       left join app.user_settings us on us.user_id = u.id
       where tm.team_id = ${et.team_id} and tm.status = 'active' and u.is_active
         ${ids.length ? db`and tm.id = any(${ids}::uuid[])` : db``}
+        ${pinned ? db`and u.id = ${pinned}` : db``}
       order by tm.created_at, tm.id
     `;
   }
@@ -582,10 +821,11 @@ export async function loadAvailability(
     loadTimeOffRanges(db, userIds, marginFrom, marginTo),
   ]);
 
+  const individual = individualHostId(loaded);
   let schedule: Schedule | null;
   if (et.schedule_id && schedules.has(et.schedule_id)) schedule = schedules.get(et.schedule_id)!;
-  else if (et.owner_user_id && !opts.hostSchedules) {
-    const own = defaultByUser.get(et.owner_user_id);
+  else if (individual && !opts.hostSchedules) {
+    const own = defaultByUser.get(individual);
     schedule = (own && schedules.get(own)) || DEFAULT_TEMPLATE;
   } else schedule = null;
 
@@ -609,7 +849,7 @@ export async function loadAvailability(
     }
     eventBookingsPerDay[p.userId] = eventPerDay;
     let hostSchedule: Schedule | null = null;
-    if (!et.owner_user_id || opts.hostSchedules) {
+    if (!individual || opts.hostSchedules) {
       const own = defaultByUser.get(p.userId);
       hostSchedule = (own && schedules.get(own)) || DEFAULT_TEMPLATE;
     }

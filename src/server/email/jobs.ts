@@ -6,7 +6,6 @@ import { decryptSecret } from "@/server/crypto/aes";
 import { isLocale, pickLocalized, type Locale } from "@/i18n/locales";
 import { DeferJobError, PermanentJobError, type JobContext, type JobHandler, type JobResult, type JobRow } from "@/server/jobs/types";
 import { bookingById, bookingHosts, eventInfo, isActiveUser, type BookingRow } from "@/server/booking/view";
-import { eventPath } from "@/server/booking/load";
 import { redactEmail, sendEmail, type OutgoingEmail } from "@/server/email/send";
 import {
   renderHostAssigned,
@@ -165,7 +164,7 @@ async function hostReplyTo(sql: Sql, bookingId: string): Promise<string | undefi
 
 export async function buildInviteeData(sql: Sql, b: BookingRow): Promise<InviteeEmailData> {
   const [info, active, all, manage, partnerName] = await Promise.all([
-    eventInfo(sql, b.event_type_id),
+    eventInfo(sql, b.event_type_id, b.id),
     bookingHosts(sql, b.id, true),
     bookingHosts(sql, b.id, false),
     manageUrl(sql, b.id),
@@ -173,7 +172,6 @@ export async function buildInviteeData(sql: Sql, b: BookingRow): Promise<Invitee
   ]);
   const hosts = active.length ? active : all;
   const base = env().APP_BASE_URL;
-  const bookable = info && info.is_active && info.owner_active && info.owner_slug;
   return {
     locale: (isLocale(b.language) ? b.language : "en") as Locale,
     inviteeName: b.invitee_name,
@@ -187,7 +185,7 @@ export async function buildInviteeData(sql: Sql, b: BookingRow): Promise<Invitee
     locationDetail: b.location_type === "teams" ? null : b.location_detail,
     onlineMeetingUrl: b.online_meeting_url,
     manageUrl: manage,
-    bookAgainUrl: bookable ? `${base}${eventPath(info.owner_kind, info.owner_slug!, info.slug, info.language)}` : null,
+    bookAgainUrl: info?.book_path ? `${base}${info.book_path}` : null,
     logoUrl: logoUrl(),
   };
 }

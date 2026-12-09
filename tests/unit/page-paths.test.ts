@@ -47,12 +47,14 @@ describe("documentLocaleSource", () => {
   it("reads the language of event and listing pages from the URL", () => {
     expect(source("/dana-rivera/intro-call")).toEqual({ kind: "url", locale: "en" });
     expect(source("/dana-rivera/intro-call/es")).toEqual({ kind: "url", locale: "es" });
-    expect(source("/t/sales/consultation")).toEqual({ kind: "url", locale: "en" });
-    expect(source("/t/sales/consultation/es")).toEqual({ kind: "url", locale: "es" });
+    expect(source("/sales/consultation")).toEqual({ kind: "url", locale: "en" });
+    expect(source("/sales/consultation/es")).toEqual({ kind: "url", locale: "es" });
+    expect(source("/sales/dana-rivera/consultation")).toEqual({ kind: "url", locale: "en" });
+    expect(source("/sales/dana-rivera/consultation/es")).toEqual({ kind: "url", locale: "es" });
     expect(source("/dana-rivera")).toEqual({ kind: "url", locale: "en" });
     expect(source("/dana-rivera?lang=es")).toEqual({ kind: "url", locale: "es" });
-    expect(source("/t/sales?lang=es")).toEqual({ kind: "url", locale: "es" });
-    expect(source("/t/sales?lang=fr")).toEqual({ kind: "url", locale: "en" });
+    expect(source("/sales?lang=es")).toEqual({ kind: "url", locale: "es" });
+    expect(source("/sales?lang=fr")).toEqual({ kind: "url", locale: "en" });
   });
 
   it("leaves the home page to the visitor and manage links to the booking", () => {
@@ -63,7 +65,7 @@ describe("documentLocaleSource", () => {
   });
 
   it("uses the default for internal and unknown paths", () => {
-    for (const url of ["/dashboard?lang=es", "/login", "/admin/settings", "/t", "/x/y/z/es", "/dana-rivera/intro-call/fr", "/Dana-Rivera/intro-call/es"]) {
+    for (const url of ["/dashboard?lang=es", "/login", "/admin/settings", "/t", "/t/sales/consultation", "/x/y/z/en", "/x/y/z/fr", "/w/x/y/z/es", "/dana-rivera/intro-call/en", "/Dana-Rivera/intro-call/es"]) {
       expect(source(url), url).toEqual({ kind: "default" });
     }
   });

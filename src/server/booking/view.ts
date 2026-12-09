@@ -87,12 +87,19 @@ type EventInfo = {
   owner_kind: "user" | "team";
   owner_slug: string | null;
   owner_active: boolean;
+  /**
+   * Where the invitee books this meeting again (and whether they may reschedule): the page's
+   * public path when it is bookable now, else null. A personal page merged into a shared
+   * meeting type points to the shared type for that person; a shared meeting type points to
+   * the booking's primary host's address while that person's assignment is on.
+   */
+  book_path: string | null;
 };
 
-export async function eventInfo(db: Db, eventTypeId: string): Promise<EventInfo | null> {
-  const [row] = await db<EventInfo[]>`
+export async function eventInfo(db: Db, eventTypeId: string, bookingId?: string | null): Promise<EventInfo | null> {
+  const [row] = await db<Omit<EventInfo, "book_path">[]>`
     select e.name, e.slug, e.language, e.is_active, e.booking_window_days,
-           case when e.owner_user_id is not null then 'user' else 'team' end as owner_kind,
+           case when e.team_id is not null then 'team' else 'user' end as owner_kind,
            coalesce(u.slug, t.slug) as owner_slug,
            coalesce(u.is_active, true) as owner_active
     from app.event_types e
@@ -100,13 +107,49 @@ export async function eventInfo(db: Db, eventTypeId: string): Promise<EventInfo 
     left join app.teams t on t.id = e.team_id
     where e.id = ${eventTypeId}
   `;
-  return row ?? null;
+  if (!row) return null;
+  return { ...row, book_path: await bookPath(db, eventTypeId, bookingId ?? null) };
+}
+
+async function bookPath(db: Db, eventTypeId: string, bookingId: string | null): Promise<string | null> {
+  const [row] = await db<{ slug: string; language: string; owner_kind: "user" | "team"; owner_slug: string | null; bookable: boolean }[]>`
+    with src as (
+      select coalesce(e.merged_into_event_type_id, e.id) as target_id,
+             case when e.merged_into_event_type_id is not null then e.owner_user_id end as merged_owner
+      from app.event_types e where e.id = ${eventTypeId}
+    ),
+    host as (
+      select coalesce(
+        (select merged_owner from src),
+        (select bh.user_id from app.booking_hosts bh
+          where bh.booking_id = ${bookingId}::uuid and bh.role = 'primary'
+          order by (bh.assignment is null) desc, bh.active desc, bh.assigned_at desc nulls last, bh.user_id limit 1)
+      ) as user_id
+    )
+    select t.slug, t.language,
+           case when t.team_id is not null then 'team' else 'user' end as owner_kind,
+           case when t.owner_user_id is not null then u.slug when t.team_id is not null then tm.slug else hu.slug end as owner_slug,
+           t.is_active and case
+             when t.owner_user_id is not null then u.is_active
+             when t.team_id is not null then true
+             else coalesce(hu.is_active and a.is_active, false)
+           end as bookable
+    from src
+    join app.event_types t on t.id = src.target_id
+    left join app.users u on u.id = t.owner_user_id
+    left join app.teams tm on tm.id = t.team_id
+    left join host on true
+    left join app.users hu on hu.id = host.user_id
+    left join app.event_type_assignments a on a.event_type_id = t.id and a.user_id = hu.id
+  `;
+  if (!row || !row.bookable || !row.owner_slug) return null;
+  return eventPath(row.owner_kind, row.owner_slug, row.slug, row.language);
 }
 
 /** Public-safe view of a booking for the invitee holding its manage token. */
 export async function buildPublicView(db: Db, booking: BookingRow, now = Date.now()): Promise<PublicBookingView> {
   const [info, hosts] = await Promise.all([
-    eventInfo(db, booking.event_type_id),
+    eventInfo(db, booking.event_type_id, booking.id),
     bookingHosts(db, booking.id, booking.status === "confirmed" || booking.status === "flagged"),
   ]);
   const language: Locale = isLocale(booking.language) ? booking.language : "en";
@@ -115,7 +158,7 @@ export async function buildPublicView(db: Db, booking: BookingRow, now = Date.no
   // "flagged" is an internal state; the invitee still has a confirmed meeting.
   const status = booking.status === "flagged" ? "confirmed" : booking.status;
   const live = status === "confirmed" && !isPast;
-  const bookable = !!info && info.is_active && info.owner_active && !!info.owner_slug;
+  const bookable = !!info?.book_path;
   return {
     status,
     isPast,
@@ -125,7 +168,7 @@ export async function buildPublicView(db: Db, booking: BookingRow, now = Date.no
     durationMin: Math.round((booking.end_at.getTime() - booking.start_at.getTime()) / 60_000),
     language,
     eventName: info?.name ?? "",
-    eventPath: bookable ? eventPath(info!.owner_kind, info!.owner_slug!, info!.slug, info!.language) : null,
+    eventPath: info?.book_path ?? null,
     inviteeName: booking.invitee_name,
     inviteeTimezone: booking.invitee_timezone,
     hosts: hosts.map((h) => ({ name: h.name, photoUrl: h.photo_url })),

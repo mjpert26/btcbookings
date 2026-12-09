@@ -7,9 +7,16 @@ afterEach(() => {
 
 type Rule = { source: string; has?: { type: string; value: string }[]; destination: string; permanent: boolean };
 
-async function redirects(): Promise<Rule[]> {
+const TEAM_PAGES: Rule = { source: "/t/:path+", destination: "/:path+", permanent: true };
+
+async function allRedirects(): Promise<Rule[]> {
   const mod = await import("../../next.config");
   return ((await mod.default.redirects?.()) ?? []) as Rule[];
+}
+
+/** Every rule except the /t/ team page move, which is always present. */
+async function redirects(): Promise<Rule[]> {
+  return (await allRedirects()).filter((r) => r.source !== TEAM_PAGES.source);
 }
 
 /** Turns a rule's "/:path(<regex>)" source into an anchored RegExp over the request path. */
@@ -44,5 +51,18 @@ describe("legacy host redirects", () => {
     vi.stubEnv("APP_LEGACY_HOSTS", "");
     vi.stubEnv("MCP_BASE_URL", "");
     expect(await redirects()).toEqual([]);
+  });
+});
+
+describe("team page addresses", () => {
+  it("moves /t/{team}/... permanently to /{team}/... with or without APP_BASE_URL", async () => {
+    vi.stubEnv("APP_BASE_URL", "");
+    expect(await allRedirects()).toEqual([TEAM_PAGES]);
+    vi.resetModules();
+    vi.stubEnv("APP_BASE_URL", "https://book.bigthinkcapital.com");
+    vi.stubEnv("APP_LEGACY_HOSTS", "btcbookings.vercel.app");
+    const rules = await allRedirects();
+    expect(rules.at(-1)).toEqual(TEAM_PAGES);
+    expect(rules).toHaveLength(2);
   });
 });

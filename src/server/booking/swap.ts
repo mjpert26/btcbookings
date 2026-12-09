@@ -20,7 +20,7 @@ import {
 } from "@/lib/host-swap";
 import { swapExemptFromRepNoShowCheck } from "@/lib/no-show-rules";
 import { explainHostAvailability, type BusyBlock, type HostConflict } from "@/server/scheduling";
-import { loadAvailability, loadEventTypeById, loadPoolHost, type LoadedEventType } from "@/server/booking/load";
+import { loadAvailability, loadEventTypeForBooking, loadPoolHost, type LoadedEventType } from "@/server/booking/load";
 import { blockedRange, EXCLUSION_VIOLATION, insertBookingHosts, lockAssignment, pgCode, recordRoundRobin } from "@/server/booking/engine";
 import { clearOldTeamsLink, enqueueHostSwapped } from "@/server/booking/side-effects";
 import { forcedSwapAdminText, selfAssignAdminText } from "@/server/slack/swap-admin-text";
@@ -238,7 +238,7 @@ async function ownEventMayRemain(db: Db, bookingId: string, former: HostRow): Pr
  */
 async function checkTarget(p: Prepared, opts: SwapOptions): Promise<void> {
   const sql = service();
-  const loaded = await loadEventTypeById(sql, p.booking.event_type_id);
+  const loaded = await loadEventTypeForBooking(sql, p.booking);
   if (!loaded) throw refuse("not_found");
   p.loaded = loaded;
   const startMs = p.booking.start_at.getTime();
@@ -443,7 +443,7 @@ export async function swapBookingHost(actor: SwapActor, input: SwapRequest, opts
     }
 
     const sql = service();
-    const loaded = p.loaded ?? (await loadEventTypeById(sql, p.booking.event_type_id));
+    const loaded = p.loaded ?? (await loadEventTypeForBooking(sql, p.booking));
     if (!loaded) throw refuse("not_found");
     const swapId = opts.swapId ?? randomUUID();
     return (await sql.begin((tx) => swapInTransaction(tx, { actor, req, p, loaded, force, reason, swapId, now, request }))) as Reassignment;

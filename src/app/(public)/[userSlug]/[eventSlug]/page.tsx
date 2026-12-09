@@ -1,14 +1,14 @@
-import { EventBookingPage, eventMetadata, redirectCalendlyAddress } from "@/components/public/pages";
+import { SecondSegmentPage, secondSegmentMetadata } from "@/components/public/pages";
 
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata(props: PageProps<"/[userSlug]/[eventSlug]">) {
   const { userSlug, eventSlug } = await props.params;
-  return eventMetadata("user", userSlug, eventSlug, "en");
+  return secondSegmentMetadata(userSlug, eventSlug, "en");
 }
 
-export default async function UserEventPage(props: PageProps<"/[userSlug]/[eventSlug]">) {
+/** /{person}/{type}, /{team}/{type} or /{team}/{person}. */
+export default async function OwnerEventPage(props: PageProps<"/[userSlug]/[eventSlug]">) {
   const { userSlug, eventSlug } = await props.params;
-  await redirectCalendlyAddress(userSlug, [eventSlug], await props.searchParams);
-  return <EventBookingPage kind="user" ownerSlug={userSlug} eventSlug={eventSlug} language="en" />;
+  return <SecondSegmentPage first={userSlug} second={eventSlug} language="en" searchParams={await props.searchParams} />;
 }

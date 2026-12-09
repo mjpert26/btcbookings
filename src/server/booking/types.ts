@@ -28,8 +28,11 @@ export type LiveBusyProvider = (
   to: Date,
 ) => Promise<Record<string, LiveBusyBlock[]>>;
 
-/** How a public URL addresses an event type owner. */
-export type OwnerRef = { kind: "user"; slug: string } | { kind: "team"; slug: string };
+/**
+ * How a public URL addresses an event type owner. `memberSlug` books a team's event type with
+ * that one member (/{team}/{person}[/{type}]).
+ */
+export type OwnerRef = { kind: "user"; slug: string } | { kind: "team"; slug: string; memberSlug?: string };
 
 export type PublicQuestion = {
   key: string;
@@ -54,13 +57,15 @@ export type PublicEventType = {
   locationDetail: string | null;
   schedulingMode: "individual" | "round_robin" | "collective";
   questions: PublicQuestion[];
-  /** Individual pages only. */
+  /** Individual pages, shared meeting types, and team pages booked with one member. */
   host: { name: string; photoUrl: string | null } | null;
   /** Team pages only. */
   team: { name: string; description: string | null } | null;
   /** Counterpart language variants that are active, for the language switcher. */
   alternates: { language: Locale; path: string }[];
   path: string;
+  /** The owner reference the booking form sends ("user:jane", "team:sales", "team:sales:jane"). */
+  ref: string;
   /**
    * The page sends merchant reminders by text, so the form shows the text-message
    * disclosure and consent checkbox next to the phone field.

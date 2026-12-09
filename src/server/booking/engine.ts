@@ -3,6 +3,7 @@ import type { Db } from "@/server/db/client";
 import { assignHost, generateSlots, type HostAvailabilityInput, type SchedulingMode, type Slot } from "@/server/scheduling";
 import {
   loadAvailability,
+  individualHostId,
   loadPool,
   slotSettings,
   type AvailabilityContext,
@@ -26,10 +27,13 @@ export function pgCode(err: unknown): string | undefined {
   return (err as { code?: string } | null)?.code;
 }
 
-/** Serializes assignment decisions for one team (or one individual host). */
+/**
+ * Serializes assignment decisions for one team (or one individual host: the owner of a personal
+ * page or the person a shared meeting type is booked with, so both share one lock).
+ */
 export async function lockAssignment(db: Db, loaded: LoadedEventType): Promise<void> {
   const et = loaded.resolved.eventType;
-  const key = `assign:${et.team_id ?? et.owner_user_id}`;
+  const key = `assign:${et.team_id ?? individualHostId(loaded)}`;
   await db`select pg_advisory_xact_lock(hashtext(${key}))`;
 }
 

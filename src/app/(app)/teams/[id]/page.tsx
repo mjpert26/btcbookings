@@ -5,6 +5,8 @@ import { DateTime } from "luxon";
 import { requireUser } from "@/server/auth/session";
 import { service, withSessionUser } from "@/server/db/client";
 import { canViewTeam } from "@/server/teams/access";
+import { can } from "@/lib/permissions";
+import { loadTeamDistribution, type DistributionRow } from "@/server/teams/distribution";
 import { eventPath } from "@/server/booking/load";
 import { isUuid } from "@/server/ui/form";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -59,6 +61,9 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
   const sp = await searchParams;
   if (!isUuid(id)) notFound();
   const isAdmin = user.role === "admin";
+  // Spec section 1: managers read the Distribution counts of every team, read only, even when
+  // they are not team admins of it.
+  const readsAllBookings = can(user.role, "bookings.read_all");
   const zone = user.timezone;
 
   const today = DateTime.now().setZone(zone).startOf("day");
@@ -81,7 +86,11 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
       select id, name, slug, language, is_active, scheduling_mode from app.event_types where team_id = ${id} order by name, language
     `;
     const [mine] = await tx<{ status: string }[]>`select status from app.team_members where team_id = ${id} and user_id = ${user.id}`;
-    if (!team.is_team_admin) return { kind: "limited" as const, team, eventTypes, mine: mine ?? null };
+    if (!team.is_team_admin) {
+      // Under the viewer's row-level security, as for team admins below.
+      const distribution = readsAllBookings ? await loadTeamDistribution(tx, { teamId: id, fromAt, toAt }) : null;
+      return { kind: "limited" as const, team, eventTypes, mine: mine ?? null, distribution };
+    }
 
     const members = await tx<Member[]>`
       select tm.id, tm.user_id, u.name, tm.email, tm.status, tm.source, tm.weight, tm.priority_tier, tm.daily_cap,
@@ -93,18 +102,8 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
     const admins = await tx<{ user_id: string; name: string; email: string }[]>`
       select ta.user_id, u.name, u.email from app.team_admins ta join app.users u on u.id = ta.user_id where ta.team_id = ${id} order by u.name
     `;
-    const distribution = await tx<{ user_id: string; name: string; booked: number; cancelled: number }[]>`
-      select bh.user_id, u.name,
-             count(*) filter (where b.status in ('confirmed', 'flagged', 'rescheduled'))::int as booked,
-             count(*) filter (where b.status = 'cancelled')::int as cancelled
-      from app.bookings b
-      join app.event_types et on et.id = b.event_type_id and et.team_id = ${id}
-      join app.booking_hosts bh on bh.booking_id = b.id and bh.role = 'primary'
-      join app.users u on u.id = bh.user_id
-      where b.start_at >= ${fromAt} and b.start_at < ${toAt}
-      group by bh.user_id, u.name
-      order by booked desc, u.name
-    `;
+    // Under the viewer's row-level security: team admins count notify-mode rep no-shows only.
+    const distribution = await loadTeamDistribution(tx, { teamId: id, fromAt, toAt });
     const events = await tx<{ id: string; email: string; old_status: string | null; new_status: string | null; source: string; actor: string | null; detail: Record<string, unknown>; created_at: Date }[]>`
       select me.id, me.email, me.old_status, me.new_status, me.source, u.name as actor, me.detail, me.created_at
       from app.membership_events me left join app.users u on u.id = me.actor_user_id
@@ -199,19 +198,22 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
       </Card>
 
       {data.kind === "limited" ? (
-        <Card aria-labelledby="you-h">
-          <CardHeader id="you-h" title="Your membership" />
-          <CardBody className="text-sm">
-            {data.mine ? (
-              <p className="flex items-center gap-2">
-                Status: <StatusBadge status={data.mine.status} />
-              </p>
-            ) : (
-              <p className="text-muted">You are not a member of this team.</p>
-            )}
-            <p className="mt-2 text-muted">Team admins manage the roster and routing settings.</p>
-          </CardBody>
-        </Card>
+        <>
+          <Card className="mb-6" aria-labelledby="you-h">
+            <CardHeader id="you-h" title="Your membership" />
+            <CardBody className="text-sm">
+              {data.mine ? (
+                <p className="flex items-center gap-2">
+                  Status: <StatusBadge status={data.mine.status} />
+                </p>
+              ) : (
+                <p className="text-muted">You are not a member of this team.</p>
+              )}
+              <p className="mt-2 text-muted">Team admins manage the roster and routing settings.</p>
+            </CardBody>
+          </Card>
+          {data.distribution ? <DistributionCard rows={data.distribution} from={from.toISODate() ?? ""} to={to.toISODate() ?? ""} /> : null}
+        </>
       ) : (
         <>
           <Card className="mb-6" aria-labelledby="members-h">
@@ -346,23 +348,7 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
             </Card>
           </div>
 
-          <Card className="mb-6" aria-labelledby="dist-h">
-            <CardHeader id="dist-h" title="Distribution" description="Bookings per primary host on this team's booking pages." />
-            <CardBody className="space-y-4">
-              <form method="get" className="flex flex-col gap-3 sm:flex-row sm:items-end" aria-label="Distribution date range">
-                <Input label="From" type="date" name="from" defaultValue={from.toISODate() ?? ""} />
-                <Input label="To" type="date" name="to" defaultValue={to.toISODate() ?? ""} />
-                <Button type="submit" variant="secondary">
-                  Update
-                </Button>
-              </form>
-              {data.distribution.length === 0 ? (
-                <p className="text-sm text-muted">No bookings in this range.</p>
-              ) : (
-                <DistributionTable rows={data.distribution} />
-              )}
-            </CardBody>
-          </Card>
+          <DistributionCard rows={data.distribution} from={from.toISODate() ?? ""} to={to.toISODate() ?? ""} />
 
           <Card aria-labelledby="log-h">
             <CardHeader id="log-h" title="Membership log" description="Latest 50 roster changes from Salesforce sync, admins and the system." />
@@ -410,12 +396,34 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
   );
 }
 
-function DistributionTable({ rows }: { rows: { user_id: string; name: string; booked: number; cancelled: number }[] }) {
+function DistributionCard({ rows, from, to }: { rows: DistributionRow[]; from: string; to: string }) {
+  return (
+    <Card className="mb-6" aria-labelledby="dist-h">
+      <CardHeader
+        id="dist-h"
+        title="Distribution"
+        description="Bookings per current primary host on this team's booking pages, with the no-shows recorded on them."
+      />
+      <CardBody className="space-y-4">
+        <form method="get" className="flex flex-col gap-3 sm:flex-row sm:items-end" aria-label="Distribution date range">
+          <Input label="From" type="date" name="from" defaultValue={from} />
+          <Input label="To" type="date" name="to" defaultValue={to} />
+          <Button type="submit" variant="secondary">
+            Update
+          </Button>
+        </form>
+        {rows.length === 0 ? <p className="text-sm text-muted">No bookings in this range.</p> : <DistributionTable rows={rows} />}
+      </CardBody>
+    </Card>
+  );
+}
+
+function DistributionTable({ rows }: { rows: DistributionRow[] }) {
   const max = Math.max(1, ...rows.map((r) => r.booked));
   const total = rows.reduce((n, r) => n + r.booked, 0);
   return (
     <div className="relative overflow-x-auto">
-      <table className="w-full min-w-[32rem] text-sm">
+      <table className="w-full min-w-[44rem] text-sm">
         <caption className="sr-only">Bookings per host. {total} bookings in total.</caption>
         <thead className="text-xs uppercase tracking-wide text-muted">
           <tr>
@@ -430,6 +438,12 @@ function DistributionTable({ rows }: { rows: { user_id: string; name: string; bo
             </th>
             <th scope="col" className="w-24 py-2 text-right">
               Cancelled
+            </th>
+            <th scope="col" className="w-28 py-2 text-right">
+              Merchant no-shows
+            </th>
+            <th scope="col" className="w-24 py-2 text-right">
+              Rep no-shows
             </th>
           </tr>
         </thead>
@@ -449,6 +463,8 @@ function DistributionTable({ rows }: { rows: { user_id: string; name: string; bo
               </td>
               <td className="py-2 text-right tabular-nums text-muted">{total ? Math.round((r.booked / total) * 100) : 0}%</td>
               <td className="py-2 text-right tabular-nums text-muted">{r.cancelled}</td>
+              <td className="py-2 text-right tabular-nums text-muted">{r.merchant_no_shows}</td>
+              <td className="py-2 text-right tabular-nums text-muted">{r.rep_no_shows}</td>
             </tr>
           ))}
         </tbody>

@@ -36,19 +36,21 @@ type ClaimedJob = JobRow & { status: "running" | "dead"; stale: boolean };
  * Claims the next ready job of the given kinds with FOR UPDATE SKIP LOCKED, so overlapping
  * workers never run the same job twice. Ready means pending or failed with run_at in the
  * past, or running with an expired lock (its worker stopped). The oldest run_at comes
- * first, so the jobs of one booking run in the order they were enqueued.
+ * first, so the jobs of one booking run in the order they were enqueued. With `firstKind`,
+ * ready jobs of that kind come before all others (still oldest run_at first within each group).
  *
  * A job claimed again after its worker stopped during the final attempt is marked dead
  * instead of being run again.
  */
-async function claimNext(sql: Sql, kinds: string[]): Promise<ClaimedJob | null> {
+async function claimNext(sql: Sql, kinds: string[], firstKind?: string): Promise<ClaimedJob | null> {
+  const order = firstKind ? sql`(kind = ${firstKind}) desc, run_at` : sql`run_at`;
   const [job] = await sql<ClaimedJob[]>`
     with next as (
       select id, status = 'running' as stale from app.jobs
       where kind = any(${kinds})
         and ((status in ('pending', 'failed') and run_at <= now())
              or (status = 'running' and locked_until < now()))
-      order by run_at
+      order by ${order}
       limit 1
       for update skip locked
     )
@@ -72,11 +74,11 @@ async function claimNext(sql: Sql, kinds: string[]): Promise<ClaimedJob | null> 
  * hard time limit sets deadlineMs to that limit minus JOB_HEADROOM_MS. Because jobs are
  * claimed one at a time, none is left claimed but not started when the deadline passes.
  * `maxJobs` stops after that many claims (the Salesforce lane re-reads its circuit breakers
- * between jobs).
+ * between jobs). `firstKind` claims ready jobs of that kind before the others.
  */
 export async function runJobs(
   handlers: Record<string, JobHandler>,
-  opts: { deadlineMs?: number; kinds?: string[]; sql?: Sql; maxJobs?: number } = {},
+  opts: { deadlineMs?: number; kinds?: string[]; sql?: Sql; maxJobs?: number; firstKind?: string } = {},
 ): Promise<WorkerReport> {
   const sql = opts.sql ?? service();
   const deadline = Date.now() + (opts.deadlineMs ?? 45_000);
@@ -84,7 +86,7 @@ export async function runJobs(
   const kinds = opts.kinds ?? Object.keys(handlers);
 
   while (Date.now() < deadline && report.claimed < (opts.maxJobs ?? Number.POSITIVE_INFINITY)) {
-    const claimed = await claimNext(sql, kinds);
+    const claimed = await claimNext(sql, kinds, opts.firstKind);
     if (!claimed) break;
     report.claimed++;
     const { status, stale, ...job } = claimed;

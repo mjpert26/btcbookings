@@ -146,6 +146,48 @@ describe("Salesforce lane", () => {
     expect(job).toEqual({ status: "pending", attempts: 0 });
   });
 
+  it("claims a due sf_lead_create before older due rep_no_show_check jobs", async () => {
+    const addDue = async (kind: string, minutesAgo: number) => {
+      const [j] = await sql<{ id: string }[]>`
+        insert into app.jobs (kind, payload, idempotency_key, max_attempts, run_at)
+        values (${kind}, ${sql.json({ bookingId: randomUUID(), attempt: 1 })}, ${randomUUID()}, 8, now() - make_interval(mins => ${minutesAgo}))
+        returning id
+      `;
+      return j.id;
+    };
+    const old1 = await addDue("rep_no_show_check", 60);
+    const old2 = await addDue("rep_no_show_check", 50);
+    const create = await addDue("sf_lead_create", 1);
+    const order: string[] = [];
+    const record: JobHandler = async (job) => {
+      order.push(job.id);
+      return { result: { status: "ok" } };
+    };
+    const report = await runSalesforceLane({ sql, deadlineMs: 10_000, handlers: { sf_lead_create: record, rep_no_show_check: record } });
+    expect(report.claimed).toBe(3);
+    expect(order).toEqual([create, old1, old2]);
+  });
+
+  it("keeps the main worker's run_at order", async () => {
+    const mk = async (kind: string, minutesAgo: number) => {
+      const [j] = await sql<{ id: string }[]>`
+        insert into app.jobs (kind, payload, idempotency_key, max_attempts, run_at)
+        values (${kind}, ${sql.json({})}, ${randomUUID()}, 8, now() - make_interval(mins => ${minutesAgo}))
+        returning id
+      `;
+      return j.id;
+    };
+    const first = await mk("graph_event_delete", 60);
+    const second = await mk("email_send", 30);
+    const third = await mk("graph_event_delete", 1);
+    const order: string[] = [];
+    const record: JobHandler = async (job) => {
+      order.push(job.id);
+    };
+    await runJobs({ graph_event_delete: record, email_send: record }, { sql, deadlineMs: 5000 });
+    expect(order).toEqual([first, second, third]);
+  });
+
   it("opens a breaker after five transient failures and pauses only its own kinds", async () => {
     for (let i = 0; i < BREAKER_THRESHOLD + 2; i++) await addJob("rep_no_show_check");
     await addJob("sf_lead_create");

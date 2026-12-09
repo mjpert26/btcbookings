@@ -69,7 +69,8 @@ export function laneHandlers(): Record<string, JobHandler> {
 
 /**
  * Runs lane jobs until the deadline, re-reading the breakers before each claim so that an
- * opening breaker stops its kinds at once. `handlers` defaults to the registered ones.
+ * opening breaker stops its kinds at once. A due sf_lead_create is claimed before other kinds, so
+ * a burst of rep_no_show_check jobs cannot delay a new booking's Lead. `handlers` defaults to the registered ones.
  */
 export async function runSalesforceLane(opts: { deadlineMs: number; sql?: Sql; handlers?: Record<string, JobHandler> }): Promise<LaneReport> {
   const sql = opts.sql ?? service();
@@ -82,7 +83,7 @@ export async function runSalesforceLane(opts: { deadlineMs: number; sql?: Sql; h
     for (const name of open) if (!report.paused.includes(name)) report.paused.push(name);
     const kinds = Object.keys(handlers).filter((k) => !open.includes(breakerFor(k)!));
     if (!kinds.length) break;
-    const r = await runJobs(handlers, { sql, kinds, deadlineMs: deadline - Date.now(), maxJobs: 1 });
+    const r = await runJobs(handlers, { sql, kinds, deadlineMs: deadline - Date.now(), maxJobs: 1, firstKind: "sf_lead_create" });
     report.claimed += r.claimed;
     report.succeeded += r.succeeded;
     report.retried += r.retried;

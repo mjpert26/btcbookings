@@ -1020,6 +1020,12 @@ describe("n8n/sf-lead-create.json: partner IF expressions", () => {
     expect(log({ action: "skip", reason: "converted_lead" }, false)).toBe("false");
     expect(log({ action: "skip", reason: "no_open_lead" }, true)).toBe("false");
     expect(log({ action: "error", error: "Lead lookup failed" }, true)).toBe("false");
+    // Contract 2 (A11): a converted Lead found by Id ends skipped with nothing written, log row included.
+    const byId = needed("Log Skipped Converted?", {
+      "Decide Action": { action: "skip", reason: "converted_lead" },
+      "Verify Signature": { payload: payload({ contract: 2, leadId: LEAD, options: { logSkippedConverted: true } }), leadId: LEAD },
+    });
+    expect(byId).toBe("false");
   });
 });
 
@@ -1179,6 +1185,16 @@ describe("n8n/sf-lead-create.json: Final Result with partner extras", () => {
     expect((off.json.response as { problems: string[] }).problems).toEqual([]);
     expect(off.asked).not.toContain("Log Skipped Converted");
     expect(off.asked).not.toContain("Remember Lead Log");
+
+    // Contract 2 (A11): no log row is written for a converted Lead found by Id, so none is reported.
+    const v = verified({ logSkippedConverted: true }) as { payload: Record<string, unknown> };
+    const byId = await runTracked("Final Result", {
+      "Idempotency Lookup": {},
+      "Verify Signature": { ...v, leadId: LEAD2, payload: { ...v.payload, contract: 2, leadId: LEAD2 } },
+      "Decide Action": skip,
+    });
+    expect(byId.json.response).toMatchObject({ status: "skipped", reason: "converted_lead", problems: [], contract: 2 });
+    expect(byId.asked).not.toContain("Log Skipped Converted");
   });
 
   async function finalWith(ran: Record<string, unknown>) {
@@ -1760,10 +1776,13 @@ describe("n8n/sf-lead-create.json: graph walk", () => {
       expect(leadLinkOutcome(ID, answer(byEmail)).kind).toBe("not_honoured");
     });
 
-    it("skips a converted Lead of the invitee as before", async () => {
-      const r = await walk(v2(), { http: { ...http, "Find Existing Lead": lead({ IsConverted: true }), "Log Skipped Converted": written } });
-      expect(r.calls).toEqual(["Find Existing Lead GET", "Log Skipped Converted POST"]);
-      expect(r.response).toMatchObject({ status: "skipped", reason: "converted_lead", matchedConvertedId: LEAD, problems: [] });
+    it("skips a converted Lead of the invitee with nothing written, also with the Skipped Converted log on (A11)", async () => {
+      for (const mode of ["match_or_create", "update_only", "create"]) {
+        const r = await walk(v2({ mode }), { http: { ...http, "Find Existing Lead": lead({ IsConverted: true }), "Log Skipped Converted": written } });
+        expect(r.calls).toEqual(["Find Existing Lead GET"]);
+        expect(r.redisWrites).not.toContain(`btc-scheduler:lead-log:${BOOKING}`);
+        expect(r.response).toMatchObject({ status: "skipped", reason: "converted_lead", matchedConvertedId: LEAD, problems: [] });
+      }
     });
   });
 

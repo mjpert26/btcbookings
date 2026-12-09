@@ -510,6 +510,38 @@ Lookup Webhook (Header Auth) → Validate Email → Email Valid? ── no → R
 
 App environment: `N8N_BASE_URL`, `N8N_LOOKUP_WEBHOOK_PATH` (default `/webhook/btc-scheduler/lookup`), `N8N_LOOKUP_TOKEN`.
 
+## SF user headshots
+
+File: `n8n/sf-user-headshots.json`. Workflow name: `BTC Scheduler - SF User Headshots`. Read-only. Supplies the photo URLs that the app copies into `app.users.photo_url` (`src/server/salesforce/headshots.ts`), daily from `/api/cron/headshot-sync` (09:41 UTC, `vercel.json`) and on demand from **Admin > Users > Sync headshots now**.
+
+### Flow
+
+```
+Headshot Webhook → Verify Signature → Signature Valid? ── no → Respond 401
+  → Get SF Token → Query Users (paginated) → Shape Response → Respond 200
+```
+
+- Request: `POST /webhook/btc-scheduler/user-headshots`, body `{ "source": "btc-scheduler", "contract": 1, "requestedAt": "..." }`, signed like the other app-to-n8n requests (`X-BTC-Timestamp`, `X-BTC-Signature` over `"<timestamp>.<raw body>"` with `N8N_SIGNING_SECRET`; verified with `$env.BTC_SCHEDULER_N8N_SIGNING_SECRET`; 5-minute tolerance).
+- Query: `SELECT Email, Headshot_Photo__c, User_Photo_URL__c FROM User WHERE IsActive = true AND UserType = 'Standard'`.
+- Response: `{ "users": [{ "email": "...", "headshotPhotoUrl": "..." | null, "userPhotoUrl": "..." | null }] }`. Emails are lowercased. No Salesforce Ids or other fields.
+
+### What the app stores
+
+- `Headshot_Photo__c` is used when usable, else `User_Photo_URL__c`. A website image-proxy URL (`https://www.bigthinkcapital.com/_next/image?url=<encoded url>&w=384&q=75`) is replaced by its inner `url`.
+- A URL is usable only when it is https, has no port or credentials, is on a host the Content-Security-Policy `img-src` allows (`src/lib/image-hosts.ts`, today `*.supabase.co`; `next.config.ts` builds `img-src` from the same list), and is not the Salesforce default avatar (`/profilephoto/005/...`, `lightning_blue_profile_avatar`). Other hosts, such as `bigthinkcapital.com/wp-content`, are ignored.
+- Users are matched by lowercased email. `photo_url` is updated only when the value differs, and `photo_source` is set to `salesforce`. A user whose `photo_source` is `manual` is never changed. Without a usable Salesforce value the stored photo stays; the sync never clears a photo.
+- Each run writes one `user.headshot_sync` audit entry with the counts and each changed user's before and after URL, in the transaction of the updates. A failed read changes nothing; the cron records it in Admin > Errors and the admin button shows the reason.
+
+To keep a photo set by hand, set `photo_source = 'manual'` on that user (SQL).
+
+### Import and activate
+
+1. Import the file into the same project and folder as the other BTC Scheduler workflows.
+2. Confirm that **Get SF Token** points at `7wen5ULQg7DBlCvC` and that `BTC_SCHEDULER_N8N_SIGNING_SECRET` is set (it already is for Lead Actions and the queue poller).
+3. Activate the workflow, then use **Admin > Users > Sync headshots now** and check the message and the `user.headshot_sync` entry in the audit log.
+
+App environment: `N8N_BASE_URL`, `N8N_HEADSHOT_WEBHOOK_PATH` (default `/webhook/btc-scheduler/user-headshots`), `N8N_SIGNING_SECRET`. No new secret.
+
 ## Known limitations and follow-ups
 
 - **Lead create timeout race.** The lead workflow writes its Redis idempotency record only after the Lead insert succeeds. If a request takes longer than the app's 20-second timeout, the app retries while the first execution may still be running, and a second Lead can be inserted (Salesforce duplicate rules and `DuplicateCheckHandler` usually catch it). Recommended change at import time: as the first step after signature verification, set an "in-flight" key `btc-scheduler:lead-inflight:<bookingId>` with a short TTL (for example 120 seconds) only if it does not already exist (Redis `SET ... NX EX`, available through the Redis node's custom command or a Code node), and respond `{status: "error", retryable: true}` when it already exists. A booking-ID custom field on Lead (for example `External_Booking_Id__c`, unique, external ID) would also allow a SOQL idempotency check and is recommended.

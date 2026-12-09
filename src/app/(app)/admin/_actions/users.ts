@@ -14,6 +14,7 @@ import { fail, ok, requestIpHash, str } from "@/server/ui/form";
 import { ROLES, type Role } from "@/lib/permissions";
 import { audited } from "@/server/ui/admin";
 import { setSalesforceUserLink, SalesforceUserLinkError } from "@/server/salesforce/user-links";
+import { applyHeadshotSync, describeHeadshotSync, fetchSalesforceHeadshots } from "@/server/salesforce/headshots";
 
 const schema = z.object({ userId: z.string().uuid(), role: z.enum(ROLES) });
 
@@ -138,4 +139,18 @@ export async function setSalesforceUserLinkAction(_prev: ActionState, fd: FormDa
     return ok(res.changed ? `${res.name}'s Salesforce user override is cleared. BTC Scheduler finds their Salesforce user by email.` : `${res.name} has no Salesforce user override.`);
   }
   return ok(res.changed ? `${res.name} now uses Salesforce user ${res.sfUserId}.` : `${res.name} already uses Salesforce user ${res.sfUserId}.`);
+}
+
+/**
+ * Admin > Users > Sync headshots now: reads the active Salesforce users' photo URLs through n8n
+ * and applies them under the admin's session (src/server/salesforce/headshots.ts). The run's
+ * user.headshot_sync audit entry is written in the same transaction as the updates.
+ */
+export async function syncHeadshotsAction(): Promise<ActionState> {
+  const user = await requireAdmin();
+  const fetched = await fetchSalesforceHeadshots();
+  if (!fetched.ok) return fail(`Could not read headshots from Salesforce: ${fetched.reason}.`);
+  const summary = await audited(() => withSessionUser(user, (tx) => applyHeadshotSync(tx, fetched.users, user.id)), user);
+  revalidatePath("/admin/users");
+  return ok(describeHeadshotSync(summary));
 }

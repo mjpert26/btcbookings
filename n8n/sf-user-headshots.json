@@ -1,0 +1,287 @@
+{
+  "name": "BTC Scheduler - SF User Headshots",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## BTC Scheduler - SF User Headshots\nRead-only. POST /webhook/btc-scheduler/user-headshots, signed by the app with N8N_SIGNING_SECRET (X-BTC-Timestamp, X-BTC-Signature over \"<timestamp>.<raw body>\"); verified with $env.BTC_SCHEDULER_N8N_SIGNING_SECRET.\n\nAnswers 200 { users: [{ email, headshotPhotoUrl, userPhotoUrl }] } for active standard Salesforce users (Headshot_Photo__c, User_Photo_URL__c). 401 on a bad signature. Any other failure is an n8n error, which the app reports and retries the next day.\n\nCallers: /api/cron/headshot-sync (daily) and Admin > Users > Sync headshots now.",
+        "height": 300,
+        "width": 520
+      },
+      "id": "af322378-8f25-5cfb-99c7-45c360803cf3",
+      "name": "Sticky Contract",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1200,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "btc-scheduler/user-headshots",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "b9ffc109-a4ee-5b46-b4d4-afbe2493baeb",
+      "name": "Headshot Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1200,
+        80
+      ],
+      "webhookId": "1272f170-e042-588f-b54a-ede6522e8e26"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Verifies the HMAC signature on a headshot request from BTC Scheduler.\n// Headers: X-BTC-Timestamp (unix seconds), X-BTC-Signature: sha256=<hex HMAC of \"<timestamp>.<raw body>\">.\n// Secret: $env.BTC_SCHEDULER_N8N_SIGNING_SECRET (equals N8N_SIGNING_SECRET in the app).\nconst crypto = require('crypto');\nconst secret = $env.BTC_SCHEDULER_N8N_SIGNING_SECRET;\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst ts = String(headers['x-btc-timestamp'] || '');\nconst sig = String(headers['x-btc-signature'] || '');\n\nlet valid = false;\nlet reason = 'missing';\nif (!secret) {\n  reason = 'not_configured';\n} else if (ts && sig && item.binary && item.binary.data) {\n  const raw = (await this.helpers.getBinaryDataBuffer(0, 'data')).toString('utf8');\n  const now = Math.floor(Date.now() / 1000);\n  if (!/^\\d{9,11}$/.test(ts) || Math.abs(now - Number(ts)) > 300) {\n    reason = 'stale';\n  } else {\n    const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(ts + '.' + raw, 'utf8').digest('hex');\n    const a = Buffer.from(expected, 'utf8');\n    const b = Buffer.from(sig, 'utf8');\n    valid = a.length === b.length && crypto.timingSafeEqual(a, b);\n    reason = valid ? 'ok' : 'bad_signature';\n  }\n}\nreturn [{ json: { valid, reason } }];\n"
+      },
+      "id": "91dbe966-089a-52d6-bd83-8596c4934c84",
+      "name": "Verify Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -980,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bebc8449-609b-57b6-9d55-af91bb8d2480",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "ebc6fede-8cfa-54cc-ab5d-9fb42fab7d00",
+      "name": "Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -760,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: \"unauthorized\", reason: $json.reason }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "c569ef67-4e8b-5c49-9cdf-08898700a9e1",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -540,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "7wen5ULQg7DBlCvC",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "id": "e2eba188-26e5-5212-b184-c5364c2b2d95",
+      "name": "Get SF Token",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        -540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ ($env.SF_INSTANCE_URL || 'https://bigthink.my.salesforce.com') }}/services/data/v60.0/query?q={{ encodeURIComponent(\"SELECT Email, Headshot_Photo__c, User_Photo_URL__c FROM User WHERE IsActive = true AND UserType = 'Standard'\") }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ ($env.SF_INSTANCE_URL || 'https://bigthink.my.salesforce.com') }}{{ $response.body.nextRecordsUrl }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ $response.body.done !== false || !$response.body.nextRecordsUrl }}",
+              "limitPagesFetched": true,
+              "maxRequests": 100
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "0a475ccc-33eb-5ab2-875d-4f9b03d7350f",
+      "name": "Query Users",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shapes the answer to BTC Scheduler: emails and the two photo URL fields only.\n// The app normalizes the URLs and decides what to store; nothing else about the users is sent.\nconst users = [];\nfor (const page of $input.all()) {\n  for (const r of page.json.records || []) {\n    if (!r.Email) continue;\n    users.push({\n      email: String(r.Email).trim().toLowerCase(),\n      headshotPhotoUrl: r.Headshot_Photo__c || null,\n      userPhotoUrl: r.User_Photo_URL__c || null,\n    });\n  }\n}\nreturn [{ json: { users } }];\n"
+      },
+      "id": "c03fa5fb-8c12-5749-b44b-f6baf22dfc1b",
+      "name": "Shape Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "7ab74997-5f47-5f6c-8c1c-468f7eb9469e",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        120,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Headshot Webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify Signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Signature": {
+      "main": [
+        [
+          {
+            "node": "Signature Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature Valid?": {
+      "main": [
+        [
+          {
+            "node": "Get SF Token",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get SF Token": {
+      "main": [
+        [
+          {
+            "node": "Query Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Users": {
+      "main": [
+        [
+          {
+            "node": "Shape Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shape Response": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "Q3Ld5IrQCtGimErY",
+    "timezone": "America/New_York"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

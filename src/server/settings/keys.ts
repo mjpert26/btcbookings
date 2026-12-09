@@ -10,7 +10,7 @@ import { integrationValueRules } from "@/server/env";
  * 20261202150000_slack_booking_notices.sql and 20261209120700_launch_settings_keys.sql).
  *
  * URLs the app sends signed requests to (N8N_BASE_URL, N8N_LEAD_WEBHOOK_PATH,
- * N8N_LEAD_ACTION_WEBHOOK_PATH, N8N_LOOKUP_WEBHOOK_PATH) and bootstrap
+ * N8N_LEAD_ACTION_WEBHOOK_PATH, N8N_LOOKUP_WEBHOOK_PATH, N8N_HEADSHOT_WEBHOOK_PATH) and bootstrap
  * secrets are deliberately not managed here: they stay in the Vercel environment.
  */
 
@@ -334,6 +334,7 @@ export const BOOTSTRAP_KEYS: readonly { name: string; required: boolean }[] = [
   { name: "N8N_LEAD_WEBHOOK_PATH", required: false },
   { name: "N8N_LEAD_ACTION_WEBHOOK_PATH", required: false },
   { name: "N8N_LOOKUP_WEBHOOK_PATH", required: false },
+  { name: "N8N_HEADSHOT_WEBHOOK_PATH", required: false },
 ];
 
 /** Whether each bootstrap variable has a non-empty value. Never returns values. */

@@ -122,7 +122,8 @@ function IntakeForm(props: {
   }, []);
 
   const phoneQuestion = event.questions.find((q) => q.key === "phone");
-  const phoneRequired = !!phoneQuestion?.required;
+  // A phone call page with no number set means the rep calls the invitee.
+  const phoneRequired = !!phoneQuestion?.required || (event.locationType === "phone" && !event.locationDetail?.trim());
   const otherQuestions = event.questions.filter((q) => q.key !== "phone");
 
   function validate(): FieldErrors {

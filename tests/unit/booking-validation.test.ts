@@ -8,6 +8,7 @@ import {
   manageRequestSchema,
   ownerRefSchema,
   slotsQuerySchema,
+  locationNeedsInviteePhone,
   validateAnswers,
 } from "@/server/booking/validation";
 import type { EventTypeQuestionRow } from "@/server/scheduling";
@@ -137,5 +138,26 @@ describe("validateAnswers", () => {
     expect(validateAnswers(qs, {}, null)).toEqual({ ok: false, errors: { phone: "required" } });
     const r = validateAnswers(qs, {}, "+52 55 1234 5678");
     expect(r).toEqual({ ok: true, value: { phone: "+52 55 1234 5678", answers: [{ questionId: "q-phone", key: "phone", value: "+52 55 1234 5678" }] } });
+  });
+});
+
+describe("validateAnswers on phone call pages", () => {
+  it("requires the invitee phone when the location needs it, even without a phone question", () => {
+    expect(validateAnswers([], {}, null, { phoneRequired: true })).toEqual({ ok: false, errors: { phone: "required" } });
+    expect(validateAnswers([], {}, "  ", { phoneRequired: true })).toEqual({ ok: false, errors: { phone: "required" } });
+    const r = validateAnswers([], {}, "+1 305 555 0100", { phoneRequired: true });
+    expect(r.ok).toBe(true);
+  });
+
+  it("keeps the phone optional by default", () => {
+    expect(validateAnswers([], {}, null).ok).toBe(true);
+  });
+
+  it("decides from location type and detail", () => {
+    expect(locationNeedsInviteePhone("phone", null)).toBe(true);
+    expect(locationNeedsInviteePhone("phone", "  ")).toBe(true);
+    expect(locationNeedsInviteePhone("phone", "Call +1 305 555 0100")).toBe(false);
+    expect(locationNeedsInviteePhone("teams", null)).toBe(false);
+    expect(locationNeedsInviteePhone("custom", null)).toBe(false);
   });
 });

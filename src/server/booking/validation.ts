@@ -128,6 +128,14 @@ export type ValidatedAnswers = {
 };
 
 /**
+ * A "Phone call" page with no number in its location detail means the rep calls the
+ * invitee, so the invitee phone is required. With a detail set (the invitee calls us) it is not.
+ */
+export function locationNeedsInviteePhone(locationType: string, locationDetail: string | null | undefined): boolean {
+  return locationType === "phone" && !locationDetail?.trim();
+}
+
+/**
  * Validates custom question answers against the event type's resolved questions.
  * Returns field errors keyed by question key (and "phone" for the built-in field).
  */
@@ -135,6 +143,7 @@ export function validateAnswers(
   questions: EventTypeQuestionRow[],
   rawAnswers: Record<string, unknown> | undefined,
   rawPhone: string | null | undefined,
+  opts: { phoneRequired?: boolean } = {},
 ): { ok: true; value: ValidatedAnswers } | { ok: false; errors: Record<string, string> } {
   const errors: Record<string, string> = {};
   const answers: ValidatedAnswers["answers"] = [];
@@ -151,6 +160,7 @@ export function validateAnswers(
     if (!phone && typeof fromAnswers === "string" && fromAnswers.trim()) phone = fromAnswers.trim();
     if (phoneQuestion.required && !phone) errors.phone = "required";
   }
+  if (opts.phoneRequired && !phone) errors.phone = "required";
   if (phone && !isValidPhone(phone)) errors.phone = "invalid_phone";
   if (phone && phone.length > LIMITS.phone) errors.phone = "too_long";
 

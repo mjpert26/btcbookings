@@ -343,6 +343,23 @@ describe("createBooking: side effects", () => {
     ]);
   });
 
+  it("requires the invitee phone on phone call pages unless a number is set", async () => {
+    const host = await makeHost(sql);
+    const ref = { kind: "user" as const, slug: host.slug };
+    const call = await makeEvent(sql, { userId: host.id }, { locationType: "phone" });
+    const callMe = await makeEvent(sql, { userId: host.id }, { locationType: "phone", locationDetail: "Call +1 305 555 0100" });
+    const start = futureSlot(2);
+
+    const err = await createBooking(input(ref, call.slug, start, { phone: null })).catch((e) => e);
+    expect(err).toBeInstanceOf(BookingValidationError);
+    expect(err.fieldErrors).toEqual({ phone: "required" });
+    const ok = await createBooking(input(ref, call.slug, start, { phone: "+1 (555) 010-2000" }));
+    expect(ok.view.locationType).toBe("phone");
+
+    const optional = await createBooking(input(ref, callMe.slug, futureSlot(3), { phone: null }));
+    expect(optional.replayed).toBeFalsy();
+  });
+
   it("returns not found for inactive event types and inactive users", async () => {
     const host = await makeHost(sql);
     const ev = await makeEvent(sql, { userId: host.id }, { isActive: false });

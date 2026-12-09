@@ -4,7 +4,7 @@ import { service, type Db } from "@/server/db/client";
 import { decryptSecret } from "@/server/crypto/aes";
 import { loadPool, loadPublicEventType, type LoadedEventType } from "@/server/booking/load";
 import { pickDuration } from "@/server/booking/slots";
-import { bookingInputSchema, fieldErrors, validateAnswers } from "@/server/booking/validation";
+import { bookingInputSchema, fieldErrors, locationNeedsInviteePhone, validateAnswers } from "@/server/booking/validation";
 import {
   blockedRange,
   chooseHosts,
@@ -100,7 +100,9 @@ export async function createBooking(input: BookingInput, opts: BookingOptions = 
   if (!loaded) throw new BookingNotFoundError();
   const et = loaded.resolved.eventType;
   const durationMin = pickDuration(loaded, v.durationMin);
-  const answers = validateAnswers(loaded.resolved.questions, v.answers, v.phone);
+  const answers = validateAnswers(loaded.resolved.questions, v.answers, v.phone, {
+    phoneRequired: locationNeedsInviteePhone(et.location_type, et.location_detail),
+  });
   if (!answers.ok) throw new BookingValidationError(answers.errors);
 
   const startMs = Date.parse(v.start);

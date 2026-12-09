@@ -14,9 +14,8 @@ import { noShowErrorCode } from "@/server/no-shows/sql-errors";
  */
 
 describe("MCP tool modules", () => {
-  it("are listed by TOOLS and start empty", () => {
+  it("are listed by TOOLS", () => {
     for (const mod of [HOST_SWAP_TOOLS, TIME_OFF_TOOLS, MERCHANT_NO_SHOW_TOOLS, REP_NO_SHOW_TOOLS]) {
-      expect(mod).toEqual([]);
       for (const t of mod) expect(TOOLS).toContain(t);
     }
     const names = TOOLS.map((t) => t.name);

@@ -30,7 +30,7 @@ vi.mock("next/navigation", () => ({
   },
 }));
 
-const { renderToStaticMarkup } = await import("react-dom/server");
+const { prerender } = await import("react-dom/static");
 const { default: BookingDetailPage } = await import("@/app/(app)/bookings/[id]/page");
 
 let sql: Sql;
@@ -52,7 +52,8 @@ async function signIn(userId: string): Promise<void> {
 }
 
 async function page(bookingId: string): Promise<string> {
-  return renderToStaticMarkup(await BookingDetailPage({ params: Promise.resolve({ id: bookingId }) }));
+  const { prelude } = await prerender(await BookingDetailPage({ params: Promise.resolve({ id: bookingId }) }));
+  return (await new Response(prelude).text()).replaceAll("<!-- -->", "");
 }
 
 async function deadJob(kind: string, bookingId: string, payload: Record<string, unknown>, lastError: string): Promise<string> {

@@ -62,7 +62,7 @@ export function Switch({
         <span
           aria-hidden="true"
           className={cn(
-            "inline-block rounded-full bg-white shadow transition-transform",
+            "inline-block rounded-full bg-white shadow transition-transform duration-200 ease-enter",
             size === "lg" ? "size-7" : "size-5",
             on ? (size === "lg" ? "translate-x-6" : "translate-x-5") : "translate-x-0",
           )}

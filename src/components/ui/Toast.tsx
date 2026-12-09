@@ -39,7 +39,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div
             key={t.id}
             className={cn(
-              "btc-fade-up pointer-events-auto flex w-full max-w-sm items-start gap-3 rounded-lg border bg-surface px-4 py-3 text-sm shadow-lg",
+              "btc-toast-in pointer-events-auto flex w-full max-w-sm items-start gap-3 rounded-lg border bg-surface px-4 py-3 text-sm shadow-lg",
               t.tone === "error" ? "border-danger/40" : "border-success/40",
             )}
           >
@@ -47,7 +47,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               {t.tone === "error" ? "!" : "✓"}
             </span>
             <p className="flex-1 text-ink">{t.message}</p>
-            <button type="button" onClick={() => dismiss(t.id)} className="rounded px-1 text-muted hover:text-navy" aria-label="Dismiss notification">
+            <button type="button" onClick={() => dismiss(t.id)} className="-my-2 -mr-2 grid size-9 shrink-0 place-items-center rounded text-base text-muted hover:bg-surface-alt hover:text-navy" aria-label="Dismiss notification">
               ×
             </button>
           </div>

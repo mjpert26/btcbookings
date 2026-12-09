@@ -30,6 +30,8 @@ export function DialogCloseButton({ children, variant = "secondary" }: { childre
  * - Without `trigger`, it is controlled by `open` and `onOpenChange`, for example when a menu
  *   item opens it.
  *
+ * The panel and backdrop fade in (btc-dialog in globals.css); the close button is a 40 px target.
+ *
  * Focus returns on close to the trigger or, when controlled, to the element that had focus when
  * the dialog opened (for example the menu button).
  */
@@ -104,7 +106,7 @@ export function Dialog({
             if (e.target === ref.current) close();
           }}
           className={cn(
-            "m-auto w-[min(32rem,calc(100vw-2rem))] rounded-card border border-border bg-surface p-0 text-ink shadow-overlay backdrop:bg-navy/50",
+            "btc-dialog m-auto w-[min(32rem,calc(100vw-2rem))] rounded-card border border-border bg-surface p-0 text-ink shadow-overlay backdrop:bg-navy/50 backdrop:backdrop-blur-[2px]",
             className,
           )}
         >
@@ -119,7 +121,7 @@ export function Dialog({
                 </p>
               ) : null}
             </div>
-            <button type="button" onClick={close} className="rounded-md p-1 text-muted hover:bg-surface-alt hover:text-navy" aria-label="Close dialog">
+            <button type="button" onClick={close} className="-m-2 grid size-10 shrink-0 place-items-center rounded-md text-muted hover:bg-surface-alt hover:text-navy" aria-label="Close dialog">
               <svg aria-hidden="true" viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M6 6l12 12M18 6L6 18" />
               </svg>

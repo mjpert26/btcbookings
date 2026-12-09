@@ -201,7 +201,7 @@ export function Menu({
       >
         {trigger}
       </button>
-      <div ref={panelRef} hidden={!open} className={cn("fixed left-0 top-0 z-50 w-64 rounded-xl border border-border bg-surface p-1.5 text-left shadow-overlay", panelClassName)}>
+      <div ref={panelRef} hidden={!open} className={cn("btc-menu fixed left-0 top-0 z-50 w-64 rounded-xl border border-border bg-surface p-1.5 text-left shadow-overlay", panelClassName)}>
         {header}
         <div
           ref={listRef}

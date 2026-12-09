@@ -44,7 +44,7 @@ describe("Menu", () => {
 
   it("keeps the closed panel mounted but hidden, with the header outside the menu role", () => {
     const html = render();
-    expect(html).toMatch(/<div hidden="" class="fixed [^"]*shadow-overlay[^"]*"><p>Ana Lopez<\/p><div [^>]*role="menu"/);
+    expect(html).toMatch(/<div hidden="" class="btc-menu fixed [^"]*shadow-overlay[^"]*"><p>Ana Lopez<\/p><div [^>]*role="menu"/);
   });
 
   it("names the menu after its trigger, or after the label when given", () => {

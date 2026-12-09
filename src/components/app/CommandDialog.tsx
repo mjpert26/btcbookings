@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn";
 type Option =
   | { kind: "nav"; key: string; label: string; detail: string | null; href: string }
   | { kind: "person"; key: string; label: string; detail: string; href: string }
-  | { kind: "page"; key: string; label: string; detail: string; href: string; url: string };
+  | { kind: "page"; key: string; label: string; detail: string; href: string; url: string | null };
 
 type Group = { id: string; heading: string; options: Option[] };
 
@@ -111,9 +111,12 @@ function QuickSearch({ onClose, onNavigate, items, appBaseUrl }: CommandDialogPr
         kind: "page" as const,
         key: `page-${pg.id}`,
         label: pg.name,
-        detail: `${pg.teamName ? `Team: ${pg.teamName}` : "Personal"} · ${pg.publicPath}`,
+        detail: pg.publicPath
+          ? `${pg.teamName ? `Team: ${pg.teamName}` : "Personal"} · ${pg.publicPath}`
+          : "Shared meeting type",
         href: pg.href,
-        url: `${appBaseUrl}${pg.publicPath}`,
+        // A shared meeting type has one address per assigned person; only the viewer's own is copied.
+        url: pg.publicPath ? `${appBaseUrl}${pg.publicPath}` : null,
       })),
     },
   ].filter((g) => g.options.length > 0);
@@ -146,6 +149,7 @@ function QuickSearch({ onClose, onNavigate, items, appBaseUrl }: CommandDialogPr
   }
 
   async function copy(option: Option & { kind: "page" }) {
+    if (!option.url) return;
     try {
       await navigator.clipboard.writeText(option.url);
       setCopied({ key: option.key, ok: true });
@@ -237,7 +241,7 @@ function QuickSearch({ onClose, onNavigate, items, appBaseUrl }: CommandDialogPr
                       id={optionId(index)}
                       role="option"
                       aria-selected={selected}
-                      aria-describedby={option.kind === "page" ? `${id}-copy-key` : undefined}
+                      aria-describedby={option.kind === "page" && option.url ? `${id}-copy-key` : undefined}
                       onClick={() => openOption(option)}
                       onMouseMove={() => {
                         if (!selected) setActive(index);
@@ -253,7 +257,7 @@ function QuickSearch({ onClose, onNavigate, items, appBaseUrl }: CommandDialogPr
                         <span className={cn("truncate text-sm font-semibold", selected ? "text-primary" : "text-navy")}>{option.label}</span>
                         {option.detail ? <span className="truncate text-xs text-muted">{option.detail}</span> : null}
                       </span>
-                      {option.kind === "page" ? (
+                      {option.kind === "page" && option.url ? (
                         // Mouse shortcut; keyboard users press Shift+Enter (described on the option).
                         <span
                           aria-hidden="true"

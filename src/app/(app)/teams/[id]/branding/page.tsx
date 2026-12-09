@@ -54,7 +54,7 @@ export default async function TeamBrandingPage({ params }: PageProps<"/teams/[id
         title="Partner branding"
         description="Customize how this partner's public booking pages look. Individual booking pages are not affected."
         actions={
-          <ButtonLink href={`/t/${team.slug}`} variant="secondary" size="sm" target="_blank" rel="noopener">
+          <ButtonLink href={`/${team.slug}`} variant="secondary" size="sm" target="_blank" rel="noopener">
             Open public page
           </ButtonLink>
         }

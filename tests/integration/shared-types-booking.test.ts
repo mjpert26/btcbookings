@@ -153,8 +153,8 @@ describe("shared meeting type with a fixed host", () => {
     expect(await hostsOf(moved.token)).toEqual([{ user_id: jane.id, event_type_id: et.id, team_member_id: null }]);
     await sql`update app.event_type_assignments set is_active = false`;
     const view = await getBookingByToken(moved.token);
-    expect(view.eventPath).toBeNull();
-    expect(view.canReschedule).toBe(false);
+    expect(view?.eventPath).toBeNull();
+    expect(view?.canReschedule).toBe(false);
   });
 });
 
@@ -188,8 +188,8 @@ describe("old personal pages after the merge", () => {
     await sql`update app.event_types set is_active = false, merged_into_event_type_id = ${et.id}, merged_at = now() where id = ${old.id}`;
 
     const view = await getBookingByToken(res.token);
-    expect(view.eventPath).toBe("/jane/intro-call");
-    expect(view.canReschedule).toBe(true);
+    expect(view?.eventPath).toBe("/jane/intro-call");
+    expect(view?.canReschedule).toBe(true);
     const moved = await rescheduleByInvitee(res.token, { start: futureSlot(2, 17) });
     expect(await hostsOf(moved.token)).toEqual([{ user_id: jane.id, event_type_id: et.id, team_member_id: null }]);
     const [oldBooking] = await sql<{ event_type_id: string; status: string }[]>`select event_type_id, status from app.bookings where id = ${res.bookingId}`;

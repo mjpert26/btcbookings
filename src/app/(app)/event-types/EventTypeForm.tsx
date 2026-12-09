@@ -147,6 +147,7 @@ export function EventTypeForm({
   mode,
   ownerOptions,
   defaultOwner = "me",
+  isShared = false,
   members,
   isTeam,
   schedules,
@@ -161,6 +162,8 @@ export function EventTypeForm({
   mode: "create" | "edit";
   ownerOptions?: SelectOption[];
   defaultOwner?: string;
+  /** Edit mode: the page is a shared meeting type (assigned to people, each person's own schedule). */
+  isShared?: boolean;
   members?: MemberOption[];
   isTeam: boolean;
   schedules: SelectOption[];
@@ -175,9 +178,10 @@ export function EventTypeForm({
   smsAvailable: boolean;
 }) {
   const [owner, setOwner] = useState(defaultOwner);
-  // Owner values: "me", "user:<id>" (another user, chosen by an admin) or a team id.
+  // Owner values: "shared" (a meeting type), "me", "user:<id>" (another user, chosen by an admin) or a team id.
   const forOtherUser = mode === "create" && owner.startsWith("user:");
-  const team = mode === "create" ? owner !== "me" && !forOtherUser : isTeam;
+  const shared = mode === "create" ? owner === "shared" : isShared;
+  const team = mode === "create" ? owner !== "me" && !forOtherUser && !shared : isTeam;
   const [schedulingMode, setSchedulingMode] = useState(values.schedulingMode);
   const [locationType, setLocationType] = useState(values.locationType);
   const inh = (g: VariantGroupKey) => inherited.includes(g);
@@ -197,7 +201,7 @@ export function EventTypeForm({
             value={owner}
             onChange={(e) => setOwner(e.target.value)}
             options={ownerOptions}
-            hint="Team booking pages are shared by the team's members. A page for another user appears on their Booking pages list."
+            hint="A meeting type is defined once and booked with each person you assign. Team booking pages are shared by the team's members. A page for another user appears on their Booking pages list."
             wrapperClassName="max-w-md"
           />
         ) : mode === "create" ? (
@@ -277,10 +281,13 @@ export function EventTypeForm({
           label="Schedule"
           name="scheduleId"
           defaultValue={values.scheduleId}
-          placeholder={team ? "Each host's default schedule" : mode === "create" && !forOtherUser ? "My default schedule" : "The owner's default schedule"}
+          placeholder={
+            team ? "Each host's default schedule" : shared ? "Each person's default schedule" : mode === "create" && !forOtherUser ? "My default schedule" : "The owner's default schedule"
+          }
           // The schedules offered on the create form are the signed-in admin's, so a page for
           // another user starts on that user's default schedule; it can be changed after creating.
-          options={forOtherUser ? [] : schedules}
+          // A meeting type uses each assigned person's own schedule.
+          options={forOtherUser || (shared && mode === "create") ? [] : schedules}
           wrapperClassName="max-w-md"
         />
         {isChild && inh("buffers") ? <InheritedNote variantsHref={variantsHref} /> : null}

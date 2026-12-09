@@ -61,14 +61,26 @@ export async function teamMembers(tx: Tx, teamId: string): Promise<TeamMemberOpt
 }
 
 /**
- * Schedules a page can use. A personal page offers its owner's schedules (an admin editing
+ * Schedules a page can use. A meeting type (onlyCurrent) offers none beyond the one it has: each
+ * person's default schedule applies. A personal page offers its owner's schedules (an admin editing
  * someone's page sees that person's, not their own); a team page offers the team's and the
  * signed-in user's. The page's current schedule is always included, so saving never drops it.
  */
 export async function scheduleOptions(
   tx: Tx,
-  page: { ownerUserId: string | null; teamId: string | null; scheduleId?: string | null },
+  page: { ownerUserId: string | null; teamId: string | null; scheduleId?: string | null; onlyCurrent?: boolean },
 ): Promise<{ id: string; name: string; owner: string }[]> {
+  if (page.onlyCurrent) {
+    return page.scheduleId
+      ? tx<{ id: string; name: string; owner: string }[]>`
+          select s.id, s.name, coalesce(t.name, u.name, '') as owner
+          from app.availability_schedules s
+          left join app.teams t on t.id = s.owner_team_id
+          left join app.users u on u.id = s.owner_user_id
+          where s.id = ${page.scheduleId}
+        `
+      : [];
+  }
   return tx<{ id: string; name: string; owner: string }[]>`
     select s.id, s.name, coalesce(t.name, u.name, '') as owner
     from app.availability_schedules s

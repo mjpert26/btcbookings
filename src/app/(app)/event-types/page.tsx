@@ -37,6 +37,13 @@ type Row = {
   owner_user_id: string | null;
   owner_name: string | null;
   owner_slug: string | null;
+  /** Shared meeting types: assigned people (on first, by name), how many, how many on. */
+  shared: boolean;
+  people: string[] | null;
+  people_total: number;
+  people_on: number;
+  /** Shared meeting types assigned to the viewer: the viewer's slug (their address). */
+  my_slug: string | null;
   upcoming: number;
   /**
    * Whether `upcoming` counts every booking of the page. RLS lets a plain team member read only
@@ -66,6 +73,12 @@ export default async function EventTypesPage({ searchParams }: { searchParams: P
            et.location_type, et.scheduling_mode, ${SMS_CHANNEL} = any (et.merchant_reminder_channels) as text_reminders,
            et.team_id, t.name as team_name, t.slug as team_slug,
            et.owner_user_id, u.name as owner_name, u.slug as owner_slug,
+           (et.owner_user_id is null and et.team_id is null) as shared,
+           (select array_agg(pu.name order by a.is_active desc, pu.name) from app.event_type_assignments a join app.users pu on pu.id = a.user_id where a.event_type_id = et.id) as people,
+           (select count(*)::int from app.event_type_assignments a where a.event_type_id = et.id) as people_total,
+           (select count(*)::int from app.event_type_assignments a where a.event_type_id = et.id and a.is_active) as people_on,
+           (select me.slug from app.event_type_assignments a join app.users me on me.id = a.user_id
+             where a.event_type_id = et.id and a.user_id = ${user.id}) as my_slug,
            (select count(*)::int from app.bookings b where b.event_type_id = et.id and b.status in ('confirmed', 'flagged') and b.start_at > now()) as upcoming,
            (${readAll}::boolean or et.owner_user_id = ${user.id} or (et.team_id is not null and app.is_team_admin(et.team_id))) as upcoming_all
     from app.event_types et
@@ -79,11 +92,14 @@ export default async function EventTypesPage({ searchParams }: { searchParams: P
   const parents = rows.filter((r) => !r.parent_event_type_id || !rows.some((p) => p.id === r.parent_event_type_id));
   const card = (r: Row): BookingPageCardData => {
     const variants = rows.filter((v) => v.parent_event_type_id === r.id);
-    const publicUrl = `${base}${r.team_id ? `/t/${r.team_slug}/${r.slug}` : `/${r.owner_slug}/${r.slug}`}`;
+    // A shared meeting type has an address per person: the viewer's own when it is assigned to them.
+    const ownerSlug = r.team_id ? r.team_slug : r.shared ? r.my_slug : r.owner_slug;
+    const publicUrl = ownerSlug ? `${base}/${ownerSlug}/${r.slug}` : null;
     return {
       id: r.id,
       name: r.name,
       teamName: r.team_id ? r.team_name : null,
+      shared: r.shared ? { people: r.people ?? [], total: r.people_total, on: r.people_on } : null,
       durations: r.durations,
       locationType: r.location_type,
       schedulingMode: r.scheduling_mode,
@@ -91,14 +107,17 @@ export default async function EventTypesPage({ searchParams }: { searchParams: P
       isListed: r.is_listed,
       textReminders: r.text_reminders,
       publicUrl,
-      spanishUrl: variants.some((v) => v.language === "es" && v.is_active) ? `${publicUrl}/es` : null,
+      spanishUrl: publicUrl && variants.some((v) => v.language === "es" && v.is_active) ? `${publicUrl}/es` : null,
       variants: variants.map((v) => ({ id: v.id, language: v.language, isActive: v.is_active })),
       upcoming: r.upcoming,
       upcomingAll: r.upcoming_all,
     };
   };
 
-  const mine = parents.filter((r) => !r.team_id && r.owner_user_id === user.id).map(card);
+  // Yours: your personal pages and the meeting types assigned to you (with your own address).
+  const mine = parents.filter((r) => (!r.team_id && r.owner_user_id === user.id) || (r.shared && r.my_slug)).map(card);
+  // Every shared meeting type once, with its people (admins and managers).
+  const meetingTypes = parents.filter((r) => r.shared).map(card);
   const teams = new Map<string, Group>();
   for (const r of parents.filter((r) => r.team_id)) {
     const g = teams.get(r.team_id!) ?? { key: `team-${r.team_id}`, heading: r.team_name ?? "", teamId: r.team_id!, pages: [] };
@@ -147,7 +166,7 @@ export default async function EventTypesPage({ searchParams }: { searchParams: P
             <h2 id="mine-h" className="mb-3 text-lg font-semibold">
               Your booking pages
             </h2>
-            {mine.length === 0 && teams.size + owners.size > 0 ? (
+            {mine.length === 0 && teams.size + owners.size + meetingTypes.length > 0 ? (
               <p className="text-sm text-muted">{manage ? "You have no booking pages of your own." : "You have no booking pages of your own. An admin creates booking pages."}</p>
             ) : mine.length === 0 ? (
               manage ? (
@@ -163,6 +182,26 @@ export default async function EventTypesPage({ searchParams }: { searchParams: P
               <CardGrid pages={mine} manage={manage} />
             )}
           </section>
+          {meetingTypes.length || manage ? (
+            <section aria-labelledby="types-h" className="mb-10">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 id="types-h" className="text-lg font-semibold">
+                  Meeting types{" "}
+                  <span className="text-sm font-normal text-muted">(defined once, each person books at their own address)</span>
+                </h2>
+                {manage ? (
+                  <ButtonLink href="/event-types/new?owner=shared" variant="ghost" size="sm">
+                    New meeting type
+                  </ButtonLink>
+                ) : null}
+              </div>
+              {meetingTypes.length ? (
+                <CardGrid pages={meetingTypes} manage={manage} />
+              ) : (
+                <p className="text-sm text-muted">No meeting types yet.</p>
+              )}
+            </section>
+          ) : null}
           {[...teams.values(), ...owners.values()].map((g) => (
             <section key={g.key} aria-labelledby={`${g.key}-h`} className="mb-10">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">

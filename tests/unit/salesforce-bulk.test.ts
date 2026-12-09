@@ -98,8 +98,15 @@ describe("parsePageRef", () => {
     expect(parsePageRef("book.bigthinkcapital.com/Jane-Doe/consult")).toEqual({ kind: "path", ownerKind: "user", ownerSlug: "jane-doe", eventSlug: "consult", language: "en" });
   });
 
+  it("reads top-level team links and team links with a member", () => {
+    // A top-level owner is a person or a team (one namespace); it is matched against both.
+    expect(parsePageRef("/rgrowth/financing-intro-call-rg/es")).toEqual({ kind: "path", ownerKind: "user", ownerSlug: "rgrowth", eventSlug: "financing-intro-call-rg", language: "es" });
+    expect(parsePageRef("/rgrowth/jane-doe/financing-intro-call-rg")).toEqual({ kind: "path", ownerKind: "team", ownerSlug: "rgrowth", eventSlug: "financing-intro-call-rg", language: "en" });
+    expect(parsePageRef("/rgrowth/jane-doe/financing-intro-call-rg/es")).toMatchObject({ ownerKind: "team", eventSlug: "financing-intro-call-rg", language: "es" });
+  });
+
   it("rejects anything else", () => {
-    for (const bad of ["", "   ", "jane-doe", "/t/rgrowth", "/a/b/c/d", "/jane/consult/spanish", "/jane/con sult", "/b/" + "x".repeat(70) + "/y"]) {
+    for (const bad of ["", "   ", "jane-doe", "/t/rgrowth", "/a/b/c/d", "/a/b/c/d/e", "/jane/consult/spanish/x", "/jane/con sult", "/b/" + "x".repeat(70) + "/y"]) {
       expect(parsePageRef(bad)).toBeNull();
     }
   });

@@ -97,7 +97,7 @@ function BulkFields({ values, sources, owners, teams }: Props) {
               rows={6}
               spellCheck={false}
               onChange={markStale}
-              placeholder={"https://book.bigthinkcapital.com/t/rgrowth/financing-intro-call-rg\n/jane-doe/consult/es"}
+              placeholder={"https://book.bigthinkcapital.com/rgrowth/financing-intro-call-rg\n/jane-doe/consult/es"}
               hint="One per line: a booking page link (the Spanish page ends in /es) or a page ID."
               className="font-mono"
               wrapperClassName="max-w-2xl"

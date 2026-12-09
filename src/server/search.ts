@@ -12,14 +12,22 @@ export type SearchViewer = { id: string; role: Role };
  * never offers a page the list does not show and finds every page it does.
  *
  * Managers and admins (pages.read_all) see every page. Agents, team admins included, see the
- * pages they own and the pages of the teams they see on /teams: an active membership or a team
+ * pages they own, the shared meeting types assigned to them, and the pages of the teams they see
+ * on /teams: an active membership or a team
  * admin row (teamVisibleTo()). Pending or paused members, and hosts without such a membership,
  * do not get a team's pages. RLS on app.event_types admits more (any team member), so this
  * condition, not RLS, decides. Pass the session user and run it in that user's transaction.
  */
 export function bookingPagesVisibleTo(tx: Tx, viewer: SearchViewer) {
-  if (can(viewer.role, "pages.read_all")) return tx`true`;
-  return tx`(et.owner_user_id = ${viewer.id} or (et.team_id is not null and ${teamVisibleTo(tx, viewer, tx`et.team_id`)}))`;
+  // Personal pages merged into a shared meeting type are history: no list or search shows them.
+  if (can(viewer.role, "pages.read_all")) return tx`et.merged_into_event_type_id is null`;
+  return tx`(et.merged_into_event_type_id is null and (
+    et.owner_user_id = ${viewer.id}
+    or (et.team_id is not null and ${teamVisibleTo(tx, viewer, tx`et.team_id`)})
+    or (et.owner_user_id is null and et.team_id is null and exists (
+      select 1 from app.event_type_assignments a where a.event_type_id = et.id and a.user_id = ${viewer.id}
+    ))
+  ))`;
 }
 
 /**
@@ -38,11 +46,14 @@ export async function searchFor(tx: Tx, viewer: SearchViewer, query: string): Pr
         limit ${PEOPLE_LIMIT}
       `
     : [];
+  // A shared meeting type links to the viewer's own address when it is assigned to them.
   const rows = await tx<{ id: string; name: string; slug: string; team_name: string | null; team_slug: string | null; owner_slug: string | null }[]>`
-    select et.id, et.name, et.slug, t.name as team_name, t.slug as team_slug, u.slug as owner_slug
+    select et.id, et.name, et.slug, t.name as team_name, t.slug as team_slug, coalesce(u.slug, me.slug) as owner_slug
     from app.event_types et
     left join app.teams t on t.id = et.team_id
     left join app.users u on u.id = et.owner_user_id
+    left join app.users me on me.id = ${viewer.id} and et.owner_user_id is null and et.team_id is null
+      and exists (select 1 from app.event_type_assignments a where a.event_type_id = et.id and a.user_id = ${viewer.id})
     where et.parent_event_type_id is null
       and (et.name ilike ${like} or et.slug ilike ${like})
       and ${bookingPagesVisibleTo(tx, viewer)}
@@ -52,7 +63,7 @@ export async function searchFor(tx: Tx, viewer: SearchViewer, query: string): Pr
   const pages: SearchPage[] = rows.map((r) => ({
     id: r.id,
     name: r.name,
-    publicPath: r.team_slug ? `/t/${r.team_slug}/${r.slug}` : `/${r.owner_slug}/${r.slug}`,
+    publicPath: r.team_slug ? `/${r.team_slug}/${r.slug}` : r.owner_slug ? `/${r.owner_slug}/${r.slug}` : null,
     teamName: r.team_name,
     href: bookingPageHref(viewer.role, r.id),
   }));

@@ -33,7 +33,7 @@ function Rows({ rows, kind }: { rows: ImportedPagesRow[]; kind: "team" | "user" 
           <TR key={r.id}>
             <TD>
               <span className="font-semibold text-navy">{r.name}</span>{" "}
-              <span className="text-xs text-muted">{kind === "team" ? `/t/${r.slug}` : `/${r.slug}`}</span>
+              <span className="text-xs text-muted">{`/${r.slug}`}</span>
             </TD>
             <TD>
               {kind === "team" ? (

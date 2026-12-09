@@ -38,7 +38,7 @@ export function CreateTeamForm({ action, baseUrl }: { action: FormAction; baseUr
             setSlug(e.target.value.toLowerCase());
           }}
           placeholder="funding-advisors"
-          hint={`Team booking pages live at ${baseUrl}/t/${shownSlug || "slug"}/…`}
+          hint={`Team booking pages live at ${baseUrl}/${shownSlug || "slug"}/…. People and teams share these addresses, so the slug must not be a person's.`}
           spellCheck={false}
           autoComplete="off"
         />

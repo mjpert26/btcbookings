@@ -12,8 +12,13 @@ import { cn } from "@/lib/cn";
 export type BookingPageCardData = {
   id: string;
   name: string;
-  /** Team name, or null for a personal page. */
+  /** Team name, or null for a personal page or shared meeting type. */
   teamName: string | null;
+  /**
+   * A shared meeting type: the people it is assigned to (names of those whose assignment is on
+   * first) and how many. Null for personal and team pages.
+   */
+  shared?: { people: string[]; total: number; on: number } | null;
   durations: number[];
   locationType: string;
   schedulingMode: string;
@@ -21,8 +26,11 @@ export type BookingPageCardData = {
   isListed: boolean;
   /** Merchant text message reminders are on for the page. */
   textReminders: boolean;
-  /** `${APP_BASE_URL}${publicPath}`. */
-  publicUrl: string;
+  /**
+   * `${APP_BASE_URL}${publicPath}`. For a shared meeting type, the viewer's own address when it
+   * is assigned to them, else null (each person has their own address).
+   */
+  publicUrl: string | null;
   /** The Spanish page's URL while its variant is on, else null (its address is not found while it is off). */
   spanishUrl: string | null;
   /** Language variants, with whether each is on. */
@@ -89,8 +97,25 @@ function statusBadges(page: BookingPageCardData, english: boolean): ReactNode[] 
   ].filter(Boolean);
 }
 
-function OwnerBadge({ teamName }: { teamName: string | null }) {
-  return <Badge tone={teamName ? "primary" : "neutral"}>{teamName ? `Team: ${teamName}` : "Personal"}</Badge>;
+function OwnerBadge({ page }: { page: BookingPageCardData }) {
+  if (page.shared) return <Badge tone="navy">Meeting type</Badge>;
+  return <Badge tone={page.teamName ? "primary" : "neutral"}>{page.teamName ? `Team: ${page.teamName}` : "Personal"}</Badge>;
+}
+
+/** Who a shared meeting type is assigned to: up to four names, then a count. */
+function People({ shared }: { shared: NonNullable<BookingPageCardData["shared"]> }) {
+  if (!shared.total) return <p className="text-sm text-muted">Not assigned to anyone yet.</p>;
+  const shown = shared.people.slice(0, 4);
+  const more = shared.total - shown.length;
+  return (
+    <p className="text-sm text-ink">
+      <span className="font-semibold">
+        {shared.total} {shared.total === 1 ? "person" : "people"}
+      </span>
+      {shared.on < shared.total ? <span className="text-muted"> ({shared.on} on)</span> : null}: {shown.join(", ")}
+      {more > 0 ? ` and ${more} more` : ""}
+    </p>
+  );
 }
 
 /**
@@ -108,19 +133,25 @@ export function BookingPageCard({ page, headingLevel = 3 }: { page: BookingPageC
         <Heading id={headingId} className="text-lg font-semibold text-navy">
           {page.name}
         </Heading>
-        <OwnerBadge teamName={page.teamName} />
+        <OwnerBadge page={page} />
       </div>
       <Details page={page} />
       {badges.length ? <div className="flex flex-wrap gap-1.5">{badges}</div> : null}
-      <p className="truncate text-sm text-primary">{page.publicUrl.replace(/^https?:\/\//, "")}</p>
-      <div className="mt-auto flex flex-wrap gap-2">
-        <CopyButton text={page.publicUrl} label="Copy link" variant="primary" size="sm" srSuffix={` for ${page.name}`} />
-        <a href={page.publicUrl} target="_blank" rel="noopener noreferrer" className={buttonClass("ghost", "sm")}>
-          <Icon name="externalLink" className="size-4" />
-          View page<span className="sr-only"> {page.name} (opens in a new tab)</span>
-        </a>
-        {page.spanishUrl ? <CopyButton text={page.spanishUrl} label="Copy Spanish link" variant="secondary" size="sm" srSuffix={` for ${page.name}`} /> : null}
-      </div>
+      {page.publicUrl ? (
+        <>
+          <p className="truncate text-sm text-primary">{page.publicUrl.replace(/^https?:\/\//, "")}</p>
+          <div className="mt-auto flex flex-wrap gap-2">
+            <CopyButton text={page.publicUrl} label="Copy link" variant="primary" size="sm" srSuffix={` for ${page.name}`} />
+            <a href={page.publicUrl} target="_blank" rel="noopener noreferrer" className={buttonClass("ghost", "sm")}>
+              <Icon name="externalLink" className="size-4" />
+              View page<span className="sr-only"> {page.name} (opens in a new tab)</span>
+            </a>
+            {page.spanishUrl ? <CopyButton text={page.spanishUrl} label="Copy Spanish link" variant="secondary" size="sm" srSuffix={` for ${page.name}`} /> : null}
+          </div>
+        </>
+      ) : page.shared ? (
+        <People shared={page.shared} />
+      ) : null}
     </Card>
   );
 }
@@ -145,17 +176,23 @@ export function ManagedBookingPageCard({ page }: { page: BookingPageCardData }) 
             {page.name}
           </Link>
         </h3>
-        <OwnerBadge teamName={page.teamName} />
+        <OwnerBadge page={page} />
       </div>
       <Details page={page} />
+      {page.shared ? <People shared={page.shared} /> : null}
       <div className="flex flex-wrap gap-1.5">
         {page.isActive ? <Badge tone="success">Accepting bookings</Badge> : null}
         {statusBadges(page, true)}
       </div>
-      <p className="truncate text-sm text-primary">{page.publicUrl.replace(/^https?:\/\//, "")}</p>
+      {page.publicUrl ? <p className="truncate text-sm text-primary">{page.publicUrl.replace(/^https?:\/\//, "")}</p> : null}
       {/* Above the link that covers the card. */}
       <div className="relative z-10 mt-auto flex flex-wrap items-center gap-2">
-        <CopyButton text={page.publicUrl} label="Copy link" variant="secondary" size="sm" srSuffix={` for ${page.name}`} />
+        {page.publicUrl ? <CopyButton text={page.publicUrl} label="Copy link" variant="secondary" size="sm" srSuffix={` for ${page.name}`} /> : null}
+        {page.shared ? (
+          <Link href={`/event-types/${page.id}#people`} className={buttonClass("ghost", "sm")}>
+            People<span className="sr-only"> assigned to {page.name}</span>
+          </Link>
+        ) : null}
         {page.variants.length ? (
           <Link href={`/event-types/${page.id}/variants`} className={buttonClass("ghost", "sm")}>
             Variants<span className="sr-only"> of {page.name}</span>

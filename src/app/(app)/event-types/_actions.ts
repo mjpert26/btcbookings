@@ -152,7 +152,7 @@ class SmsUnavailableError extends Error {
 
 function slugConflict(err: unknown): boolean {
   const c = pgConstraint(err);
-  return pgCode(err) === "23505" && (c === "event_types_user_slug_lang" || c === "event_types_team_slug_lang");
+  return pgCode(err) === "23505" && (c === "event_types_user_slug_lang" || c === "event_types_team_slug_lang" || c === "event_types_shared_slug_lang");
 }
 
 async function saveQuestions(tx: Tx, eventTypeId: string, questions: FormValues["questions"]): Promise<void> {
@@ -192,11 +192,15 @@ function description(v: FormValues): Record<string, string> {
   return { ...(v.descriptionEn ? { en: v.descriptionEn } : {}), ...(v.descriptionEs ? { es: v.descriptionEs } : {}) };
 }
 
+type OwnerChoice = { userId: string; teamId: null } | { userId: null; teamId: string } | { userId: null; teamId: null };
+
 /**
- * The Owner field of the create form: "me", "user:<id>" for another user, or a team id. Returns
- * null for anything else.
+ * The Owner field of the create form: "shared" for a shared meeting type (people are assigned
+ * after creating it), "me", "user:<id>" for another user, or a team id. Returns null for
+ * anything else.
  */
-function readOwner(raw: string, me: string): { userId: string; teamId: null } | { userId: null; teamId: string } | null {
+function readOwner(raw: string, me: string): OwnerChoice | null {
+  if (raw === "shared") return { userId: null, teamId: null };
   if (!raw || raw === "me") return { userId: me, teamId: null };
   if (raw.startsWith("user:")) {
     const userId = raw.slice("user:".length);
@@ -207,12 +211,16 @@ function readOwner(raw: string, me: string): { userId: string; teamId: null } | 
 
 const INVALID_OWNER = "Choose an active user or a team.";
 const FOREIGN_SCHEDULE = "Choose one of the owner's schedules, or leave the owner's default schedule.";
+const SHARED_SCHEDULE = "A meeting type uses each person's own default schedule. Leave the schedule empty.";
 
 /**
  * Why the chosen owner cannot get this page, or null: the team must exist, another user must
  * be active, and a schedule chosen for another user must be theirs.
  */
-async function ownerProblem(tx: Tx, owner: NonNullable<ReturnType<typeof readOwner>>, scheduleId: string | null, me: string): Promise<{ field: string; message: string } | null> {
+async function ownerProblem(tx: Tx, owner: OwnerChoice, scheduleId: string | null, me: string): Promise<{ field: string; message: string } | null> {
+  if (!owner.userId && !owner.teamId) {
+    return scheduleId ? { field: "scheduleId", message: SHARED_SCHEDULE } : null;
+  }
   if (owner.teamId) {
     const [team] = await tx<{ id: string }[]>`select id from app.teams where id = ${owner.teamId}`;
     return team ? null : { field: "owner", message: INVALID_OWNER };
@@ -285,7 +293,11 @@ export async function createEventTypeAction(_prev: ActionState, fd: FormData): P
     id = result.id;
   } catch (err) {
     if (err instanceof HostError) return fail(err.message, { hosts: err.message });
-    if (slugConflict(err)) return fail("That slug is already used.", { slug: `The owner already has a ${language === "es" ? "Spanish" : "English"} booking page with this slug.` });
+    if (slugConflict(err)) {
+      const where = owner.userId || owner.teamId ? "The owner already has" : "There is already";
+      const kind = owner.userId || owner.teamId ? "booking page" : "meeting type";
+      return fail("That slug is already used.", { slug: `${where} a ${language === "es" ? "Spanish" : "English"} ${kind} with this slug.` });
+    }
     throw err;
   }
   revalidatePath("/event-types");
@@ -293,6 +305,15 @@ export async function createEventTypeAction(_prev: ActionState, fd: FormData): P
 }
 
 class HostError extends Error {}
+
+class FieldError extends Error {
+  constructor(
+    message: string,
+    readonly fieldErrors: Record<string, string>,
+  ) {
+    super(message);
+  }
+}
 
 export async function updateEventTypeAction(id: string, _prev: ActionState, fd: FormData): Promise<ActionState> {
   const user = await requireUser();
@@ -314,6 +335,9 @@ export async function updateEventTypeAction(id: string, _prev: ActionState, fd: 
       const isChild = Boolean(et.parent_event_type_id);
       const own = (g: VariantGroupKey) => !isChild || et.overrides.includes(g);
       const rem = et as typeof et & ReminderColumns;
+      if (!et.owner_user_id && !et.team_id && v.scheduleId && v.scheduleId !== et.schedule_id) {
+        throw new FieldError(SHARED_SCHEDULE, { scheduleId: SHARED_SCHEDULE });
+      }
       if (!smsReady) {
         const smsErrors = smsChannelErrors({ merchant: rem.merchant_reminder_channels ?? [], agent: rem.agent_reminder_channels ?? [] }, v);
         if (smsErrors) throw new SmsUnavailableError(smsErrors);
@@ -396,8 +420,8 @@ export async function updateEventTypeAction(id: string, _prev: ActionState, fd: 
     if (res === "not_found") return fail("Booking page not found or you cannot edit it.");
   } catch (err) {
     if (err instanceof HostError) return fail(err.message, { hosts: err.message });
-    if (err instanceof SmsUnavailableError) return fail(err.message, err.fieldErrors);
-    if (slugConflict(err)) return fail("That slug is already used.", { slug: "Another booking page of the same owner uses this slug in the same language." });
+    if (err instanceof SmsUnavailableError || err instanceof FieldError) return fail(err.message, err.fieldErrors);
+    if (slugConflict(err)) return fail("That slug is already used.", { slug: "Another booking page of the same owner (or another meeting type) uses this slug in the same language." });
     if (pgCode(err) === "42501" && String((err as Error).message).includes("admin cutover")) {
       return fail("This page was imported from Calendly. An admin takes it live from Admin > Import.");
     }

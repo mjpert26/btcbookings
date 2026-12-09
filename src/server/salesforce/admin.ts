@@ -441,8 +441,8 @@ const LANGUAGE_RE = /^[a-z]{2}$/;
 /**
  * Reads one entry of an explicit page list: an event type id (also inside an admin URL such
  * as /admin/event-types/<id>/salesforce), or a booking page link such as
- * https://book.bigthinkcapital.com/t/rgrowth/intro-call, /jane-doe/consult or
- * /jane-doe/consult/es. Returns null when the entry is neither.
+ * https://book.bigthinkcapital.com/rgrowth/intro-call, /jane-doe/consult, /jane-doe/consult/es or
+ * /rgrowth/jane-doe/intro-call (the team's page). Returns null when the entry is neither.
  */
 export function parsePageRef(entry: string): SfPageRef | null {
   const text = entry.trim();
@@ -462,12 +462,21 @@ export function parsePageRef(entry: string): SfPageRef | null {
   const segments = path.split("/").filter(Boolean).map((s) => s.toLowerCase());
   // A link pasted without its scheme starts with the host name.
   if (segments[0]?.includes(".")) segments.shift();
+  // Former team addresses (/t/{team}/...) still parse. A top-level address names a person or a
+  // team (one namespace), so it is matched against both ("user" below).
   const team = segments[0] === "t";
-  const rest = team ? segments.slice(1) : segments;
+  let rest = team ? segments.slice(1) : segments;
+  let teamMember = false;
+  // /{team}/{person}/{type}[/{language}]: the team's page.
+  if (rest.length === 4 || (rest.length === 3 && !LANGUAGE_RE.test(rest[2]))) {
+    if (!SLUG_RE.test(rest[1])) return null;
+    rest = [rest[0], ...rest.slice(2)];
+    teamMember = true;
+  }
   if (rest.length < 2 || rest.length > 3) return null;
   const [ownerSlug, eventSlug, language = "en"] = rest;
   if (!SLUG_RE.test(ownerSlug) || !SLUG_RE.test(eventSlug) || !LANGUAGE_RE.test(language)) return null;
-  return { kind: "path", ownerKind: team ? "team" : "user", ownerSlug, eventSlug, language };
+  return { kind: "path", ownerKind: team || teamMember ? "team" : "user", ownerSlug, eventSlug, language };
 }
 
 export type SfBulkPage = {
@@ -511,6 +520,8 @@ type BulkPageRow = {
   owner_name: string | null;
   owner_slug: string | null;
   path: string;
+  /** Slugs of the people a shared meeting type is assigned to (empty for other pages). */
+  assignee_slugs: string[];
   inherits: boolean;
   has_settings: boolean;
   create_sf_lead: boolean | null;
@@ -521,13 +532,25 @@ type BulkPageRow = {
   partner_duplicate_check: boolean | null;
 };
 
+/** Slugs of the people the shared meeting type `et` is assigned to, as a text[] (empty otherwise). */
+function assigneeSlugs(tx: Tx) {
+  return tx`array(
+    select au.slug from app.event_type_assignments a join app.users au on au.id = a.user_id
+    where a.event_type_id = et.id and et.owner_user_id is null and et.team_id is null
+    order by au.slug
+  )`;
+}
+
 /** SQL condition on et (event_types), t (teams), u (owner) and s (own settings row). */
 function targetFilter(tx: Tx, target: SfBulkTarget, refs: SfPageRef[]) {
   switch (target.kind) {
+    // Personal pages merged into a shared meeting type are only reached by id or link.
     case "without_settings":
-      return tx`s.event_type_id is null`;
+      return tx`s.event_type_id is null and et.merged_into_event_type_id is null`;
     case "personal":
-      return target.ownerUserId ? tx`et.owner_user_id = ${target.ownerUserId}` : tx`et.owner_user_id is not null`;
+      return target.ownerUserId
+        ? tx`et.owner_user_id = ${target.ownerUserId} and et.merged_into_event_type_id is null`
+        : tx`et.owner_user_id is not null and et.merged_into_event_type_id is null`;
     case "team":
       return target.teamId ? tx`et.team_id = ${target.teamId}` : tx`et.team_id is not null`;
     case "list": {
@@ -541,7 +564,10 @@ function targetFilter(tx: Tx, target: SfBulkTarget, refs: SfPageRef[]) {
                         ${paths.map((p) => p.eventSlug)}::text[], ${paths.map((p) => p.language)}::text[])
                  as r(owner_kind, owner_slug, event_slug, lang)
             where et.slug = r.event_slug and et.language = r.lang
-              and ((r.owner_kind = 'team' and t.slug = r.owner_slug) or (r.owner_kind = 'user' and u.slug = r.owner_slug))
+              and (
+                t.slug = r.owner_slug
+                or (r.owner_kind = 'user' and (u.slug = r.owner_slug or r.owner_slug = any (${assigneeSlugs(tx)})))
+              )
           )`
         : tx`false`;
       return tx`(${byId} or ${byPath})`;
@@ -559,8 +585,9 @@ async function resolveBulkTarget(tx: Tx, target: SfBulkTarget): Promise<{ rows: 
   const rows = await tx<BulkPageRow[]>`
     select et.id, et.name, et.language, et.slug, et.is_active, et.parent_event_type_id, et.overrides,
            t.name as team_name, t.slug as team_slug, u.name as owner_name, u.slug as owner_slug,
-           (case when et.team_id is not null then '/t/' || t.slug else '/' || u.slug end) || '/' || et.slug
-             || (case when et.language = 'en' then '' else '/' || et.language end) as path,
+           (case when et.team_id is not null then '/' || t.slug when et.owner_user_id is not null then '/' || u.slug else '/{person}' end)
+             || '/' || et.slug || (case when et.language = 'en' then '' else '/' || et.language end) as path,
+           ${assigneeSlugs(tx)} as assignee_slugs,
            (et.parent_event_type_id is not null and not (${SF_SETTINGS_OVERRIDE_KEY} = any (et.overrides))) as inherits,
            (s.event_type_id is not null) as has_settings,
            s.create_sf_lead, s.lead_mode::text as lead_mode,
@@ -581,7 +608,8 @@ async function resolveBulkTarget(tx: Tx, target: SfBulkTarget): Promise<{ rows: 
         (r) =>
           r.slug === ref.eventSlug &&
           r.language === ref.language &&
-          (ref.ownerKind === "team" ? r.team_slug === ref.ownerSlug : r.owner_slug === ref.ownerSlug),
+          (r.team_slug === ref.ownerSlug ||
+            (ref.ownerKind === "user" && (r.owner_slug === ref.ownerSlug || r.assignee_slugs.includes(ref.ownerSlug)))),
       );
     })
     .map(({ entry }) => entry);
@@ -594,7 +622,7 @@ function toBulkPage(r: BulkPageRow): SfBulkPage {
     name: r.name,
     language: r.language,
     path: r.path,
-    owner: r.team_name ? `Team: ${r.team_name}` : (r.owner_name ?? ""),
+    owner: r.team_name ? `Team: ${r.team_name}` : (r.owner_name ?? "Shared meeting type"),
     isActive: r.is_active,
     isVariant: r.parent_event_type_id !== null,
     hasSettings: r.has_settings,

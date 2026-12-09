@@ -17,6 +17,8 @@ import { EventTypeForm } from "../EventTypeForm";
 import { createSpanishVariantAction, deleteEventTypeAction, updateEventTypeAction } from "../_actions";
 import { canWrite, loadBundle, scheduleOptions, teamMembers } from "../_data";
 import { requirePageAdmin } from "../_access";
+import { PeopleSection } from "../PeopleSection";
+import { assignableUsers, listAssignments } from "@/server/event-types/assignments";
 import { toFormValues } from "../_values";
 
 export const metadata: Metadata = { title: "Edit booking page" };
@@ -39,8 +41,13 @@ export default async function EditEventTypePage({ params, searchParams }: { para
     const team = et.team_id ? (await tx<{ id: string; name: string; slug: string }[]>`select id, name, slug from app.teams where id = ${et.team_id}`)[0] : null;
     const [owner] = et.owner_user_id ? await tx<{ slug: string }[]>`select slug from app.users where id = ${et.owner_user_id}` : [];
     const members = et.team_id ? await teamMembers(tx, et.team_id) : undefined;
-    const schedules = await scheduleOptions(tx, { ownerUserId: et.owner_user_id, teamId: et.team_id, scheduleId: et.schedule_id });
-    return { bundle, parent, children, team, ownerSlug: owner?.slug ?? null, members, schedules };
+    const shared = !et.owner_user_id && !et.team_id;
+    // A meeting type uses each person's own default schedule; only a schedule it already has is offered.
+    const schedules = shared
+      ? await scheduleOptions(tx, { ownerUserId: null, teamId: null, scheduleId: et.schedule_id, onlyCurrent: true })
+      : await scheduleOptions(tx, { ownerUserId: et.owner_user_id, teamId: et.team_id, scheduleId: et.schedule_id });
+    const people = shared ? { assigned: await listAssignments(tx, id), candidates: await assignableUsers(tx, id) } : null;
+    return { bundle, parent, children, team, ownerSlug: owner?.slug ?? null, members, schedules, people };
   });
   if (!data) notFound();
 
@@ -50,7 +57,8 @@ export default async function EditEventTypePage({ params, searchParams }: { para
   const inherited = VARIANT_GROUPS.map((g) => g.key).filter((g) => resolved.groups[g] === "inherited") as VariantGroupKey[];
   const isChild = Boolean(parent);
   const values = toFormValues(resolved.eventType, resolved.questions, bundle.hosts);
-  const publicPath = team ? `/t/${team.slug}/${et.slug}` : data.ownerSlug ? `/${data.ownerSlug}/${et.slug}` : null;
+  // A meeting type has one address per person (People below), so no single link is shown.
+  const publicPath = team ? `/${team.slug}/${et.slug}` : data.ownerSlug ? `/${data.ownerSlug}/${et.slug}` : null;
   const familyId = parent ? parent.eventType.id : id;
   const hasSpanish = children.some((c) => c.language === "es");
   const isAdmin = user.role === "admin";
@@ -84,10 +92,17 @@ export default async function EditEventTypePage({ params, searchParams }: { para
             {et.name}
             <Badge tone={et.language === "es" ? "warning" : "primary"}>{et.language.toUpperCase()}</Badge>
             {team ? <Badge>{team.name}</Badge> : null}
+            {data.people ? <Badge tone="navy">Meeting type</Badge> : null}
             {!et.is_active ? <Badge>Off</Badge> : null}
           </span>
         }
-        description={isChild ? "Spanish variant. Grouped settings are inherited from the English page unless overridden." : undefined}
+        description={
+          isChild
+            ? "Spanish variant. Grouped settings are inherited from the English page unless overridden."
+            : data.people
+              ? "A meeting type is defined once and booked with each assigned person. People cannot change these settings."
+              : undefined
+        }
         actions={
           <>
             {isChild || children.length ? (
@@ -120,12 +135,23 @@ export default async function EditEventTypePage({ params, searchParams }: { para
       ) : null}
 
       {links.length ? <PublicLinks links={links} /> : null}
+      {data.people ? (
+        <PeopleSection
+          eventTypeId={id}
+          slug={et.slug}
+          language={et.language}
+          baseUrl={baseUrl}
+          people={data.people.assigned}
+          candidates={data.people.candidates}
+        />
+      ) : null}
 
       <EventTypeForm
         action={updateEventTypeAction.bind(null, id)}
         values={values}
         mode="edit"
         isTeam={Boolean(team)}
+        isShared={Boolean(data.people)}
         members={members}
         schedules={schedules.map((s) => ({ value: s.id, label: s.owner ? `${s.name} (${s.owner})` : s.name }))}
         inherited={inherited}

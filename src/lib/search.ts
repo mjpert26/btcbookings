@@ -48,9 +48,10 @@ export type SearchPerson = { id: string; name: string; email: string; role: Role
 
 /**
  * A booking page. Opening it goes to `href` (bookingPageHref()); publicPath is copied with the
- * app's base URL.
+ * app's base URL. Null for a shared meeting type not assigned to the viewer (it has one address
+ * per assigned person).
  */
-export type SearchPage = { id: string; name: string; publicPath: string; teamName: string | null; href: string };
+export type SearchPage = { id: string; name: string; publicPath: string | null; teamName: string | null; href: string };
 
 /** The id of a booking page's card on the Booking pages list, the target of `/event-types#page-<id>`. */
 export function bookingPageElementId(id: string): string {

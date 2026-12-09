@@ -42,6 +42,19 @@ async function rows(bookingId: string) {
   `;
 }
 
+/** Waits until a session of this database waits for an advisory lock. */
+async function waitForLockWaiter(): Promise<void> {
+  for (let i = 0; i < 300; i++) {
+    const [{ waiting }] = await sql<{ waiting: number }[]>`
+      select count(*)::int as waiting from pg_locks l join pg_database d on d.oid = l.database
+      where d.datname = current_database() and l.locktype = 'advisory' and not l.granted
+    `;
+    if (waiting > 0) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error("the swap never waited for the assignment lock");
+}
+
 async function rrCount(memberId: string): Promise<number> {
   const [r] = await sql<{ n: number }[]>`select rr_assignment_count::int as n from app.team_members where id = ${memberId}`;
   return r.n;
@@ -333,6 +346,30 @@ describe("races and repeats", () => {
     );
     expect(err.code).toBe("host_changed");
     expect(await activeHosts(sql, w.bookingId)).toEqual([`${w.oz.id}:primary`]);
+  });
+
+  it("refuses with host_changed when a swap that was already made is undone before the repeat's transaction", async () => {
+    const w = await swapWorld(sql);
+    const admin = await actorOf(sql, w.admin.id);
+    await swap(admin, { bookingId: w.bookingId, toUserId: w.mia.id, fromUserId: w.ann.id });
+    // The repeat finds the swap already made, so it checks nothing in Outlook. Holding the
+    // assignment lock stops it between that finding and its transaction.
+    let repeat!: Promise<SwapError>;
+    await sql.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtext(${`assign:${w.teamId}`}))`;
+      repeat = refusal(swap(admin, { bookingId: w.bookingId, toUserId: w.mia.id, fromUserId: w.ann.id }, { liveBusy: live({ [w.mia.id]: [busyAt(w.start, w.end)] }) }));
+      await waitForLockWaiter();
+      // Meanwhile another swap gives the booking back to Ann.
+      await tx`delete from app.booking_hosts where booking_id = ${w.bookingId} and user_id = ${w.ann.id}`;
+      await tx`
+        insert into app.booking_hosts (booking_id, user_id, team_member_id, role, blocked_range, active)
+        values (${w.bookingId}, ${w.ann.id}, ${w.memberIds[w.ann.id]}, 'primary', tstzrange(${w.start}, ${w.end}, '[)'), true)
+      `;
+      await tx`update app.booking_hosts set active = false, reassigned_at = now() where booking_id = ${w.bookingId} and user_id = ${w.mia.id}`;
+    });
+    expect((await repeat).code).toBe("host_changed");
+    expect(await activeHosts(sql, w.bookingId)).toEqual([`${w.ann.id}:primary`]);
+    expect(await reassignEntries(w.bookingId)).toHaveLength(1);
   });
 
   it("lets exactly one of two simultaneous swaps of one booking win", async () => {

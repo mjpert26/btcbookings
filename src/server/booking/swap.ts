@@ -192,12 +192,43 @@ async function loadHostRows(db: Db, bookingId: string): Promise<HostRow[]> {
 
 /**
  * Drops one live block that matches the booking's start and end exactly: the booking's own
- * Outlook event, still on the calendar of a target who was on the booking before (its delete
- * runs a minute after the swap). Every other block counts.
+ * Outlook event, still on the calendar of a target who was on the booking before. Used only
+ * while ownEventMayRemain holds; every other block counts.
  */
 function withoutOwnEvent(blocks: BusyBlock[], startMs: number, endMs: number): BusyBlock[] {
   const i = blocks.findIndex((b) => b.start === startMs && b.end === endMs);
   return i < 0 ? blocks : blocks.filter((_, j) => j !== i);
+}
+
+/**
+ * Whether a former host's own Outlook copy of the booking can still be on their calendar: the
+ * job that removes it has not succeeded. A removed host's event goes with a graph_event_delete
+ * job for them (a swapped primary's runs a minute after the swap; a dead one leaves the event
+ * in place). A swapped collective co-host's copy goes when an upsert of the primary's event
+ * enqueued at or after their removal rewrites the attendee list. Otherwise the copy is gone,
+ * and a block at the booking's exact time is another meeting.
+ */
+async function ownEventMayRemain(db: Db, bookingId: string, former: HostRow): Promise<boolean> {
+  const [r] = await db<{ remains: boolean }[]>`
+    select exists (
+             select 1 from app.jobs
+             where booking_id = ${bookingId} and kind = 'graph_event_delete' and payload ->> 'userId' = ${former.user_id}
+               and status <> 'succeeded'
+           )
+           or (
+             ${former.role}::text = 'collective'
+             and exists (
+               select 1 from app.jobs
+               where booking_id = ${bookingId} and kind = 'graph_event_upsert' and created_at >= ${former.reassigned_at}::timestamptz
+             )
+             and not exists (
+               select 1 from app.jobs
+               where booking_id = ${bookingId} and kind = 'graph_event_upsert' and created_at >= ${former.reassigned_at}::timestamptz
+                 and status = 'succeeded'
+             )
+           ) as remains
+  `;
+  return r?.remains === true;
 }
 
 /**
@@ -224,7 +255,8 @@ async function checkTarget(p: Prepared, opts: SwapOptions): Promise<void> {
   p.checkedLive = live?.source[to] === "live";
   // Without a live answer loadAvailability reads the cache itself (the app's own events left out).
   let liveBlocks = p.checkedLive ? (live?.blocks[to] ?? []) : null;
-  if (liveBlocks && p.hosts.some((h) => h.user_id === to)) liveBlocks = withoutOwnEvent(liveBlocks, startMs, endMs);
+  const former = p.hosts.find((h) => h.user_id === to && !h.active);
+  if (liveBlocks && former && (await ownEventMayRemain(sql, p.booking.id, former))) liveBlocks = withoutOwnEvent(liveBlocks, startMs, endMs);
   const liveBusy: Record<string, LiveBusyBlock[]> | null = liveBlocks
     ? { [to]: liveBlocks.map((b) => ({ start: new Date(b.start), end: new Date(b.end), showAs: b.showAs, isAllDay: b.isAllDay })) }
     : null;
@@ -342,8 +374,18 @@ async function prepareAuthorized(auth: Authorized, req: HostCheckRequest, opts: 
 // Public API
 // ---------------------------------------------------------------------------
 
+/**
+ * The request with its ids in lower case: z.uuid() accepts upper case, Postgres answers in lower
+ * case, and the service compares ids as strings.
+ */
+function withLowerCaseIds<T extends HostCheckRequest>(req: T): T {
+  const lower = (v: unknown) => (typeof v === "string" ? v.toLowerCase() : v);
+  return { ...req, bookingId: lower(req.bookingId), toUserId: lower(req.toUserId), fromUserId: lower(req.fromUserId) } as T;
+}
+
 /** The availability check of one target (read-only; same permission as the swap). */
-export async function checkHostAvailability(actor: SwapActor, req: HostCheckRequest, opts: SwapOptions = {}): Promise<HostCheck> {
+export async function checkHostAvailability(actor: SwapActor, input: HostCheckRequest, opts: SwapOptions = {}): Promise<HostCheck> {
+  const req = withLowerCaseIds(input);
   const p = await prepare(actor, req, opts, opts.now ?? new Date());
   // The target already holds the role this check would give them.
   const hardBlocks: HardBlock[] = p.alreadyApplied ? ["target_already_host"] : p.hardBlocks;
@@ -361,7 +403,8 @@ export async function checkHostAvailability(actor: SwapActor, req: HostCheckRequ
  * replace still active (host_changed), time off re-read, then the rows, round-robin credit, the
  * outbox jobs and the audit entries. Returns the `reassignment` object of the REST answer.
  */
-export async function swapBookingHost(actor: SwapActor, req: SwapRequest, opts: SwapOptions = {}): Promise<Reassignment> {
+export async function swapBookingHost(actor: SwapActor, input: SwapRequest, opts: SwapOptions = {}): Promise<Reassignment> {
+  const req = withLowerCaseIds(input);
   const now = opts.now ?? new Date();
   const force = req.force === true;
   if (force && actor.surface === "mcp") {
@@ -551,6 +594,8 @@ async function swapInTransaction(tx: Tx, t: SwapTx): Promise<Reassignment> {
   if (!from.active && from.reassigned_at && active.some((h) => h.user_id === to && h.role === from.role)) {
     return alreadyApplied(tx, { p, from, startAt: b.start_at });
   }
+  // Found already made before the locks, so the availability check never ran: the hosts changed since.
+  if (p.alreadyApplied) throw refuse("host_changed");
   if (!from.active) throw refuse("host_changed");
   if (active.some((h) => h.user_id === to)) throw refuse("target_already_host");
   const [cal] = await tx<{ healthy: boolean }[]>`

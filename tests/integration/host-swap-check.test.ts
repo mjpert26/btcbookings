@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { connectTestDb, truncateAll } from "../helpers/db";
 import type { Sql } from "@/server/db/client";
-import { checkHostAvailability, SwapError } from "@/server/booking/swap";
+import { checkHostAvailability, swapBookingHost, SwapError } from "@/server/booking/swap";
 import { actorOf, addTimeOff, busyAt, HOUR, insertBooking, live, notLive, sessionUser, swapWorld } from "./host-swap-world";
 
 /**
@@ -86,18 +86,44 @@ describe("checkHostAvailability for an admin", () => {
     expect(check.conflicts.map((c) => c.code)).toEqual(["outlook_busy"]);
   });
 
-  it("ignores the booking's own Outlook event for a target who was on it before", async () => {
+  it("ignores a former primary's own Outlook event of the booking only until its delete has run", async () => {
+    const w = await swapWorld(sql);
+    const admin = await actorOf(sql, w.admin.id);
+    await swapBookingHost(admin, { bookingId: w.bookingId, toUserId: w.mia.id }, { liveBusy: live() });
+    const backToAnn = () => checkHostAvailability(admin, { bookingId: w.bookingId, toUserId: w.ann.id }, { liveBusy: live({ [w.ann.id]: [busyAt(w.start, w.end)] }) });
+    // Ann's event of the booking is still on her calendar: its delete waits a minute.
+    expect((await backToAnn()).free).toBe(true);
+    // Once it is deleted, a block at the booking's exact time is another meeting.
+    await sql`update app.jobs set status = 'succeeded' where kind = 'graph_event_delete' and booking_id = ${w.bookingId}`;
+    expect((await backToAnn()).conflicts).toEqual([{ code: "outlook_busy", start: w.start.toISOString(), end: w.end.toISOString(), showAs: "busy" }]);
+    // A delete that failed for good leaves the event in place.
+    await sql`update app.jobs set status = 'dead' where kind = 'graph_event_delete' and booking_id = ${w.bookingId}`;
+    expect((await backToAnn()).free).toBe(true);
+  });
+
+  it("ignores a former co-host's copy of the booking only until the primary's event drops them", async () => {
+    const w = await swapWorld(sql, { mode: "collective" });
+    const admin = await actorOf(sql, w.admin.id);
+    await swapBookingHost(admin, { bookingId: w.bookingId, toUserId: w.mia.id, fromUserId: w.cal.id }, { liveBusy: live() });
+    const backToCal = () =>
+      checkHostAvailability(admin, { bookingId: w.bookingId, toUserId: w.cal.id, fromUserId: w.mia.id }, { liveBusy: live({ [w.cal.id]: [busyAt(w.start, w.end, "tentative")] }) });
+    expect((await backToCal()).free).toBe(true);
+    await sql`update app.jobs set status = 'succeeded' where kind = 'graph_event_upsert' and booking_id = ${w.bookingId}`;
+    expect((await backToCal()).conflicts.map((c) => c.code)).toEqual(["outlook_busy"]);
+  });
+
+  it("counts a block at the booking's exact time for a former host with no removal pending", async () => {
     const w = await swapWorld(sql);
     await sql`
       insert into app.booking_hosts (booking_id, user_id, role, blocked_range, active, reassigned_at)
-      values (${w.bookingId}, ${w.mia.id}, 'primary', tstzrange(${w.start}, ${w.end}, '[)'), false, now())
+      values (${w.bookingId}, ${w.mia.id}, 'primary', tstzrange(${w.start}, ${w.end}, '[)'), false, now() - interval '2 days')
     `;
     const check = await checkHostAvailability(
       await actorOf(sql, w.admin.id),
       { bookingId: w.bookingId, toUserId: w.mia.id },
       { liveBusy: live({ [w.mia.id]: [busyAt(w.start, w.end)] }) },
     );
-    expect(check.free).toBe(true);
+    expect(check.conflicts.map((c) => c.code)).toEqual(["outlook_busy"]);
   });
 
   it("reports a BTC double booking as a hard block that cannot be forced", async () => {
@@ -187,6 +213,16 @@ describe("checkHostAvailability refusals", () => {
     expect((await refusal(checkHostAvailability(admin, { bookingId: w.bookingId, toUserId: w.mia.id }, { liveBusy: live() }))).code).toBe("from_required");
     const check = await checkHostAvailability(admin, { bookingId: w.bookingId, toUserId: w.mia.id, fromUserId: w.cal.id }, { liveBusy: live() });
     expect(check.free).toBe(true);
+  });
+
+  it("reads ids in upper case as the same ids", async () => {
+    const w = await swapWorld(sql, { mode: "collective" });
+    const check = await checkHostAvailability(
+      await actorOf(sql, w.admin.id),
+      { bookingId: w.bookingId.toUpperCase(), toUserId: w.mia.id.toUpperCase(), fromUserId: w.cal.id.toUpperCase() },
+      { liveBusy: live() },
+    );
+    expect(check).toEqual({ free: true, checkedLive: true, canForce: false, hardBlocks: [], conflicts: [] });
   });
 });
 

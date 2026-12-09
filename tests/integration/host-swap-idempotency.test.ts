@@ -89,6 +89,16 @@ describe("swap idempotency keys", () => {
     expect((await refusal(swap(admin, { bookingId: other, toUserId: w.mia.id, idempotencyKey: KEY }))).code).toBe("idempotency_conflict");
   });
 
+  it("treats ids in upper case as the same ids, for the host to replace and for a repeat", async () => {
+    const w = await swapWorld(sql);
+    const admin = await actorOf(sql, w.admin.id, "api");
+    const upper = { bookingId: w.bookingId.toUpperCase(), toUserId: w.mia.id.toUpperCase(), fromUserId: w.ann.id.toUpperCase(), idempotencyKey: KEY };
+    const first = await swap(admin, upper);
+    expect(first).toMatchObject({ changed: true, replayed: false, fromUserId: w.ann.id, toUserId: w.mia.id });
+    expect(await swap(admin, upper)).toEqual({ ...first, replayed: true });
+    expect(await swap(admin, { bookingId: w.bookingId, toUserId: w.mia.id, fromUserId: w.ann.id, idempotencyKey: KEY })).toEqual({ ...first, replayed: true });
+  });
+
   it("keeps two callers' keys apart", async () => {
     const w = await swapWorld(sql);
     const secondAdmin = await makeUser(sql, { role: "admin" });

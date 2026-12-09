@@ -149,6 +149,25 @@ export function presence(name: string, what: string, expected: readonly string[]
   return missing.length === 0 ? pass(name, `${expected.length} ${what}`) : fail(name, `missing ${what}: ${missing.join(", ")}`);
 }
 
+export const MIGRATION_TABLES = ["supabase_migrations.schema_migrations", "public.app_migrations"] as const;
+export type MigrationTable = (typeof MIGRATION_TABLES)[number];
+const MIGRATIONS_CHECK = "launch migrations recorded (20261209120000 to 20261209120700)";
+
+/** The first migration table that exists: production records Supabase's, local databases the app's. */
+export function pickMigrationTable(regclasses: Record<MigrationTable, string | null>): MigrationTable | null {
+  return MIGRATION_TABLES.find((t) => regclasses[t]) ?? null;
+}
+
+/**
+ * Migrations recorded. Supabase stores the file stem's timestamp in schema_migrations.version;
+ * scripts/migrate.ts stores the file name in app_migrations.name. No table: SKIP.
+ */
+export function evaluateMigrations(table: MigrationTable | null, recorded: Iterable<string>): CheckResult {
+  if (!table) return skip(MIGRATIONS_CHECK, "neither supabase_migrations.schema_migrations nor public.app_migrations exists; the object checks below still apply");
+  const expected = table === "public.app_migrations" ? LAUNCH_MIGRATIONS : LAUNCH_MIGRATIONS.map((f) => f.split("_")[0]);
+  return presence(MIGRATIONS_CHECK, "migrations", expected, recorded);
+}
+
 export type SwitchRows = Partial<Record<string, string | null>>;
 
 /**
@@ -227,13 +246,19 @@ async function databaseChecks(sql: postgres.Sql): Promise<CheckResult[]> {
     await tx`set local statement_timeout = '15s'`;
 
     // 1. Migrations recorded.
-    const [reg] = await tx<{ t: string | null }[]>`select to_regclass('public.app_migrations')::text as t`;
-    if (reg.t) {
-      const rows = await tx<{ name: string }[]>`select name from public.app_migrations where name >= '20261209' order by name`;
-      out.push(presence("launch migrations recorded (20261209120000 to 20261209120700)", "migrations", LAUNCH_MIGRATIONS, rows.map((r) => r.name)));
-    } else {
-      out.push(skip("launch migrations recorded (20261209120000 to 20261209120700)", "public.app_migrations does not exist; the object checks below still apply"));
+    const regs = {} as Record<MigrationTable, string | null>;
+    for (const t of MIGRATION_TABLES) {
+      const [reg] = await tx<{ t: string | null }[]>`select to_regclass(${t})::text as t`;
+      regs[t] = reg.t;
     }
+    const migrationTable = pickMigrationTable(regs);
+    let recorded: string[] = [];
+    if (migrationTable === "supabase_migrations.schema_migrations") {
+      recorded = (await tx<{ v: string }[]>`select version as v from supabase_migrations.schema_migrations where version >= '20261209'`).map((r) => r.v);
+    } else if (migrationTable === "public.app_migrations") {
+      recorded = (await tx<{ v: string }[]>`select name as v from public.app_migrations where name >= '20261209'`).map((r) => r.v);
+    }
+    out.push(evaluateMigrations(migrationTable, recorded));
 
     // 2. Tables, columns, views, indexes, functions and triggers exist.
     const tables = await tx<{ relname: string; relrowsecurity: boolean }[]>`

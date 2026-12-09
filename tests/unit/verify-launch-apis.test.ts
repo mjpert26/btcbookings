@@ -6,6 +6,10 @@ import {
   evaluateLaneJobs,
   evaluateMcpTools,
   evaluateSwitches,
+  LAUNCH_MIGRATIONS,
+  MIGRATION_TABLES,
+  evaluateMigrations,
+  pickMigrationTable,
   httpChecks,
   presence,
 } from "../../scripts/verify-launch-apis";
@@ -26,6 +30,42 @@ describe("verify-launch-apis: switches", () => {
   it("rejects invalid values of the Task switch and the cut-off", () => {
     const r = evaluateSwitches({ REP_NO_SHOW_SF_TASK: "maybe", REP_NO_SHOW_SINCE: "yesterday" });
     expect(statuses(r).slice(3)).toEqual(["FAIL", "FAIL"]);
+  });
+});
+
+describe("verify-launch-apis: migrations recorded", () => {
+  const stems = LAUNCH_MIGRATIONS.map((f) => f.replace(/\.sql$/, ""));
+  const versions = LAUNCH_MIGRATIONS.map((f) => f.split("_")[0]);
+
+  it("prefers the Supabase table, then app_migrations, else nothing", () => {
+    expect(pickMigrationTable({ "supabase_migrations.schema_migrations": "x", "public.app_migrations": "y" })).toBe("supabase_migrations.schema_migrations");
+    expect(pickMigrationTable({ "supabase_migrations.schema_migrations": null, "public.app_migrations": "y" })).toBe("public.app_migrations");
+    expect(pickMigrationTable({ "supabase_migrations.schema_migrations": null, "public.app_migrations": null })).toBeNull();
+    expect(MIGRATION_TABLES).toEqual(["supabase_migrations.schema_migrations", "public.app_migrations"]);
+  });
+
+  it("matches Supabase versions (the timestamp of the file stem)", () => {
+    expect(evaluateMigrations("supabase_migrations.schema_migrations", versions).status).toBe("PASS");
+    const r = evaluateMigrations("supabase_migrations.schema_migrations", versions.slice(0, -1));
+    expect(r.status).toBe("FAIL");
+    expect(r.detail).toContain("20261209120700");
+  });
+
+  it("does not accept file names as Supabase versions", () => {
+    expect(evaluateMigrations("supabase_migrations.schema_migrations", [...LAUNCH_MIGRATIONS]).status).toBe("FAIL");
+  });
+
+  it("matches app_migrations file names", () => {
+    expect(evaluateMigrations("public.app_migrations", [...LAUNCH_MIGRATIONS]).status).toBe("PASS");
+    expect(evaluateMigrations("public.app_migrations", LAUNCH_MIGRATIONS.slice(1)).status).toBe("FAIL");
+    expect(stems.length).toBe(LAUNCH_MIGRATIONS.length);
+  });
+
+  it("skips when neither table exists", () => {
+    const r = evaluateMigrations(null, []);
+    expect(r.status).toBe("SKIP");
+    expect(r.detail).toContain("schema_migrations");
+    expect(r.detail).toContain("app_migrations");
   });
 });
 

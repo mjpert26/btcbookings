@@ -5,6 +5,7 @@ import { writeBookingAudit } from "@/server/booking/audit";
 import type { JobPayloads } from "@/server/jobs/kinds";
 import { cancelPendingReminders } from "@/server/booking/side-effects";
 import { enqueueBookingSlackNotices } from "@/server/slack/booking-notices";
+import { codePointLength } from "@/lib/code-points";
 
 export type HostCancelResult =
   | { ok: true; alreadyCancelled: boolean }
@@ -52,7 +53,7 @@ export async function cancelBookingAsHost(actor: DbActor, bookingId: string, rea
     if (b.status === "rescheduled") return { kind: "not_cancellable" as const };
     if (b.started) {
       if (!b.is_admin) return { kind: "started" as const };
-      if ((reason ?? "").trim().length < CANCEL_AFTER_START_REASON_MIN) return { kind: "reason_required" as const };
+      if (codePointLength((reason ?? "").trim()) < CANCEL_AFTER_START_REASON_MIN) return { kind: "reason_required" as const };
     }
     // RLS (bookings_update) only lets current hosts, owners and admins write. A caller who
     // can read but not write the booking gets zero rows and must not reach step 2.
@@ -71,6 +72,11 @@ export async function cancelBookingAsHost(actor: DbActor, bookingId: string, rea
       after: { status: "cancelled", cancelledBy: "host", reason, ...(b.started ? { afterStart: true } : {}) },
     });
     return { kind: "cancelled" as const };
+  }).catch((err: unknown) => {
+    // The trigger app.guard_cancel_after_start() raises 23514 for a reason that is too short. The
+    // transaction has rolled back, so nothing changed.
+    if ((err as { code?: string } | null)?.code === "23514") return { kind: "reason_required" as const };
+    throw err;
   });
 
   if (step1.kind === "not_found") return { ok: false, reason: "not_found" };

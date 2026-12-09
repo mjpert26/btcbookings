@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { codePointLength } from "@/lib/code-points";
 import { requireUser } from "@/server/auth/session";
 import { markMerchantNoShow, MerchantNoShowError, undoMerchantNoShow } from "@/server/no-shows/service";
 import type { LaunchApiErrorCode } from "@/server/api/errors";
@@ -18,11 +19,11 @@ import { audited } from "@/server/ui/admin";
 
 const markSchema = z.object({
   bookingId: z.uuid("Booking not found."),
-  note: z.string().max(500, "Keep the note under 500 characters.").optional(),
+  note: z.string().refine((v) => codePointLength(v) <= 500, "Keep the note under 500 characters.").optional(),
 });
 const undoSchema = z.object({
   bookingId: z.uuid("Booking not found."),
-  reason: z.string().max(500, "Keep the reason under 500 characters.").optional(),
+  reason: z.string().refine((v) => codePointLength(v) <= 500, "Keep the reason under 500 characters.").optional(),
 });
 
 const MESSAGES: Partial<Record<LaunchApiErrorCode, string>> = {

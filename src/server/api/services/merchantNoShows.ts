@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { codePointLength } from "@/lib/code-points";
 import { inCallerContext, invalid, notFound, type Caller } from "@/server/api/context";
 import { launchApiError } from "@/server/api/errors";
 import { markMerchantNoShow, MerchantNoShowError, undoMerchantNoShow, type MerchantNoShowActor } from "@/server/no-shows/service";
@@ -12,7 +13,7 @@ import type { BookingNoShows } from "@/server/no-shows/summary";
  */
 
 export const markMerchantNoShowSchema = z.object({
-  note: z.string().trim().max(500, "The note can be at most 500 characters.").nullish().describe("Optional note, at most 500 characters. Never sent in webhooks."),
+  note: z.string().trim().refine((v) => codePointLength(v) <= 500, "The note can be at most 500 characters.").nullish().describe("Optional note, at most 500 characters. Never sent in webhooks."),
 });
 
 export const undoMerchantNoShowSchema = z.object({

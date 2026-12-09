@@ -120,3 +120,29 @@ describe("cancelBookingAsHost after the start", () => {
     expect((await state(w.ownerBooking)).audit[0].after).not.toHaveProperty("afterStart");
   });
 });
+
+describe("reason length is counted in code points, like the database trigger", () => {
+  it("refuses two emoji (4 UTF-16 units, 2 code points) as too short", async () => {
+    const w = await world({ startH: -1, endH: -0.5 });
+    expect(await cancelBookingAsHost(w.admin.id, w.teamBooking, "😀😀")).toEqual({ ok: false, reason: "reason_required" });
+    expect((await state(w.teamBooking)).status).toBe("confirmed");
+  });
+
+  it("accepts three emoji", async () => {
+    const w = await world({ startH: -1, endH: -0.5 });
+    expect(await cancelBookingAsHost(w.admin.id, w.teamBooking, "😀😀😀")).toEqual({ ok: true, alreadyCancelled: false });
+  });
+
+  it("maps a check violation (23514) from the trigger to reason_required", async () => {
+    const w = await world({ startH: -1, endH: -0.5 });
+    const [{ def }] = await sql<{ def: string }[]>`select pg_get_functiondef('app.guard_cancel_after_start()'::regprocedure) as def`;
+    // Make the trigger stricter than the application so only the database refuses.
+    await sql.unsafe(def.replace("< 3 then", "< 30 then"));
+    try {
+      expect(await cancelBookingAsHost(w.admin.id, w.teamBooking, "Merchant asked to cancel")).toEqual({ ok: false, reason: "reason_required" });
+      expect((await state(w.teamBooking)).status).toBe("confirmed");
+    } finally {
+      await sql.unsafe(def);
+    }
+  });
+});

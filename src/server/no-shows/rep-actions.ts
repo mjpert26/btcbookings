@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { codePointLength } from "@/lib/code-points";
 import { actorId, withUser, type DbActor, type Tx } from "@/server/db/client";
 import { writeAdminOnlyAudit, writeBookingAudit } from "@/server/booking/audit";
 import { LAUNCH_API_MESSAGES, type LaunchApiErrorCode } from "@/server/api/errors";
@@ -36,11 +37,15 @@ export type RepNoShowKeepResult = { noShowId: string; mode: "record" | "notify" 
 export const CLEAR_REASON_MESSAGE = "Give a reason of 3 to 500 characters.";
 export const KEEP_NOTE_MESSAGE = "Keep the note under 500 characters.";
 
-export const clearReasonSchema = z.string().trim().min(3, CLEAR_REASON_MESSAGE).max(500, CLEAR_REASON_MESSAGE);
+// Lengths are counted in code points, like char_length() in app.clear_rep_no_show().
+export const clearReasonSchema = z
+  .string()
+  .trim()
+  .refine((v) => codePointLength(v) >= 3 && codePointLength(v) <= 500, CLEAR_REASON_MESSAGE);
 export const keepNoteSchema = z
   .string()
   .trim()
-  .max(500, KEEP_NOTE_MESSAGE)
+  .refine((v) => codePointLength(v) <= 500, KEEP_NOTE_MESSAGE)
   .nullish()
   .transform((v) => v || null);
 

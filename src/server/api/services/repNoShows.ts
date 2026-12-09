@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { codePointLength } from "@/lib/code-points";
 import { asCaller, inCallerContext, invalid, type Caller } from "@/server/api/context";
 import { launchApiError } from "@/server/api/errors";
 import { CLEAR_REASON_MESSAGE, clearRepNoShow, RepNoShowActionError } from "@/server/no-shows/rep-actions";
@@ -19,8 +20,7 @@ export const clearRepNoShowSchema = z
     reason: z
       .string()
       .trim()
-      .min(3, CLEAR_REASON_MESSAGE)
-      .max(500, CLEAR_REASON_MESSAGE)
+      .refine((v) => codePointLength(v) >= 3 && codePointLength(v) <= 500, CLEAR_REASON_MESSAGE)
       .describe("Why the rep no-show is cleared (3 to 500 characters). Shown with the cleared record and kept in the audit log."),
   })
   .strict();

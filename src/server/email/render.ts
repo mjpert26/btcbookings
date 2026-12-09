@@ -1,10 +1,13 @@
 import { render } from "@react-email/render";
 import type { ReactElement } from "react";
 import { BookingCancelledEmail } from "@/server/email/templates/booking-cancelled";
+import { BookingHostChangedEmail, hostChangedSubject, type HostChangedEmailData } from "@/server/email/templates/booking-host-changed";
 import { BookingConfirmedEmail } from "@/server/email/templates/booking-confirmed";
 import { BookingReminderEmail } from "@/server/email/templates/booking-reminder";
 import { BookingRescheduledEmail } from "@/server/email/templates/booking-rescheduled";
+import { HostBookingAssignedEmail, hostAssignedSubject, type HostAssignedData } from "@/server/email/templates/host-booking-assigned";
 import { HostBookingNoticeEmail, hostNoticeSubject, type HostNoticeData } from "@/server/email/templates/host-booking-notice";
+import { HostBookingRemovedEmail, hostRemovedSubject, type HostRemovedData } from "@/server/email/templates/host-booking-removed";
 import { HostBookingReminderEmail, hostReminderSubject, type HostReminderData } from "@/server/email/templates/host-booking-reminder";
 import {
   HostConflictFlaggedEmail,
@@ -46,4 +49,19 @@ export function renderHostOutlookFailed(data: HostOutlookFailedData): Promise<Re
 
 export function renderHostReminder(data: HostReminderData): Promise<RenderedEmail> {
   return finish(hostReminderSubject(data).subject, HostBookingReminderEmail(data));
+}
+
+/** booking_host_changed: the invitee's notice of a manual host change (en and es). */
+export function renderHostChangedEmail(data: HostChangedEmailData): Promise<RenderedEmail> {
+  return finish(hostChangedSubject(data).subject, BookingHostChangedEmail(data));
+}
+
+/** host_booking_assigned: the new host of a manual host change (English). */
+export function renderHostAssigned(data: HostAssignedData): Promise<RenderedEmail> {
+  return finish(hostAssignedSubject(data).subject, HostBookingAssignedEmail(data));
+}
+
+/** host_booking_removed: the host a manual host change removed (English, no merchant details). */
+export function renderHostRemoved(data: HostRemovedData): Promise<RenderedEmail> {
+  return finish(hostRemovedSubject(data).subject, HostBookingRemovedEmail(data));
 }

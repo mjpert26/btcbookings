@@ -9,10 +9,13 @@ import { bookingById, bookingHosts, eventInfo, isActiveUser, type BookingRow } f
 import { eventPath } from "@/server/booking/load";
 import { redactEmail, sendEmail, type OutgoingEmail } from "@/server/email/send";
 import {
+  renderHostAssigned,
+  renderHostChangedEmail,
   renderHostConflict,
   renderHostNotice,
   renderHostOutlookFailed,
   renderHostReminder,
+  renderHostRemoved,
   renderInviteeEmail,
   type RenderedEmail,
 } from "@/server/email/render";
@@ -22,6 +25,7 @@ import { loadReminderSettings } from "@/server/booking/side-effects";
 import type { InviteeEmailData, InviteeKind } from "@/server/email/templates/invitee";
 import { laterOutlookJob } from "@/server/alerts/rules";
 import { handlePartnerEmail } from "@/server/email/partner-jobs";
+import { hostSwapRefSchema, loadHostChange, loadRemovedHost, userNames } from "@/server/email/swap-emails";
 
 const payloadSchema = z.object({
   template: z.enum([
@@ -33,11 +37,16 @@ const payloadSchema = z.object({
     "host_booking_notice",
     "host_booking_reminder",
     "host_outlook_failed",
+    "booking_host_changed",
+    "host_booking_assigned",
+    "host_booking_removed",
   ]),
   bookingId: z.uuid(),
   recipient: z.union([z.literal("invitee"), z.object({ userId: z.uuid() })]),
   offsetMin: z.number().int().positive().optional(),
   outlook: z.object({ operation: z.enum(["create", "update", "remove"]), jobId: z.uuid() }).optional(),
+  /** booking_host_changed, host_booking_assigned, host_booking_removed: the manual host swap. */
+  swap: hostSwapRefSchema.optional(),
 });
 
 type Payload = z.infer<typeof payloadSchema>;
@@ -71,7 +80,7 @@ const TEAMS_LINK_RECHECK_SECONDS = 20;
  * deleted. After that the email goes out with the link the booking has.
  */
 async function awaitingTeamsLink(sql: Sql, p: Payload, b: BookingRow, now: number): Promise<boolean> {
-  if (p.template !== "booking_confirmed" && p.template !== "booking_rescheduled") return false;
+  if (p.template !== "booking_confirmed" && p.template !== "booking_rescheduled" && p.template !== "booking_host_changed") return false;
   if (b.location_type !== "teams") return false;
   const [row] = await sql<{ open: boolean }[]>`
     select exists (
@@ -97,6 +106,8 @@ export function skipReason(p: Payload, b: BookingRow, now: number): string | nul
       return b.status === "cancelled" ? null : "not_cancelled";
     case "booking_confirmed":
     case "booking_rescheduled":
+    case "booking_host_changed":
+    case "host_booking_assigned":
       return live ? null : `status_${b.status}`;
     case "booking_reminder":
       return reminderSkipReason("merchant", b, p.offsetMin, now);
@@ -107,6 +118,8 @@ export function skipReason(p: Payload, b: BookingRow, now: number): string | nul
       return null;
     case "host_conflict_flagged":
       return b.status === "flagged" ? null : `status_${b.status}`;
+    case "host_booking_removed":
+      return null;
   }
 }
 
@@ -245,6 +258,31 @@ async function hostEmail(sql: Sql, p: Payload, b: BookingRow, userId: string, no
     where a.booking_id = ${b.id}
     order by q.position nulls last, a.question_key
   `;
+  if (p.template === "host_booking_assigned") {
+    if (!p.swap) throw new PermanentJobError("host_booking_assigned needs payload.swap");
+    // Merchant details go only to a current host: one swapped away again gets nothing.
+    if (!host.active) return null;
+    const [actor] = await sql<{ name: string }[]>`select name from app.users where id = ${p.swap.actorUserId}`;
+    return {
+      to: host.email,
+      rendered: await renderHostAssigned({
+        hostName: host.name,
+        actorName: actor?.name ?? "an admin",
+        selfAssigned: p.swap.actorUserId === userId,
+        eventName: info?.name ?? "",
+        start: b.start_at,
+        end: b.end_at,
+        timezone: host.timezone,
+        inviteeName: b.invitee_name,
+        inviteeEmail: b.invitee_email,
+        inviteePhone: b.invitee_phone,
+        inviteeTimezone: b.invitee_timezone,
+        answers: answers.map((a) => ({ label: pickLocalized(a.label, "en") || a.question_key, value: a.value })),
+        bookingUrl: `${env().APP_BASE_URL}/bookings/${b.id}`,
+        logoUrl: logoUrl(),
+      }),
+    };
+  }
   return {
     to: host.email,
     rendered: await renderHostNotice({
@@ -261,6 +299,35 @@ async function hostEmail(sql: Sql, p: Payload, b: BookingRow, userId: string, no
       answers: answers.map((a) => ({ label: pickLocalized(a.label, "en") || a.question_key, value: a.value })),
       cancelReason: b.cancel_reason,
       dashboardUrl,
+      logoUrl: logoUrl(),
+    }),
+  };
+}
+
+/**
+ * host_booking_removed: page, time, new host and actor only (A7). Null while the recipient is
+ * on the booking (swapped back).
+ */
+async function removedHostEmail(
+  sql: Sql,
+  b: BookingRow,
+  userId: string,
+  swap: NonNullable<Payload["swap"]>,
+): Promise<{ rendered: RenderedEmail; to: string } | null> {
+  const host = await loadRemovedHost(sql, b.id, userId);
+  if (!host) return null;
+  const [info, names] = await Promise.all([eventInfo(sql, b.event_type_id), userNames(sql, [swap.toUserId, swap.actorUserId])]);
+  return {
+    to: host.email,
+    rendered: await renderHostRemoved({
+      hostName: host.name,
+      eventName: info?.name ?? "",
+      start: b.start_at,
+      end: b.end_at,
+      timezone: host.timezone,
+      newHostName: names.get(swap.toUserId) ?? null,
+      actorName: names.get(swap.actorUserId) ?? "an admin",
+      dashboardUrl: `${env().APP_BASE_URL}/dashboard`,
       logoUrl: logoUrl(),
     }),
   };
@@ -293,14 +360,24 @@ export async function handleEmailSend(
     if (p.template.startsWith("host_")) {
       throw new PermanentJobError("Host template addressed to the invitee");
     }
+    let change: Awaited<ReturnType<typeof loadHostChange>> = null;
+    if (p.template === "booking_host_changed") {
+      if (!p.swap) throw new PermanentJobError("booking_host_changed needs payload.swap");
+      change = await loadHostChange(sql, booking.id, p.swap);
+      // A later swap replaced this swap's new host and sends its own email.
+      if (!change) return skip("superseded");
+    }
     if (await awaitingTeamsLink(sql, p, booking, now)) {
       // Does not use up an attempt; the job runs again after the delay.
       throw new DeferJobError("Waiting for the Teams meeting link", TEAMS_LINK_RECHECK_SECONDS);
     }
-    const rendered = await inviteeEmail(sql, p, booking);
-    const replyTo = await hostReplyTo(sql, booking.id);
+    const rendered = change ? await renderHostChangedEmail({ ...(await buildInviteeData(sql, booking)), ...change }) : await inviteeEmail(sql, p, booking);
+    // Replies to a host change reach the new host (spec 9).
+    const replyTo = replyAddress(change?.newHostEmail) ?? (await hostReplyTo(sql, booking.id));
     email = { to: booking.invitee_email, ...(replyTo ? { replyTo } : {}), ...rendered, idempotencyKey, tag: p.template };
   } else {
+    if (p.template === "booking_host_changed") throw new PermanentJobError("Invitee template addressed to a host");
+    if (p.template === "host_booking_removed" && !p.swap) throw new PermanentJobError("host_booking_removed needs payload.swap");
     if (p.template === "host_outlook_failed" && p.outlook) {
       // An admin may have retried the job, or a later job (the reconcile cron) repaired the
       // calendar, before this email went out. A job still in progress may die again, so the
@@ -311,11 +388,19 @@ export async function handleEmailSend(
       if (state?.recovered) return skip("outlook_job_recovered");
     }
     if (!(await isActiveUser(sql, p.recipient.userId))) return skip("host_inactive");
-    const host = await hostEmail(sql, p, booking, p.recipient.userId, now);
-    if (!host) return skip("not_a_host");
-    // Replies reach the merchant. The Outlook failure alert is internal and can go to a host
-    // removed from the booking, so it keeps the default (EMAIL_FROM).
-    const replyTo = p.template === "host_outlook_failed" ? undefined : replyAddress(booking.invitee_email);
+    let host: { rendered: RenderedEmail; to: string } | null;
+    if (p.template === "host_booking_removed" && p.swap) {
+      host = await removedHostEmail(sql, booking, p.recipient.userId, p.swap);
+      // Back on the booking after a later swap: the notice no longer applies.
+      if (!host) return skip("not_removed");
+    } else {
+      host = await hostEmail(sql, p, booking, p.recipient.userId, now);
+      if (!host) return skip("not_a_host");
+    }
+    // Replies reach the merchant. The Outlook failure alert and the removal notice can go to a
+    // host who is no longer on the booking, so they keep the default (EMAIL_FROM).
+    const internal = p.template === "host_outlook_failed" || p.template === "host_booking_removed";
+    const replyTo = internal ? undefined : replyAddress(booking.invitee_email);
     email = { to: host.to, ...(replyTo ? { replyTo } : {}), ...host.rendered, idempotencyKey, tag: p.template };
   }
 

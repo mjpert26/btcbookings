@@ -48,6 +48,8 @@ export type BookingNoticeData = {
   /** "invitee", "host" or "system" for cancelled bookings. */
   cancelledBy: string | null;
   bookingUrl: string;
+  /** The host most recently removed from the booking (reassigned notices show "previously"). */
+  previousHostName?: string | null;
 };
 
 /** Escapes a person-provided value for Slack mrkdwn and keeps it on one line. */
@@ -122,6 +124,7 @@ export function bookingNoticeText(event: BookingNoticeEvent, d: BookingNoticeDat
   const lines = [
     `${HEADERS[event]} ${title(d)}*`,
     hostLine(d),
+    ...(event === "reassigned" && d.previousHostName?.trim() ? [`*Previously:* ${slackText(d.previousHostName)}`] : []),
     `*When:* ${formatNoticeTime(d.start, d.timezone)}`,
     ...(event === "rescheduled" && d.previousStart ? [`*Was:* ${formatNoticeTime(d.previousStart, d.timezone)}`] : []),
     inviteeLine(d),
@@ -146,4 +149,21 @@ export function hostReminderText(d: BookingNoticeData, minutesLeft: number): str
     slackLink(d.bookingUrl, "Open booking"),
   ];
   return lines.join("\n").slice(0, MAX_MESSAGE);
+}
+
+/** What the removed host's direct message needs. No invitee details (spec 9, A7). */
+export type BookingRemovedData = {
+  eventName: string;
+  start: Date;
+  /** The recipient's IANA zone. */
+  timezone: string;
+  /** The host who took the booking over, or null when none is found. */
+  newHostName: string | null;
+};
+
+/** "You were removed from <page> on <time>. New host: <name>." */
+export function bookingRemovedText(d: BookingRemovedData): string {
+  const name = slackText(d.eventName) || "a meeting";
+  const newHost = d.newHostName?.trim() ? ` New host: ${slackText(d.newHostName)}.` : "";
+  return `You were removed from ${name} on ${formatNoticeTime(d.start, d.timezone)}.${newHost}`.slice(0, MAX_MESSAGE);
 }

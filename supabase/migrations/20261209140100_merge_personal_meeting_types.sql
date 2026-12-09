@@ -7,8 +7,8 @@
 -- 2. Within a group, copies with the same settings signature (location, questions, reminders,
 --    Salesforce settings, availability settings) become one shared type. Copies whose
 --    signature differs are split into their own shared type; they are never merged into
---    another copy's settings. The largest signature of a group is created first, so it keeps
---    the base slug; the others get -2, -3, ...
+--    another copy's settings. Larger sets of copies are created first (across all groups), so
+--    the most used pages keep their slug; a slug already taken gets -2, -3, ...
 -- 3. The source copy of a signature (whose settings, questions and Salesforce settings are
 --    copied) is the active one, then the one with most bookings, then the most recently
 --    updated, then the lowest id. The slug is the one most copies use.
@@ -90,7 +90,7 @@ begin
   for g in
     select merge_key, group_key, count(*) as copies
     from merge_src group by merge_key, group_key
-    order by group_key, count(*) desc, merge_key
+    order by count(*) desc, group_key, merge_key
   loop
     select e.id into new_id from app.event_types e
     where e.merge_key = g.merge_key and e.owner_user_id is null and e.team_id is null;

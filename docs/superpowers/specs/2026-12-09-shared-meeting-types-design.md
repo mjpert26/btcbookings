@@ -99,7 +99,8 @@ has none).
    stamps), and availability settings (schedule, buffers, notice, window, interval, daily cap).
    Copies with the same group and signature merge into one shared type. **Copies that differ
    are split, never merged into another copy's settings**: each distinct signature becomes its
-   own shared type. The largest signature keeps the base slug; smaller ones get `-2`, `-3`, ...
+   own shared type. Larger sets of copies are created first, across all groups, so the most
+   used pages keep their slug; a slug already taken by a meeting type gets `-2`, `-3`, ...
    Descriptions, listing, accent colour and name casing are not part of the signature; they come
    from the source copy and differences are reported.
 3. **Source copy** of a signature (its settings, questions and Salesforce settings are copied):

@@ -387,6 +387,30 @@ describe("recording transaction", () => {
     expect(rep).toEqual({ disputed: true, undone_at: null });
   });
 
+  it("re-checks when the host's undo began before the check recorded merchant_no_show", async () => {
+    const w = await repWorld(sql);
+    setMode("record");
+    await sql`insert into app.booking_no_shows (booking_id, kind, marked_by, marked_by_role, source) values (${w.bookingId}, 'merchant', ${w.rep.id}, 'host', 'web')`;
+    await runRepNoShowSweep();
+    // The undo transaction starts first, so its now() is earlier, but the check takes the booking
+    // lock first and records merchant_no_show; the undo commits after it with an earlier undone_at.
+    await withUser(w.rep.id, async (tx) => {
+      await tx`select 1`;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await runCheck(null);
+      await tx`select app.undo_merchant_no_show(${w.bookingId}, null)`;
+    });
+    const [c] = await sql<{ outcome: string; checked_at: Date }[]>`select outcome, checked_at from app.rep_no_show_checks where attempt = 1`;
+    const [m] = await sql<{ undone_at: Date }[]>`select undone_at from app.booking_no_shows where kind = 'merchant'`;
+    expect(c.outcome).toBe("merchant_no_show");
+    expect(m.undone_at.getTime()).toBeLessThan(c.checked_at.getTime());
+
+    expect(await runRepNoShowSweep()).toMatchObject({ rechecks: 1 });
+    const n8n = ok(w);
+    await runCheck(n8n);
+    expect(await latestCheck()).toMatchObject({ attempt: 2, outcome: "rep_no_show" });
+  });
+
   it("does nothing when the check was already decided", async () => {
     const w = await repWorld(sql);
     setMode("record");

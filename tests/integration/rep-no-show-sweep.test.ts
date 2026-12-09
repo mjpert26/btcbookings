@@ -142,15 +142,28 @@ describe("runRepNoShowSweep re-checks", () => {
     expect(await runRepNoShowSweep()).toMatchObject({ rechecks: 0 });
   });
 
-  it("does not re-check a mark undone before the check, or more than 30 days ago", async () => {
+  it("re-checks an undo whose undone_at is earlier than checked_at (its transaction began first)", async () => {
     const w = await repWorld(sql);
     setMode("record");
     const markId = await decidedMerchant(w, new Date(Date.now() - 30 * 60_000));
-    await sql`update app.booking_no_shows set undone_at = now() - interval '40 minutes', undone_by_role = 'host' where id = ${markId}`;
+    await sql`update app.booking_no_shows set undone_at = now() - interval '31 minutes', undone_by_role = 'host' where id = ${markId}`;
+    expect(await runRepNoShowSweep()).toMatchObject({ rechecks: 1 });
+    expect((await checks()).map((c) => [c.attempt, c.due_at, c.outcome])).toEqual([
+      [1, w.due, "merchant_no_show"],
+      [2, w.due, "pending"],
+    ]);
+  });
+
+  it("does not re-check a mark undone more than 30 days ago, or one marked again", async () => {
+    const w = await repWorld(sql);
+    setMode("record");
+    const markId = await decidedMerchant(w, new Date(Date.now() - 40 * 24 * HOUR));
+    await sql`update app.booking_no_shows set undone_at = now() - interval '31 days', undone_by_role = 'host' where id = ${markId}`;
     expect(await runRepNoShowSweep()).toMatchObject({ rechecks: 0 });
 
-    await sql`update app.rep_no_show_checks set checked_at = now() - interval '40 days'`;
-    await sql`update app.booking_no_shows set undone_at = now() - interval '31 days' where id = ${markId}`;
+    // Undone recently but marked again: the active mark still stands.
+    await sql`update app.booking_no_shows set undone_at = now() - interval '1 minute' where id = ${markId}`;
+    await sql`insert into app.booking_no_shows (booking_id, kind, marked_by_role, source) values (${w.bookingId}, 'merchant', 'host', 'web')`;
     expect(await runRepNoShowSweep()).toMatchObject({ rechecks: 0 });
     expect(await checks()).toHaveLength(1);
   });

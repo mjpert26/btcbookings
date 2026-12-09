@@ -18,9 +18,13 @@ import { launchSwitchesIn } from "@/server/settings/switches";
  *   no cancellation path removes a booking from the check), not imported, due (end + 30 minutes),
  *   and that ended no more than 24 hours ago and not before REP_NO_SHOW_SINCE. Oldest first, at
  *   most REP_NO_SHOW_SWEEP_BATCH per run.
- * - Re-checks: bookings whose latest check found a merchant no-show that has since been undone
- *   (after that check, and within 30 days). They get attempt + 1 with the original due time, so
- *   marking and then undoing cannot dodge the check.
+ * - Re-checks: bookings whose latest check found a merchant no-show, that now have no active
+ *   merchant mark, and whose last undo is at most 30 days old. They get attempt + 1 with the
+ *   original due time, so marking and then undoing cannot dodge the check. A check records
+ *   merchant_no_show only under the booking lock while a mark is active, and an undo takes the
+ *   same lock, so "no active mark now" already proves the undo came after the check. undone_at is
+ *   not compared with checked_at: both are transaction start times, and an undo whose transaction
+ *   began before the check's can commit after it with the earlier time.
  *
  * Each new check row gets its rep_no_show_check job in the same transaction.
  */
@@ -71,7 +75,6 @@ export async function runRepNoShowSweep(opts: { sql?: Sql; now?: Date } = {}): P
             and exists (
               select 1 from app.booking_no_shows m
               where m.booking_id = c.booking_id and m.kind = 'merchant'
-                and m.undone_at > c.checked_at
                 and m.undone_at >= ${new Date(now.getTime() - REP_NO_SHOW_RECHECK_MAX_AGE_MS)}
             )
           order by c.due_at, c.booking_id

@@ -19,7 +19,7 @@ export function useDetectedTimezone(): string | null {
 type Props = {
   event: Pick<
     PublicEventType,
-    "ownerKind" | "ownerSlug" | "eventSlug" | "language" | "durations" | "defaultDuration" | "questions" | "smsReminders"
+    "ownerKind" | "ownerSlug" | "eventSlug" | "language" | "durations" | "defaultDuration" | "questions" | "smsReminders" | "locationType" | "locationDetail"
   >;
   windowEnd: string;
   turnstileSiteKey: string | null;

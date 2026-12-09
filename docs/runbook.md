@@ -251,6 +251,21 @@ Leave Lead Create and Lead Actions inactive and all three switches off. The rele
 5. The cancel guard (below) stays in place: older code shows an error for a host cancel after the start, which fails closed.
 6. Do not subscribe webhook endpoints to the four new events until the rollback window closes.
 7. Restoring Lead Create from a backup: turn `SF_LEAD_ID_MATCH` off first.
+8. **After a rollback and re-promote, retry the dead notice jobs.** Older code rejects the templates this release added, so `email_send` and `slack_dm_send` jobs with the templates `booking_host_changed`, `host_booking_assigned`, `host_booking_removed`, `booking_removed` and `rep_no_show` that ran during the rollback went dead (an unknown template is a permanent failure). Nothing re-queues them. List them (read-only):
+
+   ```sql
+   select j.id, j.kind, j.payload ->> 'template' as template, j.booking_id, j.attempts,
+          j.last_error, j.updated_at
+   from app.jobs j
+   where j.kind in ('email_send', 'slack_dm_send')
+     and j.status = 'dead'
+     and j.payload ->> 'template' in
+         ('booking_host_changed', 'host_booking_assigned', 'host_booking_removed', 'booking_removed', 'rep_no_show')
+     and j.updated_at >= '<rollback start, UTC>'
+   order by j.updated_at, j.id;
+   ```
+
+   Retry the `email_send` rows with **Retry** in the "Dead jobs, last 7 days" list on `/admin` (see [Admin overview](#admin-overview); audited as `job.retry`). The list shows the 25 newest, so retry and reload until the query above is empty. The app has no retry for `slack_dm_send`: that button and `app.retry_dead_job` accept `graph_event_upsert`, `graph_event_delete` and `email_send` only. Decide per booking whether a late Slack message to the host or rep is still useful; if it is, ask an engineer to re-queue it, and do not edit `app.jobs` by hand.
 
 ### Host swap and Salesforce owner sync
 

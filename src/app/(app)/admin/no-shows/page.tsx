@@ -125,7 +125,7 @@ function ReportRow({ row, showShadow, href }: { row: NoShowReportRow; showShadow
     <TR>
       <TH scope="row" className="whitespace-nowrap font-medium text-navy">
         {repHref ? (
-          <Link href={repHref} className="text-primary hover:underline" aria-label={`All past bookings of ${row.repName} in the range`}>
+          <Link href={repHref} className="text-primary hover:underline" aria-label={`${row.repName}: all past bookings in the range`}>
             {row.repName}
           </Link>
         ) : (

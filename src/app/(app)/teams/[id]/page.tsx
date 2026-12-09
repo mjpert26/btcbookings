@@ -5,6 +5,7 @@ import { DateTime } from "luxon";
 import { requireUser } from "@/server/auth/session";
 import { service, withSessionUser } from "@/server/db/client";
 import { canViewTeam } from "@/server/teams/access";
+import { can } from "@/lib/permissions";
 import { loadTeamDistribution, type DistributionRow } from "@/server/teams/distribution";
 import { eventPath } from "@/server/booking/load";
 import { isUuid } from "@/server/ui/form";
@@ -60,6 +61,9 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
   const sp = await searchParams;
   if (!isUuid(id)) notFound();
   const isAdmin = user.role === "admin";
+  // Spec section 1: managers read the Distribution counts of every team, read only, even when
+  // they are not team admins of it.
+  const readsAllBookings = can(user.role, "bookings.read_all");
   const zone = user.timezone;
 
   const today = DateTime.now().setZone(zone).startOf("day");
@@ -82,7 +86,11 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
       select id, name, slug, language, is_active, scheduling_mode from app.event_types where team_id = ${id} order by name, language
     `;
     const [mine] = await tx<{ status: string }[]>`select status from app.team_members where team_id = ${id} and user_id = ${user.id}`;
-    if (!team.is_team_admin) return { kind: "limited" as const, team, eventTypes, mine: mine ?? null };
+    if (!team.is_team_admin) {
+      // Under the viewer's row-level security, as for team admins below.
+      const distribution = readsAllBookings ? await loadTeamDistribution(tx, { teamId: id, fromAt, toAt }) : null;
+      return { kind: "limited" as const, team, eventTypes, mine: mine ?? null, distribution };
+    }
 
     const members = await tx<Member[]>`
       select tm.id, tm.user_id, u.name, tm.email, tm.status, tm.source, tm.weight, tm.priority_tier, tm.daily_cap,
@@ -190,19 +198,22 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
       </Card>
 
       {data.kind === "limited" ? (
-        <Card aria-labelledby="you-h">
-          <CardHeader id="you-h" title="Your membership" />
-          <CardBody className="text-sm">
-            {data.mine ? (
-              <p className="flex items-center gap-2">
-                Status: <StatusBadge status={data.mine.status} />
-              </p>
-            ) : (
-              <p className="text-muted">You are not a member of this team.</p>
-            )}
-            <p className="mt-2 text-muted">Team admins manage the roster and routing settings.</p>
-          </CardBody>
-        </Card>
+        <>
+          <Card className="mb-6" aria-labelledby="you-h">
+            <CardHeader id="you-h" title="Your membership" />
+            <CardBody className="text-sm">
+              {data.mine ? (
+                <p className="flex items-center gap-2">
+                  Status: <StatusBadge status={data.mine.status} />
+                </p>
+              ) : (
+                <p className="text-muted">You are not a member of this team.</p>
+              )}
+              <p className="mt-2 text-muted">Team admins manage the roster and routing settings.</p>
+            </CardBody>
+          </Card>
+          {data.distribution ? <DistributionCard rows={data.distribution} from={from.toISODate() ?? ""} to={to.toISODate() ?? ""} /> : null}
+        </>
       ) : (
         <>
           <Card className="mb-6" aria-labelledby="members-h">
@@ -337,27 +348,7 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
             </Card>
           </div>
 
-          <Card className="mb-6" aria-labelledby="dist-h">
-            <CardHeader
-              id="dist-h"
-              title="Distribution"
-              description="Bookings per current primary host on this team's booking pages, with the no-shows recorded on them."
-            />
-            <CardBody className="space-y-4">
-              <form method="get" className="flex flex-col gap-3 sm:flex-row sm:items-end" aria-label="Distribution date range">
-                <Input label="From" type="date" name="from" defaultValue={from.toISODate() ?? ""} />
-                <Input label="To" type="date" name="to" defaultValue={to.toISODate() ?? ""} />
-                <Button type="submit" variant="secondary">
-                  Update
-                </Button>
-              </form>
-              {data.distribution.length === 0 ? (
-                <p className="text-sm text-muted">No bookings in this range.</p>
-              ) : (
-                <DistributionTable rows={data.distribution} />
-              )}
-            </CardBody>
-          </Card>
+          <DistributionCard rows={data.distribution} from={from.toISODate() ?? ""} to={to.toISODate() ?? ""} />
 
           <Card aria-labelledby="log-h">
             <CardHeader id="log-h" title="Membership log" description="Latest 50 roster changes from Salesforce sync, admins and the system." />
@@ -402,6 +393,28 @@ export default async function TeamPage({ params, searchParams }: { params: Promi
         </>
       )}
     </>
+  );
+}
+
+function DistributionCard({ rows, from, to }: { rows: DistributionRow[]; from: string; to: string }) {
+  return (
+    <Card className="mb-6" aria-labelledby="dist-h">
+      <CardHeader
+        id="dist-h"
+        title="Distribution"
+        description="Bookings per current primary host on this team's booking pages, with the no-shows recorded on them."
+      />
+      <CardBody className="space-y-4">
+        <form method="get" className="flex flex-col gap-3 sm:flex-row sm:items-end" aria-label="Distribution date range">
+          <Input label="From" type="date" name="from" defaultValue={from} />
+          <Input label="To" type="date" name="to" defaultValue={to} />
+          <Button type="submit" variant="secondary">
+            Update
+          </Button>
+        </form>
+        {rows.length === 0 ? <p className="text-sm text-muted">No bookings in this range.</p> : <DistributionTable rows={rows} />}
+      </CardBody>
+    </Card>
   );
 }
 

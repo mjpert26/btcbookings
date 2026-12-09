@@ -187,6 +187,19 @@ describe("Team page Distribution card", () => {
     expect(distribution(await renderTeam(w.team.id))[1]).toEqual(["Ana Lopez", "3", "50%", "0", "1", "1"]);
   });
 
+  it("shows the Distribution card read only to a manager who is not a team admin (spec section 1)", async () => {
+    const w = await world();
+    const html = await teamPageAs(w.mara.id, w.team.id);
+    expect(distribution(html).slice(1)).toEqual([
+      ["Ana Lopez", "3", "50%", "0", "1", "2"],
+      ["Bob Smith", "3", "50%", "1", "0", "0"],
+    ]);
+    // The limited view stays: no roster, team admin list or membership log.
+    expect(html).toContain("Your membership");
+    expect(html).not.toContain("Membership log");
+    expect(html).not.toContain(`id="admins-h"`);
+  });
+
   it("shows no Distribution card to a member who is not a team admin", async () => {
     const w = await world();
     const html = await teamPageAs(w.ana.id, w.team.id);

@@ -29,7 +29,7 @@ test("an agent sees their booking pages as cards they can copy and open", async 
 
   const card = page.getByRole("article", { name: "Intro call" });
   await expect(card.getByText("Personal", { exact: true })).toBeVisible();
-  await expect(card).toContainText("15 min / 30 min · Microsoft Teams");
+  await expect(card).toContainText("15 min / 30 min · Phone call");
   await expect(card.getByText(`${host}/ana-lopez/intro-call`)).toBeVisible();
   const view = card.getByRole("link", { name: /View page/ });
   await expect(view).toHaveAttribute("href", `${APP_BASE}/ana-lopez/intro-call`);

@@ -106,7 +106,7 @@ test.describe("regular user", () => {
     const card = (name: string) => main.getByRole("listitem").filter({ has: page.getByRole("heading", { name }) });
     const origin = new URL(page.url()).origin;
     // Her own page: name, durations and location, with copy buttons and View page as its only link.
-    await expect(card("Intro call")).toContainText("15 min / 30 min · Microsoft Teams");
+    await expect(card("Intro call")).toContainText("15 min / 30 min · Phone call");
     await expect(card("Intro call")).toContainText("Personal");
     await expect(card("Intro call").getByRole("button", { name: "Copy link" })).toBeVisible();
     await expect(card("Intro call").getByRole("button", { name: "Copy Spanish link" })).toBeVisible();

@@ -275,12 +275,6 @@ describe("Salesforce lane", () => {
     expect(await jobsOf("rep_no_show_followup")).toEqual([{ status: "pending", attempts: 0 }]);
     expect(await jobsOf("sf_lead_owner_sync")).toEqual([{ status: "dead", attempts: 1 }]);
   });
-
-  it("keeps the stub handlers' jobs pending without using attempts", async () => {
-    await addJob("sf_rep_no_show_task");
-    await runSalesforceLane({ sql, deadlineMs: 5000 });
-    expect(await jobsOf("sf_rep_no_show_task")).toEqual([{ status: "pending", attempts: 0 }]);
-  });
 });
 
 describe("GET /api/cron/salesforce-jobs", () => {

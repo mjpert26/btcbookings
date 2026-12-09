@@ -46,7 +46,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-const { renderToReadableStream, renderToStaticMarkup } = await import("react-dom/server");
+const { renderToReadableStream } = await import("react-dom/server");
 const { default: BookingDetailPage } = await import("@/app/(app)/bookings/[id]/page");
 const { resyncSalesforceOwnerAction } = await import("@/app/(app)/bookings/[id]/salesforce-owner-actions");
 
@@ -179,8 +179,8 @@ describe("booking page: owner sync lines", () => {
     const admin = await makeUser(sql, { role: "admin" });
     const s = await synced({ status: "updated" });
     await signIn(admin.id);
-    // A synchronous render gets the card without waiting for the owner sync lines.
-    const html = renderToStaticMarkup(await BookingDetailPage({ params: Promise.resolve({ id: s.bookingId }) }));
+    // The card renders even though the owner sync lines load in their own Suspense boundary.
+    const html = await page(s.bookingId);
     expect(html).toContain("Salesforce lead");
   });
 });

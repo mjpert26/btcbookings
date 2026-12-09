@@ -80,6 +80,9 @@ test("an admin filters the past bookings by rep no-show and sees the badges", as
   await noShowSelect(page).selectOption("rep");
   await page.getByRole("button", { name: "Apply" }).click();
   await page.waitForURL(/noShow=rep/);
+  // The filter form submits with GET, a full page load: wait for it to hydrate before the
+  // screenshot, which sets inline styles on inputs that React would report as a mismatch.
+  await page.waitForLoadState("networkidle");
   await expect(row(page, "Rhea Record")).toBeVisible();
   await expect(row(page, "Noel Notify")).toBeVisible();
   await expect(row(page, "Nina Merchant")).toHaveCount(0);

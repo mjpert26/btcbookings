@@ -62,8 +62,8 @@ describe("Team page", () => {
     for (const who of [admin.id, ana.id]) {
       jar.values.clear();
       const html = await renderAs(who, team.id);
-      expect(html).toContain(">/t/funding-advisors/consultation<");
-      expect(html).toContain(">/t/funding-advisors/consultation/es<");
+      expect(html).toContain(">/funding-advisors/consultation<");
+      expect(html).toContain(">/funding-advisors/consultation/es<");
     }
   });
 

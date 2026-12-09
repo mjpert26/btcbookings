@@ -107,9 +107,9 @@ describe("bulk Salesforce settings: selection", () => {
     expect(preview.pages.map((p) => p.eventTypeId).sort()).toEqual([w.anaConsult, w.benConsult, w.rgIntro].sort());
     expect(preview.pages.every((p) => !p.hasSettings)).toBe(true);
     expect(preview.inheriting.map((v) => v.eventTypeId)).toEqual([w.rgIntroEs]);
-    expect(preview.inheriting[0].path).toBe("/t/rgrowth/financing-intro-call-rg/es");
+    expect(preview.inheriting[0].path).toBe("/rgrowth/financing-intro-call-rg/es");
     const rg = preview.pages.find((p) => p.eventTypeId === w.rgIntro)!;
-    expect(rg).toMatchObject({ path: "/t/rgrowth/financing-intro-call-rg", owner: "Team: Renaissance Growth", isVariant: false });
+    expect(rg).toMatchObject({ path: "/rgrowth/financing-intro-call-rg", owner: "Team: Renaissance Growth", isVariant: false });
   });
 
   it("selects personal and team pages, optionally for one owner or team", async () => {

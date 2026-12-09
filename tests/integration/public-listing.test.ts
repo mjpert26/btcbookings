@@ -3,7 +3,7 @@ import { connectTestDb, makeUser, truncateAll } from "../helpers/db";
 import type { Sql } from "@/server/db/client";
 import { listPublicEventTypes } from "@/server/booking/load";
 
-/** Public listing pages (/{user}, /t/{team}): only owners with something listed have one. */
+/** Public listing pages (/{user}, /{team}): only owners with something listed have one. */
 
 let sql: Sql;
 beforeAll(() => {
@@ -49,6 +49,6 @@ describe("listPublicEventTypes", () => {
     await sql`insert into app.event_types (team_id, slug, name, scheduling_mode) values (${team.id}, 'call', 'Call', 'round_robin')`;
     const listing = await listPublicEventTypes(sql, { kind: "team", slug: "imported" }, "en");
     expect(listing?.owner).toMatchObject({ kind: "team", slug: "imported" });
-    expect(listing?.events.map((e) => e.path)).toEqual(["/t/imported/call"]);
+    expect(listing?.events.map((e) => e.path)).toEqual(["/imported/call"]);
   });
 });

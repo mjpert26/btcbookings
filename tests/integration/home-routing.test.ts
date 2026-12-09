@@ -138,8 +138,8 @@ describe("destination resolution", () => {
     const broken = await makeHost(sql, { slug: "broken", calendar: "broken" });
     await makeEvent(sql, { userId: broken.id }, { slug: "15min" });
     const owner = (email: string) => ({ kind: "owner" as const, email, source: "lead" as const });
-    expect(await resolveDestination(sql, owner(broken.email), config, "en")).toEqual({ kind: "new_business", path: "/t/sales-pool/intro", repEmail: null });
-    expect(await resolveDestination(sql, owner(broken.email), config, "es")).toEqual({ kind: "new_business", path: "/t/sales-pool/intro/es", repEmail: null });
+    expect(await resolveDestination(sql, owner(broken.email), config, "en")).toEqual({ kind: "new_business", path: "/sales-pool/intro", repEmail: null });
+    expect(await resolveDestination(sql, owner(broken.email), config, "es")).toEqual({ kind: "new_business", path: "/sales-pool/intro/es", repEmail: null });
 
     const gone = await makeHost(sql, { slug: "gone" });
     await makeEvent(sql, { userId: gone.id }, { slug: "15min" });
@@ -163,15 +163,15 @@ describe("destination resolution", () => {
     let config = await readHomeRouting(sql);
     const renewal = (book: string | null) => ({ kind: "renewal" as const, book, preferredEmails: [] });
 
-    expect(await resolveDestination(sql, renewal("Book 1"), config, "en")).toEqual({ kind: "renewal", path: "/t/renewals-one/renewal", repEmail: null });
-    expect(await resolveDestination(sql, renewal("Book 2"), config, "en")).toEqual({ kind: "renewal", path: "/t/renewals/renewal", repEmail: null });
-    expect(await resolveDestination(sql, renewal(null), config, "en")).toMatchObject({ path: "/t/renewals/renewal" });
+    expect(await resolveDestination(sql, renewal("Book 1"), config, "en")).toEqual({ kind: "renewal", path: "/renewals-one/renewal", repEmail: null });
+    expect(await resolveDestination(sql, renewal("Book 2"), config, "en")).toEqual({ kind: "renewal", path: "/renewals/renewal", repEmail: null });
+    expect(await resolveDestination(sql, renewal(null), config, "en")).toMatchObject({ path: "/renewals/renewal" });
 
     // A paused book page uses the default; no active renewal page sends the visitor to new business.
     await sql`update app.event_types set is_active = false where id = ${book1.id}`;
-    expect(await resolveDestination(sql, renewal("Book 1"), config, "en")).toMatchObject({ kind: "renewal", path: "/t/renewals/renewal" });
+    expect(await resolveDestination(sql, renewal("Book 1"), config, "en")).toMatchObject({ kind: "renewal", path: "/renewals/renewal" });
     await sql`update app.event_types set is_active = false where id = ${def.id}`;
-    expect(await resolveDestination(sql, renewal("Book 1"), config, "en")).toEqual({ kind: "new_business", path: "/t/sales-pool/intro", repEmail: null });
+    expect(await resolveDestination(sql, renewal("Book 1"), config, "en")).toEqual({ kind: "new_business", path: "/sales-pool/intro", repEmail: null });
 
     // Nothing bookable at all.
     await setRouting({});
@@ -197,7 +197,7 @@ describe("destination resolution", () => {
       path: "/rena/30min",
       repEmail: host.email.toLowerCase(),
     });
-    expect(await resolveDestination(sql, renewal([outsider.email]), config, "en")).toEqual({ kind: "renewal", path: "/t/renewals/renewal", repEmail: null });
+    expect(await resolveDestination(sql, renewal([outsider.email]), config, "en")).toEqual({ kind: "renewal", path: "/renewals/renewal", repEmail: null });
 
     // Paused member, a broken calendar, or event-type hosts that exclude the person: the renewal page.
     await sql`update app.team_members set status = 'paused' where user_id = ${host.id}`;
@@ -220,7 +220,7 @@ describe("destination resolution", () => {
     await makeEvent(sql, { userId: host.id }, { slug: "15min" });
     await setRouting({ newBusiness: pool.eventTypeId, excluded: [host.email.toUpperCase()] });
     const excluded = await routeVisitor("visitor@example.com", { locale: "en", lookup: found(ownerData(host.email)) });
-    expect(excluded).toMatchObject({ next: "/t/sales-pool/intro", lookup: "ok", decision: { kind: "new" } });
+    expect(excluded).toMatchObject({ next: "/sales-pool/intro", lookup: "ok", decision: { kind: "new" } });
 
     await setRouting({ newBusiness: pool.eventTypeId, excluded: [] });
     const routed = await routeVisitor("visitor@example.com", { locale: "en", lookup: found(ownerData(host.email)) });
@@ -228,7 +228,7 @@ describe("destination resolution", () => {
 
     // Failures and the daily cap route as new.
     const failed = await routeVisitor("visitor@example.com", { locale: "en", lookup: async () => ({ ok: false, reason: "status_502" }) });
-    expect(failed).toMatchObject({ next: "/t/sales-pool/intro", lookup: "status_502" });
+    expect(failed).toMatchObject({ next: "/sales-pool/intro", lookup: "status_502" });
     let called = false;
     const capped = await routeVisitor("visitor@example.com", {
       locale: "en",
@@ -238,7 +238,7 @@ describe("destination resolution", () => {
         return { ok: false, reason: "x" };
       },
     });
-    expect(capped).toMatchObject({ next: "/t/sales-pool/intro", lookup: "skipped" });
+    expect(capped).toMatchObject({ next: "/sales-pool/intro", lookup: "skipped" });
     expect(called).toBe(false);
   });
 
@@ -291,9 +291,9 @@ describe("POST /api/public/lookup", () => {
     const res = await POST(request({ email: "Visitor@Example.com", turnstileToken: null }));
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
-    expect(await res.json()).toEqual({ next: "/t/sales-pool/intro" });
+    expect(await res.json()).toEqual({ next: "/sales-pool/intro" });
     const es = await POST(request({ email: "visitor@example.com", lang: "es" }));
-    expect(await es.json()).toEqual({ next: "/t/sales-pool/intro/es" });
+    expect(await es.json()).toEqual({ next: "/sales-pool/intro/es" });
 
     await setRouting({});
     const none = await POST(request({ email: "visitor2@example.com" }));
@@ -322,7 +322,7 @@ describe("POST /api/public/lookup", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
       const res = await POST(request({ email: "merchant@example.com" }));
-      expect(await res.json()).toEqual({ next: "/t/sales-pool/intro" });
+      expect(await res.json()).toEqual({ next: "/sales-pool/intro" });
       const logged = warn.mock.calls.map((c) => c.join(" ")).join("\n");
       expect(logged).toContain("status_502");
       expect(logged).not.toContain("merchant@example.com");
@@ -352,7 +352,7 @@ describe("POST /api/public/lookup", () => {
     const windowStart = new Date((nowSec - (nowSec % 86_400)) * 1000);
     await sql`insert into app.rate_limits (key, window_start, count) values ('lookup:global', ${windowStart}, 1000)`;
     const res = await POST(request({ email: "merchant@example.com" }));
-    expect(await res.json()).toEqual({ next: "/t/sales-pool/intro" });
+    expect(await res.json()).toEqual({ next: "/sales-pool/intro" });
     expect(calls).toHaveLength(0);
   });
 

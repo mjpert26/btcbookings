@@ -129,7 +129,7 @@ describe("Booking pages list for agents", () => {
     const html = await listAs(w.users.bob.id);
 
     expect(shown(html)).toEqual(["Funding consultation"]);
-    expect(html).toContain("/t/funding-advisors/consultation");
+    expect(html).toContain("/funding-advisors/consultation");
     expect(html).toContain("Copy Spanish link");
     expectReadOnly(html, "Bob");
     // Bob can read only the bookings he hosts, so the count says so.
@@ -202,7 +202,7 @@ describe("Booking pages list for agents", () => {
     const funding = cardOf(w.pages.fundingPage.id);
     expect(funding).toContain(">Team: Funding Advisors<");
     expect(funding.replace(/<[^>]+>/g, "")).toContain("Round-robin · Text reminders on");
-    expect(funding).toContain(`href="${base}/t/funding-advisors/consultation" target="_blank"`);
+    expect(funding).toContain(`href="${base}/funding-advisors/consultation" target="_blank"`);
   });
 
   it("follows membership changes: an unpaused member sees the pages again", async () => {
@@ -239,7 +239,7 @@ describe("Booking pages list for managers", () => {
     expect(html.match(/\(personal pages\)/g)).toHaveLength(2);
     expect(html).toContain("/ana-lopez/intro-call");
     expect(html).toContain("/carla-diaz/carla-call");
-    expect(html).toContain("/t/spanish-desk/llamada");
+    expect(html).toContain("/spanish-desk/llamada");
     expect(html).toContain("2 upcoming");
     expect(html).not.toContain("upcoming with you");
     expect(html).toContain("Every booking page, by team and owner.");

@@ -159,7 +159,7 @@ describe("GET /api/search", () => {
     const byName = new Map(res.body.pages.map((p) => [p.name, p]));
     // Opening a page from quick search goes to its card on the list: only admins open the editor.
     expect(byName.get("Planning call")).toMatchObject({ id: own, publicPath: `/${await slugOf(agent.id)}/planning-call`, teamName: null, href: `/event-types#page-${own}` });
-    expect(byName.get("Planning Alpha")).toMatchObject({ teamName: "Alpha", publicPath: `/t/${alpha.slug}/planning-alpha` });
+    expect(byName.get("Planning Alpha")).toMatchObject({ teamName: "Alpha", publicPath: `/${alpha.slug}/planning-alpha` });
     const charlie = byName.get("Planning Charlie")!;
     expect(charlie).toMatchObject({ teamName: "Charlie", href: `/event-types#page-${charlie.id}` });
   });

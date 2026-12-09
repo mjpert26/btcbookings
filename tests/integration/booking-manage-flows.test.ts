@@ -153,7 +153,7 @@ describe("Spanish manage flow", () => {
     await sql`insert into app.event_type_hosts (event_type_id, team_member_id) values (${parent.id}, ${team.memberIds[en.id]})`;
     await sql`insert into app.event_type_hosts (event_type_id, team_member_id) values (${child.id}, ${team.memberIds[es.id]})`;
     const ref = { kind: "team" as const, slug: team.slug };
-    const esPath = `/t/${team.slug}/consulta/es`;
+    const esPath = `/${team.slug}/consulta/es`;
 
     const r1 = await createBooking(input(ref, "consulta", futureSlot(2, 15), { language: "es", name: "Ana Ejemplo" }));
     const oldId = await bookingIdOf(r1.token);

@@ -306,35 +306,59 @@ export function formatReport(r: QueryReport): string {
 const idList = (ids: string[]) => ids.map((id) => `'${id}'`).join(", ");
 const chunks = <T>(list: T[], size: number) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, i * size + size));
 
-/** Counts of Leads shared with partner roles, their groups and active partner users (spec 16.3). */
-export async function checkPartnerVisibility(conn: Connection): Promise<string[]> {
-  const ids = (rows: Json[] | null, field = "Id") => (rows ?? []).map((r) => r[field]).filter((v): v is string => typeof v === "string" && /^[A-Za-z0-9]{15,18}$/.test(v));
+class QueryFailed extends Error {}
+
+export type CheckResult = { lines: string[]; failed: boolean };
+
+/**
+ * Counts of Leads shared with partner roles, their groups and active partner users (spec 16.3).
+ * A failed query, follow-up page or count fails the whole check: it is never reported as zero rows.
+ */
+export async function checkPartnerVisibility(conn: Connection): Promise<CheckResult> {
+  const ids = (rows: Json[], field = "Id") => rows.map((r) => r[field]).filter((v): v is string => typeof v === "string" && /^[A-Za-z0-9]{15,18}$/.test(v));
   const select = (name: string, soql: string): SoqlQuery => ({ name, endpoint: "query", soql, show: "shape" });
+  const rowsOf = async (q: SoqlQuery) => {
+    const rows = await allRows(conn, q);
+    if (!rows) throw new QueryFailed(q.name);
+    return rows;
+  };
   const many = async (name: string, values: string[], build: (list: string) => string, field = "Id") => {
     const out: string[] = [];
-    for (const part of chunks(values, 200)) out.push(...ids(await allRows(conn, select(name, build(idList(part)))), field));
+    for (const part of chunks(values, 200)) out.push(...ids(await rowsOf(select(name, build(idList(part)))), field));
     return out;
   };
   const shares = async (values: string[]) => {
     let total = 0;
     for (const part of chunks(values, 200)) {
       const a = await fetchQuery(conn, select("LeadShare", `SELECT COUNT() FROM LeadShare WHERE UserOrGroupId IN (${idList(part)})`));
-      total += typeof a.body?.totalSize === "number" ? a.body.totalSize : NaN;
+      if (typeof a.body?.totalSize !== "number") throw new QueryFailed("LeadShare");
+      total += a.body.totalSize;
     }
     return total;
   };
-  const roles = ids(await allRows(conn, select("partner roles", "SELECT Id FROM UserRole WHERE PortalType = 'Partner'")));
-  const roleGroups = roles.length ? await many("role groups", roles, (l) => `SELECT Id FROM Group WHERE RelatedId IN (${l})`) : [];
-  const publicGroups = roleGroups.length ? await many("public groups", roleGroups, (l) => `SELECT GroupId FROM GroupMember WHERE UserOrGroupId IN (${l})`, "GroupId") : [];
-  const groups = [...new Set([...roleGroups, ...publicGroups])];
-  const groupShares = groups.length ? await shares(groups) : 0;
-  const users = ids(await allRows(conn, select("partner users", "SELECT Id FROM User WHERE IsActive = true AND UserType = 'PowerPartner'")));
-  const userShares = users.length ? await shares(users) : 0;
-  return [
-    `partner visibility: ${roles.length} partner roles, ${roleGroups.length} role groups, ${publicGroups.length} public groups containing them, ${groupShares} LeadShare rows for those groups`,
-    `partner visibility: ${users.length} active partner users, ${userShares} LeadShare rows for them`,
-    "partner visibility: any LeadShare row means the owner decides Q10 before rep no-shows go to notify mode",
-  ];
+  try {
+    const roles = ids(await rowsOf(select("partner roles", "SELECT Id FROM UserRole WHERE PortalType = 'Partner'")));
+    const roleGroups = roles.length ? await many("role groups", roles, (l) => `SELECT Id FROM Group WHERE RelatedId IN (${l})`) : [];
+    const publicGroups = roleGroups.length ? await many("public groups", roleGroups, (l) => `SELECT GroupId FROM GroupMember WHERE UserOrGroupId IN (${l})`, "GroupId") : [];
+    const groups = [...new Set([...roleGroups, ...publicGroups])];
+    const groupShares = groups.length ? await shares(groups) : 0;
+    const users = ids(await rowsOf(select("partner users", "SELECT Id FROM User WHERE IsActive = true AND UserType = 'PowerPartner'")));
+    const userShares = users.length ? await shares(users) : 0;
+    return {
+      failed: false,
+      lines: [
+        `partner visibility: ${roles.length} partner roles, ${roleGroups.length} role groups, ${publicGroups.length} public groups containing them, ${groupShares} LeadShare rows for those groups`,
+        `partner visibility: ${users.length} active partner users, ${userShares} LeadShare rows for them`,
+        "partner visibility: any LeadShare row means the owner decides Q10 before rep no-shows go to notify mode",
+      ],
+    };
+  } catch (err) {
+    if (!(err instanceof QueryFailed)) throw err;
+    return {
+      failed: true,
+      lines: [`partner visibility: query failed (${err.message}); the check did not run, so it says nothing about what partners can see. Fix access and run it again before Q10 is decided`],
+    };
+  }
 }
 
 const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
@@ -344,8 +368,9 @@ const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
  * first, active Standard users, ambiguous is an error) and under Lead Create's plain rule (its
  * Resolve Owner node: active user by Email, first row).
  */
-export async function checkUserMapping(conn: Connection, emails: string[]): Promise<string[]> {
+export async function checkUserMapping(conn: Connection, emails: string[]): Promise<CheckResult> {
   const lines: string[] = [];
+  let failed = false;
   for (const rawEmail of emails) {
     const email = rawEmail.trim().toLowerCase();
     if (!EMAIL.test(email)) {
@@ -371,6 +396,7 @@ export async function checkUserMapping(conn: Connection, emails: string[]): Prom
     const plainRows = await allRows(conn, { name: "plain", endpoint: "query", soql: `SELECT Id, Name FROM User WHERE Email = '${esc(email)}' AND IsActive = true LIMIT 1`, show: "shape" });
     if (!strictRows || !plainRows) {
       lines.push(`${email}: query failed`);
+      failed = true;
       continue;
     }
     let candidates = strictRows.filter((r) => typeof r.Id === "string" && USER_ID.test(r.Id));
@@ -380,7 +406,7 @@ export async function checkUserMapping(conn: Connection, emails: string[]): Prom
     const same = strict === plain || (strict === "not found" && plain === "none");
     lines.push(`${email}: strict ${strict}, Lead Create ${plain}${same ? "" : " (rules differ)"}`);
   }
-  return lines;
+  return { lines, failed };
 }
 
 // ---------------------------------------------------------------------------
@@ -460,8 +486,13 @@ export async function main(argv: string[], env: Record<string, string | undefine
     }
     report(await runQuery(conn, q));
   }
-  if (args.goLive) for (const line of await checkPartnerVisibility(conn)) out(line);
-  if (args.users) for (const line of await checkUserMapping(conn, args.users)) out(line);
+  const checks: CheckResult[] = [];
+  if (args.goLive) checks.push(await checkPartnerVisibility(conn));
+  if (args.users) checks.push(await checkUserMapping(conn, args.users));
+  for (const result of checks) {
+    for (const line of result.lines) out(line);
+    if (result.failed) failed = true;
+  }
   return failed ? 1 : 0;
 }
 

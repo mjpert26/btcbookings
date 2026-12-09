@@ -162,6 +162,62 @@ describe("pre-freeze SOQL script", () => {
     expect(text).toMatch(/partner/i);
   });
 
+  it("reports a failed partner visibility check as failed, never as zero rows", async () => {
+    const run = async (answer: (soql: string, url: URL) => { status: number; body: unknown } | null) => {
+      const calls: URL[] = [];
+      const fetchImpl = (async (input: unknown) => {
+        const url = new URL(String(input));
+        calls.push(url);
+        const soql = url.searchParams.get("q") ?? "";
+        const special = answer(soql, url);
+        const { status, body } = special ?? { status: 200, body: { totalSize: 0, done: true, records: [] } };
+        return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+      }) as unknown as typeof fetch;
+      const out: string[] = [];
+      const code = await main(["--lead", LEAD, "--run", "--go-live"], { SF_INSTANCE_URL: INSTANCE, SF_ACCESS_TOKEN: TOKEN }, (l) => out.push(l), fetchImpl);
+      return { code, text: out.join("\n") };
+    };
+    const partnerLines = (text: string) => text.split("\n").filter((l) => l.startsWith("partner visibility"));
+    const ROLE = "00EHp000000RoleAAA";
+    const GROUP = "00GHp000000GrpAAAA";
+
+    // The UserRole query answers 500.
+    const roleFailed = await run((soql) => (soql.includes("FROM UserRole") ? { status: 500, body: [{ errorCode: "UNKNOWN_EXCEPTION", message: "x" }] } : null));
+    expect(roleFailed.code).toBe(1);
+    expect(partnerLines(roleFailed.text).join("\n")).toMatch(/query failed/);
+    expect(roleFailed.text).not.toMatch(/0 partner roles/);
+    expect(roleFailed.text).not.toContain("NaN");
+
+    // A follow-up page of the Group query fails.
+    const pageFailed = await run((soql, url) => {
+      if (soql.includes("FROM UserRole")) return { status: 200, body: { totalSize: 1, done: true, records: [{ Id: ROLE }] } };
+      if (soql.includes("FROM Group WHERE")) return { status: 200, body: { totalSize: 2, done: false, nextRecordsUrl: "/services/data/v60.0/query/01gNext-2000", records: [{ Id: GROUP }] } };
+      if (url.pathname.endsWith("/01gNext-2000")) return { status: 503, body: [{ errorCode: "SERVER_UNAVAILABLE", message: "x" }] };
+      return null;
+    });
+    expect(pageFailed.code).toBe(1);
+    expect(partnerLines(pageFailed.text).join("\n")).toMatch(/query failed/);
+    expect(pageFailed.text).not.toMatch(/role groups,/);
+
+    // A LeadShare count fails.
+    const shareFailed = await run((soql) => {
+      if (soql.includes("FROM UserRole")) return { status: 200, body: { totalSize: 1, done: true, records: [{ Id: ROLE }] } };
+      if (soql.includes("FROM Group WHERE")) return { status: 200, body: { totalSize: 1, done: true, records: [{ Id: GROUP }] } };
+      if (soql.includes("FROM LeadShare")) return { status: 500, body: [{ errorCode: "UNKNOWN_EXCEPTION", message: "x" }] };
+      return null;
+    });
+    expect(shareFailed.code).toBe(1);
+    expect(partnerLines(shareFailed.text).join("\n")).toMatch(/query failed/);
+    expect(shareFailed.text).not.toContain("NaN");
+
+    // The user mapping check also fails closed.
+    const fetchImpl = fakeApi((soql) => (soql.includes("FROM User WHERE") ? { status: 500, body: [{ errorCode: "UNKNOWN_EXCEPTION", message: "x" }] } : { status: 200, body: { totalSize: 0, done: true, records: [] } })).fetchImpl;
+    const out: string[] = [];
+    const code = await main(["--lead", LEAD, "--run", "--users-list", "one@bigthinkcapital.com"], { SF_INSTANCE_URL: INSTANCE, SF_ACCESS_TOKEN: TOKEN }, (l) => out.push(l), fetchImpl);
+    expect(out.join("\n")).toContain("one@bigthinkcapital.com: query failed");
+    expect(code).toBe(1);
+  });
+
   it("compares the strict and Lead Create rules for a list of BTC users", async () => {
     const api = fakeApi((soql) => {
       const strictRows: Record<string, unknown[]> = {

@@ -141,6 +141,20 @@ host. Everything else (slots, buffers, caps, reminders, Outlook, Salesforce lead
 Slack, webhooks, host swap, no-shows, phone location and required phone) runs unchanged on the
 loaded row.
 
+## REST API and MCP
+
+- Event type summaries report a meeting type with `owner.kind = "shared"`, `owner.id` and `owner.slug` null and `url`
+  null (each person has their own address). Merged personal pages are left out of lists and stay readable by id.
+- Scheduling a booking or listing open times on a meeting type needs `hostUserId`, an assigned person (400 without it,
+  404 when that person's assignment is off or missing).
+
+## Known limits
+
+- A booking made through `/{team}/{person}` is not marked as pinned. When the invitee reschedules it, round-robin runs
+  again and prefers the original host, as for any team booking.
+- There is no screen to re-point a merged page to another meeting type (for consolidating split groups later); it is
+  one `update app.event_types set merged_into_event_type_id = ...` per page.
+
 ## Calendly cutover
 
 Merged rows are excluded from the per-page cutover. Going live for a person or for everyone also

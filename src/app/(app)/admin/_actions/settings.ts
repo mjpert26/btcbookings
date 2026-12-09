@@ -9,6 +9,7 @@ import { MANAGED_KEYS } from "@/server/settings/keys";
 import type { ActionState } from "@/lib/form-state";
 import { fail, ok, str } from "@/server/ui/form";
 import { audited } from "@/server/ui/admin";
+import { OrgCheckForbiddenError, requestOrgCalendarCheck } from "@/server/graph/org-access";
 
 const PATH = "/admin/settings";
 
@@ -62,4 +63,17 @@ export async function testSettingsAction(_prev: ActionState, fd: FormData): Prom
   } catch (err) {
     return settingsError(err);
   }
+}
+
+/** Queues a probe of every active user's mailbox for the Outlook organization connection. */
+export async function checkOrgCalendarAccessAction(): Promise<ActionState> {
+  const user = await requireAdmin();
+  try {
+    await audited(() => requestOrgCalendarCheck(user), user);
+  } catch (err) {
+    if (err instanceof OrgCheckForbiddenError) return fail(err.message);
+    throw err;
+  }
+  revalidatePath(PATH);
+  return ok("Check queued. Every active user's mailbox is checked within a few minutes; reload this page to see the counts.");
 }

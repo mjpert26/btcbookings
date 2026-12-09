@@ -1,5 +1,7 @@
 import "server-only";
-import { service, serviceTx, type Db } from "@/server/db/client";
+import { randomUUID } from "node:crypto";
+import { actorId, service, serviceTx, withUser, type Db, type DbActor } from "@/server/db/client";
+import { writeAudit } from "@/server/audit";
 import { integrationSettings } from "@/server/settings/integrations";
 import { enqueue } from "@/server/jobs/queue";
 import { activatePendingMemberships } from "@/server/auth/login";
@@ -249,4 +251,41 @@ export async function isCalendarConnected(userId: string, db: Db = service()): P
   const orgOn = await outlookOrgConnectionOn();
   const [row] = await db<{ ok: boolean }[]>`select app.calendar_connected(${userId}::uuid, ${orgOn}) as ok`;
   return Boolean(row?.ok);
+}
+
+export class OrgCheckForbiddenError extends Error {
+  constructor() {
+    super("Only admins can check organization calendar access.");
+    this.name = "OrgCheckForbiddenError";
+  }
+}
+
+/**
+ * The "Check organization calendar access" button: queues a probe of every active user's
+ * mailbox and records the request in the audit log, in the same transaction. The admin check
+ * runs under the actor's row-level security first, then again in the service transaction that
+ * enqueues (app_user cannot insert jobs). Returns the job id.
+ */
+export async function requestOrgCalendarCheck(actor: DbActor): Promise<string> {
+  await withUser(actor, async (tx) => {
+    const [r] = await tx<{ ok: boolean }[]>`select app.is_admin() as ok`;
+    if (!r?.ok) throw new OrgCheckForbiddenError();
+  });
+  const userId = actorId(actor);
+  const impersonatorId = typeof actor === "string" ? "" : (actor.impersonator?.id ?? "");
+  return serviceTx(async (tx) => {
+    await tx`select set_config('app.impersonator_id', ${impersonatorId}, true)`;
+    const [me] = await tx<{ ok: boolean }[]>`select (role = 'admin' and is_active) as ok from app.users where id = ${userId}`;
+    if (!me?.ok) throw new OrgCheckForbiddenError();
+    const jobId = await enqueueOrgCalendarCheck(tx, "all", `admin:${randomUUID()}`);
+    if (!jobId) throw new Error("The organization calendar check was not queued");
+    await writeAudit(tx, {
+      actorUserId: userId,
+      action: "settings.org_calendar_check",
+      entityType: "integration_setting",
+      entityId: "OUTLOOK_ORG_CONNECTION",
+      after: { jobId, scope: "all" },
+    });
+    return jobId;
+  });
 }

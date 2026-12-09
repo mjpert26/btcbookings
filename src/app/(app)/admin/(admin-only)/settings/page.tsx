@@ -6,7 +6,7 @@ import { bootstrapStatus, LAST4_MIN_LENGTH, MAX_VALUE_LENGTH, SETTING_GROUPS, ty
 import type { CheckService } from "@/server/settings/checks";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
-import { Badge, type BadgeTone } from "@/components/ui/Badge";
+import { Badge, StatusBadge, type BadgeTone } from "@/components/ui/Badge";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/Table";
 import { Notice } from "@/components/ui/Toast";
 import { ActionForm } from "@/components/ui/Form";
@@ -16,7 +16,8 @@ import { SubmitButton } from "@/components/ui/SubmitButton";
 import { ActionButton } from "@/components/app/ActionButton";
 import { ConfirmAction } from "@/components/app/ConfirmAction";
 import { formatDateTime } from "@/lib/format";
-import { removeSettingAction, saveSettingAction, testSettingsAction } from "../../_actions/settings";
+import { orgConnectionSummary, type OrgConnectionSummary } from "@/server/graph/org-access";
+import { checkOrgCalendarAccessAction, removeSettingAction, saveSettingAction, testSettingsAction } from "../../_actions/settings";
 
 export const metadata: Metadata = { title: "Settings" };
 export const dynamic = "force-dynamic";
@@ -160,9 +161,67 @@ function SettingItem({ s, zone }: { s: SettingView; zone: string }) {
   );
 }
 
+/** Health of the Outlook organization connection. Never shows a token or secret. */
+function OrgConnectionHealth({ h, zone }: { h: OrgConnectionSummary; zone: string }) {
+  const job = h.lastJob;
+  return (
+    <div className="mb-2 rounded-md border border-border p-4">
+      <h3 className="font-semibold text-ink">Health</h3>
+      <dl className="mt-2 text-sm">
+        <Row label="Switch">{h.switchOn ? <Badge tone="success">On</Badge> : <Badge tone="neutral">Off</Badge>}</Row>
+        <Row label="App-only token">
+          {h.token === null ? (
+            <span className="text-muted">Not requested yet</span>
+          ) : h.token.ok ? (
+            <>
+              <Badge tone="success">OK</Badge> <span className="text-xs text-muted">{formatDateTime(h.token.at, zone)}</span>
+            </>
+          ) : (
+            <>
+              <Badge tone="danger">Failed</Badge> <code className="font-mono text-xs">{h.token.code}</code>{" "}
+              <span className="text-xs text-muted">{formatDateTime(h.token.at, zone)}</span>
+            </>
+          )}
+        </Row>
+        {h.tokenRoles ? (
+          <Row label="Tenant-wide app permissions">
+            {h.tokenRoles.length ? (
+              <span className="text-xs">{h.tokenRoles.join(", ")}</span>
+            ) : (
+              <span className="text-xs text-muted">None (expected when access is scoped with Exchange RBAC for Applications)</span>
+            )}
+          </Row>
+        ) : null}
+        <Row label="Mailboxes (active users)">
+          <span className="flex flex-wrap gap-2">
+            <Badge tone="success">{h.counts.ok} accessible</Badge>
+            <Badge tone="warning">{h.counts.denied} denied</Badge>
+            <Badge tone="neutral">{h.counts.unknown} unknown</Badge>
+            <Badge tone="primary">{h.delegated} with their own connection</Badge>
+          </span>
+        </Row>
+        <Row label="Last checked">{h.lastCheckedAt ? formatDateTime(h.lastCheckedAt, zone) : <span className="text-muted">Never</span>}</Row>
+        {job ? (
+          <Row label="Last check job">
+            <StatusBadge status={job.status} /> <span className="text-xs text-muted">{formatDateTime(job.updatedAt, zone)}</span>
+            {job.lastError ? <p className="mt-1 text-xs text-danger">{job.lastError.slice(0, 200)}</p> : null}
+          </Row>
+        ) : null}
+      </dl>
+      {h.switchOn && h.token && !h.token.ok ? (
+        <Notice tone="danger" className="mt-2">
+          The app cannot get an app-only token, so people without their own Outlook connection cannot be booked. Check the client secret of the app
+          registration (ENTRA_CLIENT_SECRET) and its expiry.
+        </Notice>
+      ) : null}
+    </div>
+  );
+}
+
 export default async function AdminSettingsPage() {
   const user = await requireAdmin();
   const settings = await listIntegrationSettings(user);
+  const orgHealth = await orgConnectionSummary();
   const byKey = new Map(settings.map((s) => [s.key, s]));
   const bootstrap = bootstrapStatus();
   const zone = user.timezone;
@@ -195,6 +254,10 @@ export default async function AdminSettingsPage() {
                     <ActionButton action={testSettingsAction} hidden={{ service: test.service }} size="sm" variant="secondary" pendingLabel="Testing…">
                       {test.label}
                     </ActionButton>
+                  ) : group.id === "outlook" ? (
+                    <ActionButton action={checkOrgCalendarAccessAction} size="sm" variant="secondary" pendingLabel="Queuing…">
+                      Check organization calendar access
+                    </ActionButton>
                   ) : null
                 }
               />
@@ -205,6 +268,7 @@ export default async function AdminSettingsPage() {
                     site key, the check is shown but not verified.
                   </Notice>
                 ) : null}
+                {group.id === "outlook" ? <OrgConnectionHealth h={orgHealth} zone={zone} /> : null}
                 <ul className="divide-y divide-border">
                   {group.keys.map((key) => {
                     const s = byKey.get(key);

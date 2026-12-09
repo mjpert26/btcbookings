@@ -163,8 +163,8 @@ export function mapLocation(locations: CalendlyEventType["locations"], language:
     case "physical":
       return { type: "in_person", detail: first.location ?? null, needsPhone: false };
     case undefined:
-      // The editor requires a detail for custom locations.
-      return { type: "custom", detail: NO_LOCATION_DETAIL[language], needsPhone: false };
+      // No location in Calendly: the rep calls the invitee, so the invitee's number is required.
+      return { type: "phone", detail: null, needsPhone: true };
     default:
       return { type: "custom", detail: first?.location ?? first?.additional_info ?? NO_LOCATION_DETAIL[language], needsPhone: false };
   }

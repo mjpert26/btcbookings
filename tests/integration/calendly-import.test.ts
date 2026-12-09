@@ -218,8 +218,8 @@ describe("Calendly import", () => {
     const group = types.find((t) => t.name === "Group Session")!;
     expect(group).toMatchObject({ is_listed: false, import_meta: { active: false, kind: "group" } });
     const es = types.find((t) => t.name.includes("Español"))!;
-    expect(es).toMatchObject({ language: "es", location_type: "custom" });
-    expect(es.location_detail).toContain("asesor");
+    expect(es).toMatchObject({ language: "es", location_type: "phone" });
+    expect(es.location_detail).toBeNull();
 
     const [team] = await sql<{ id: string; slug: string }[]>`select id, slug from app.teams`;
     expect(team.slug).toBe("ripe-funds");

@@ -4,12 +4,12 @@ import { createFakeSlack, type FakeSlack } from "../helpers/slack-fake";
 import type { Sql } from "@/server/db/client";
 import { handleSlackDm } from "@/server/slack/dm-jobs";
 import { createSlackClient, SlackNotConfiguredError } from "@/server/slack/client";
-import { blockNetwork, repWorld, resetSwitches, setSwitches, type RepWorld } from "./rep-no-show-fixtures";
+import { blockNetwork, repWorld, resetSwitches, setMode, setSwitches, type RepWorld } from "./rep-no-show-fixtures";
 
 /**
  * slack_dm_send template rep_no_show (spec 6.4 and 9): sent to the rep of an active notify-mode
- * record whenever the bot token is set (not gated by SLACK_HOST_DMS), in the rep's zone, with no
- * invitee contact details.
+ * record whenever the bot token is set (not gated by SLACK_HOST_DMS) and REP_NO_SHOW_MODE is still
+ * notify when the job runs, in the rep's zone, with no invitee contact details.
  */
 
 let sql: Sql;
@@ -51,7 +51,7 @@ describe("rep_no_show DM", () => {
   it("is sent to the rep in their zone, even with SLACK_HOST_DMS off", async () => {
     const w = await repWorld(sql);
     fake.users.set(w.rep.email.toLowerCase(), "UREP0001");
-    setSwitches({});
+    setMode("notify");
     vi.stubEnv("SLACK_HOST_DMS", "off");
     const id = await repRow(w, "notify");
     const out = await send(w, id);
@@ -65,6 +65,7 @@ describe("rep_no_show DM", () => {
 
   it("is skipped for a cleared record, a record-mode row, another user or an unknown row", async () => {
     const w = await repWorld(sql);
+    setMode("notify");
     fake.users.set(w.rep.email.toLowerCase(), "UREP0001");
     const id = await repRow(w, "notify");
     await sql`update app.booking_no_shows set undone_at = now(), undone_by_role = 'admin' where id = ${id}`;
@@ -80,8 +81,24 @@ describe("rep_no_show DM", () => {
     expect(fake.callsTo("chat.postMessage")).toHaveLength(0);
   });
 
+  it("is skipped once REP_NO_SHOW_MODE is no longer notify when the job runs", async () => {
+    const w = await repWorld(sql);
+    fake.users.set(w.rep.email.toLowerCase(), "UREP0001");
+    const id = await repRow(w, "notify");
+    setMode("record");
+    expect(await send(w, id)).toEqual({ result: { skipped: "mode_not_notify" } });
+    resetSwitches();
+    setMode("off");
+    expect(await send(w, id)).toEqual({ result: { skipped: "mode_not_notify" } });
+    resetSwitches();
+    setSwitches({ REP_NO_SHOW_MODE: "notify" });
+    expect(await send(w, id)).toEqual({ result: { skipped: "mode_not_notify" } });
+    expect(fake.callsTo("chat.postMessage")).toHaveLength(0);
+  });
+
   it("is skipped without a bot token", async () => {
     const w = await repWorld(sql);
+    setMode("notify");
     const id = await repRow(w, "notify");
     const noToken = () => {
       throw new SlackNotConfiguredError();

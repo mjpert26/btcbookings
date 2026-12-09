@@ -7,11 +7,14 @@ import type { SlackDmDeps } from "@/server/slack/dm-jobs";
 import { formatNoticeTime, slackText } from "@/server/slack/booking-notice-text";
 import { deliverSlackDm, skipped, slackClientOrNull } from "@/server/slack/deliver";
 import { slackLink } from "@/server/slack/dm";
+import { launchSwitches } from "@/server/settings/switches";
 
 /**
  * slack_dm_send template rep_no_show: the rep a notify-mode rep no-show counts against (spec
  * 6.4 and 9). Sent whenever the bot token is set, regardless of SLACK_HOST_DMS, and only while
- * the record is active, in notify mode and charged to the recipient. The text names the meeting
+ * the record is active, in notify mode and charged to the recipient, and while REP_NO_SHOW_MODE is
+ * still notify when the job runs (`skipped: mode_not_notify` otherwise), so switching to record or
+ * off stops messages that are already queued. The text names the meeting
  * time in the rep's zone, the page and the invitee's name; never the invitee's email or phone.
  */
 export const repNoShowDmSchema = z.object({ template: z.literal("rep_no_show"), bookingId: z.uuid(), userId: z.uuid(), noShowId: z.uuid() });
@@ -52,6 +55,7 @@ export async function handleRepNoShowDm(
   if (!row) return skipped("not_found");
   if (row.kind !== "rep" || row.mode !== "notify" || row.user_id !== p.userId) return skipped("not_applicable");
   if (row.undone_at) return skipped("cleared");
+  if ((await launchSwitches()).repNoShowMode !== "notify") return skipped("mode_not_notify");
 
   const client = await slackClientOrNull(deps, "slack_dm_send");
   if (!client) return skipped("slack_not_configured");

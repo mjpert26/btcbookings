@@ -35,6 +35,7 @@ test.describe("sidebar", () => {
       "Admin",
       "Users",
       "Time off",
+      "No-shows",
       "Home page routing",
       "Lead routing (ISO)",
       "Import",
@@ -59,7 +60,7 @@ test.describe("sidebar", () => {
     try {
       await signIn(page, token);
       await go(page, "/dashboard");
-      expect(await linkLabels(page)).toEqual([...MAIN, "Teams", "Time off", "Audit log"]);
+      expect(await linkLabels(page)).toEqual([...MAIN, "Teams", "Time off", "No-shows", "Audit log"]);
       expect(await headings(page)).toEqual(["Admin"]);
       await expect(mainNav(page).getByRole("link", { name: "Admin", exact: true })).toHaveCount(0);
       await page.screenshot({ path: path.join(SHOTS, "shell-manager-sidebar.png") });

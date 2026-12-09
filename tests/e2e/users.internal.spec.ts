@@ -126,7 +126,7 @@ test("More actions works with the keyboard", async ({ page }) => {
   const menu = menuOf(page, "Bob Smith");
   await expect(menu).toBeVisible();
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
-  await expect(menu.getByRole("menuitem")).toHaveText(["Add time off", "Make manager", "Make admin", "Deactivate…"]);
+  await expect(menu.getByRole("menuitem")).toHaveText(["Add time off", "Make manager", "Make admin", "Salesforce user…", "Deactivate…"]);
   await expect(menu.getByRole("menuitem", { name: "Add time off" })).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(menu.getByRole("menuitem", { name: "Make manager" })).toBeFocused();
@@ -170,7 +170,7 @@ test("a role change from the menu, and back", async ({ page }) => {
 
   await moreActions(page, "Bob Smith").click();
   const menu = menuOf(page, "Bob Smith");
-  await expect(menu.getByRole("menuitem")).toHaveText(["Add time off", "Make agent", "Make admin", "Deactivate…"]);
+  await expect(menu.getByRole("menuitem")).toHaveText(["Add time off", "Make agent", "Make admin", "Salesforce user…", "Deactivate…"]);
   await menu.getByRole("menuitem", { name: "Make agent" }).click();
   await expect(page.getByText("Bob Smith is now an agent.")).toBeVisible();
   await expect(row(page, "Bob Smith").getByText("Agent", { exact: true })).toBeVisible();
@@ -188,7 +188,7 @@ test("Reactivate is the visible action of an inactive user; Deactivate… in the
   await go(page, "/admin/users");
   // An inactive user's menu has the role changes only: no time off and no Deactivate….
   await moreActions(page, "Ivan Inactive").click();
-  await expect(menuOf(page, "Ivan Inactive").getByRole("menuitem")).toHaveText(["Make manager", "Make admin"]);
+  await expect(menuOf(page, "Ivan Inactive").getByRole("menuitem")).toHaveText(["Make manager", "Make admin", "Salesforce user…"]);
   await page.keyboard.press("Escape");
 
   await row(page, "Ivan Inactive").getByRole("button", { name: "Reactivate Ivan Inactive" }).click();
@@ -279,7 +279,7 @@ test("when a role change takes the row out of the filtered list, focus moves to 
 test("the last admin's menu has no role changes and no Deactivate", async ({ page }) => {
   await go(page, "/admin/users");
   await moreActions(page, "Mike Perticone").click();
-  await expect(menuOf(page, "Mike Perticone").getByRole("menuitem")).toHaveText(["Add time off"]);
+  await expect(menuOf(page, "Mike Perticone").getByRole("menuitem")).toHaveText(["Add time off", "Salesforce user…"]);
   await expect(row(page, "Mike Perticone").getByText("Last admin")).toBeVisible();
 });
 

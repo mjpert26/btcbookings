@@ -1,0 +1,2372 @@
+{
+  "name": "BTC Scheduler - SF Lead Actions",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "btc-scheduler/lead-action",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "4fe3e8f3-5aa7-5437-aa2b-54c549a7d7a9",
+      "name": "Lead Action Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        400
+      ],
+      "webhookId": "f0c7a190-2e6c-5a67-b830-7dce2b61e0fa"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Verifies the HMAC signature over \"<timestamp>.<raw body>\" and validates the request (spec 8.2).\n// Fails closed: a missing raw body, a stale timestamp or a bad signature answers 401; an unset\n// secret answers 503. The validation rules are those of leadActionRequestSchema in the app\n// (src/server/salesforce/lead-actions.ts). Nothing reaches the token broker or Salesforce before\n// they pass. Error answers name fields only, never values.\nconst crypto = require('crypto');\nconst SECRET = $env.BTC_SCHEDULER_N8N_SIGNING_SECRET;\nconst WINDOW_SECONDS = 300;\nconst ACTIONS = ['change_owner', 'lead_status', 'create_task', 'clear_task'];\nconst item = $input.first();\nconst reject = (httpCode, error, action = null, retryable = false) => [{ json: {\n  ok: false, httpCode,\n  response: { status: 'error', action, leadId: null, reason: null, error, retryable, problems: [], replayed: false }\n} }];\n\nif (!SECRET) return reject(503, 'signing secret not configured', null, true);\n\nconst h = item.json.headers || {};\nconst ts = String(h['x-btc-timestamp'] || '');\nconst sig = String(h['x-btc-signature'] || '');\n\nlet raw = null;\ntry {\n  if (item.binary && item.binary.data) {\n    raw = (await this.helpers.getBinaryDataBuffer(0, 'data')).toString('utf8');\n  }\n} catch (e) {\n  raw = null;\n}\nif (raw === null) return reject(401, 'unauthorized');\n\nconst now = Math.floor(Date.now() / 1000);\nif (!/^\\d{9,11}$/.test(ts) || Math.abs(now - Number(ts)) > WINDOW_SECONDS) return reject(401, 'unauthorized');\nconst expected = Buffer.from('sha256=' + crypto.createHmac('sha256', SECRET).update(ts + '.' + raw, 'utf8').digest('hex'));\nconst given = Buffer.from(sig);\nif (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) return reject(401, 'unauthorized');\n\nlet p;\ntry { p = JSON.parse(raw); } catch (e) { return reject(400, 'invalid JSON body'); }\n\n// The same patterns as the app's Zod schema (z.uuid(), z.email(), the Salesforce Id prefixes).\nconst UUID = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/;\nconst EMAIL = /^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$/;\nconst LEAD_ID = /^00Q[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nconst USER_ID = /^005[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nconst TASK_ID = /^00T[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\n// SOQL datetime literals are unquoted, so only this exact form is accepted.\nconst SOQL_DATETIME = /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$/;\nconst ENVELOPE = ['source', 'contract', 'action', 'idempotencyKey', 'bookingId', 'leadId'];\nconst FIELDS = {\n  change_owner: ['newOwner', 'acceptableOwners', 'moveMeetingTask', 'overrideOwnerGuard', 'meeting'],\n  lead_status: ['since', 'rep'],\n  create_task: ['kind', 'owner', 'meeting'],\n  clear_task: ['kind', 'taskId'],\n};\nconst isObject = v => !!v && typeof v === 'object' && !Array.isArray(v);\n\nconst action = isObject(p) && ACTIONS.includes(p.action) ? p.action : null;\nconst problems = [];\nconst bad = path => problems.push(path);\n// Unknown keys are refused, as the app's strict schema does.\nconst onlyKeys = (o, keys, path) => {\n  for (const k of Object.keys(o)) if (!keys.includes(k)) bad(path ? path + '.' + k : k);\n};\nconst userRef = (v, path) => {\n  if (!isObject(v)) return bad(path);\n  onlyKeys(v, ['email', 'sfUserId'], path);\n  if (typeof v.email !== 'string' || v.email.length > 254 || !EMAIL.test(v.email)) bad(path + '.email');\n  if (v.sfUserId !== null && (typeof v.sfUserId !== 'string' || !USER_ID.test(v.sfUserId))) bad(path + '.sfUserId');\n};\nconst meeting = (v, withZone) => {\n  if (!isObject(v)) return bad('meeting');\n  onlyKeys(v, withZone ? ['startUtc', 'endUtc', 'timezone'] : ['startUtc', 'endUtc'], 'meeting');\n  for (const k of ['startUtc', 'endUtc']) if (typeof v[k] !== 'string' || !SOQL_DATETIME.test(v[k])) bad('meeting.' + k);\n  if (withZone) {\n    let zoneOk = typeof v.timezone === 'string' && v.timezone.length >= 1 && v.timezone.length <= 64;\n    // The Task date is formatted in this zone, so it must be a zone this runtime knows.\n    if (zoneOk) { try { new Intl.DateTimeFormat('en-US', { timeZone: v.timezone }); } catch (e) { zoneOk = false; } }\n    if (!zoneOk) bad('meeting.timezone');\n  }\n};\n\nif (!isObject(p)) bad('body');\nelse {\n  if (p.source !== 'btc-scheduler') bad('source');\n  if (p.contract !== 1) bad('contract');\n  if (!action) bad('action');\n  if (typeof p.idempotencyKey !== 'string' || p.idempotencyKey.length < 8 || p.idempotencyKey.length > 200) bad('idempotencyKey');\n  else if (String(h['idempotency-key'] || '') !== p.idempotencyKey) bad('Idempotency-Key header');\n  if (typeof p.bookingId !== 'string' || !UUID.test(p.bookingId)) bad('bookingId');\n  if (typeof p.leadId !== 'string' || !LEAD_ID.test(p.leadId)) bad('leadId');\n  if (action) {\n    onlyKeys(p, ENVELOPE.concat(FIELDS[action]), '');\n    if (action === 'change_owner') {\n      userRef(p.newOwner, 'newOwner');\n      if (!Array.isArray(p.acceptableOwners) || p.acceptableOwners.length < 1 || p.acceptableOwners.length > 20) bad('acceptableOwners');\n      else p.acceptableOwners.forEach((o, i) => userRef(o, 'acceptableOwners.' + i));\n      if (typeof p.moveMeetingTask !== 'boolean') bad('moveMeetingTask');\n      if (typeof p.overrideOwnerGuard !== 'boolean') bad('overrideOwnerGuard');\n      meeting(p.meeting, false);\n    } else if (action === 'lead_status') {\n      if (typeof p.since !== 'string' || !SOQL_DATETIME.test(p.since)) bad('since');\n      userRef(p.rep, 'rep');\n    } else {\n      if (p.kind !== 'rep_no_show') bad('kind');\n      if (action === 'create_task') {\n        userRef(p.owner, 'owner');\n        meeting(p.meeting, true);\n      } else if (typeof p.taskId !== 'string' || !TASK_ID.test(p.taskId)) bad('taskId');\n    }\n  }\n}\nif (problems.length) return reject(400, 'invalid payload: ' + [...new Set(problems)].join(', '), action);\n\n// SOQL string escaping, the same as Lead Create and the Calendly lead flow: backslash first, then\n// the quote. Emails are lower-cased (Salesforce compares them without case). Ids and datetimes\n// are safe by the patterns above.\nconst esc = s => String(s || '').replace(/\\\\/g, '\\\\\\\\').replace(/'/g, \"\\\\'\");\nconst email = ref => esc(ref.email.toLowerCase());\nconst list = values => values.map(v => `'${v}'`).join(', ');\nconst lead = p.leadId;\nconst strictUser = ref => ref.sfUserId\n  // An admin-set override: it must be an active Standard user.\n  ? `SELECT Id, Username FROM User WHERE Id = '${ref.sfUserId}' AND IsActive = true AND UserType = 'Standard'`\n  // By email (spec 3.2): Username or Email, active Standard users only.\n  : `SELECT Id, Username FROM User WHERE (Username = '${email(ref)}' OR Email = '${email(ref)}') AND IsActive = true AND UserType = 'Standard'`;\nconst subjects = {\n  open: `BTC Scheduler: Rep No-Show [${p.bookingId}]`,\n  cleared: `BTC Scheduler: Rep No-Show (cleared) [${p.bookingId}]`,\n};\n\nlet soql;\nif (action === 'change_owner') {\n  const emails = [...new Set(p.acceptableOwners.map(email))];\n  const ids = [...new Set(p.acceptableOwners.map(o => o.sfUserId).filter(Boolean))];\n  soql = {\n    newOwner: strictUser(p.newOwner),\n    // Broad (spec 3.2): any user, active or not, whose Email or Username is a host's email, plus overrides.\n    acceptable: `SELECT Id FROM User WHERE Email IN (${list(emails)}) OR Username IN (${list(emails)})` + (ids.length ? ` OR Id IN (${list(ids)})` : ''),\n    lead: `SELECT Id, IsDeleted, MasterRecordId, IsConverted, OwnerId, Status FROM Lead WHERE Id = '${lead}'`,\n    ownerBack: `SELECT OwnerId FROM Lead WHERE Id = '${lead}'`,\n  };\n} else if (action === 'lead_status') {\n  soql = {\n    lead: 'SELECT Id, IsDeleted, MasterRecordId, IsConverted, OwnerId, Status, csbs__Status_Detail__c, Meeting_booked_time__c, Meeting_No_Show_Date_Time__c, '\n      + `Last_Status_Change_Date_Time__c, Last_Status_Detail_Change__c FROM Lead WHERE Id = '${lead}'`,\n    // CreatedBy is polymorphic on LeadHistory: its UserType is read with TYPEOF (verified 2026-12-08).\n    history: 'SELECT Field, DataType, OldValue, NewValue, CreatedDate, CreatedById, TYPEOF CreatedBy WHEN User THEN UserType END FROM LeadHistory '\n      + `WHERE LeadId = '${lead}' AND Field IN ('Status', 'csbs__Status_Detail__c', 'leadConverted', 'Owner') AND CreatedDate >= ${p.since} `\n      + 'ORDER BY CreatedDate ASC LIMIT 200',\n    // Any user, active or not, plus the override Id.\n    rep: `SELECT Id FROM User WHERE Email = '${email(p.rep)}' OR Username = '${email(p.rep)}'` + (p.rep.sfUserId ? ` OR Id = '${p.rep.sfUserId}'` : ''),\n  };\n} else if (action === 'create_task') {\n  soql = {\n    owner: strictUser(p.owner),\n    lead: `SELECT Id, IsDeleted, IsConverted FROM Lead WHERE Id = '${lead}'`,\n    // Survives a lost Redis record; filterable fields only (Description cannot be filtered).\n    taskGuard: `SELECT Id, Subject FROM Task WHERE WhoId = '${lead}' AND Subject IN ('${esc(subjects.open)}', '${esc(subjects.cleared)}') LIMIT 1`,\n  };\n} else {\n  soql = { task: `SELECT Id, Subject, Description FROM Task WHERE Id = '${p.taskId}'` };\n}\n\nreturn [{ json: {\n  ok: true,\n  action,\n  write: action !== 'lead_status',\n  bookingId: p.bookingId,\n  leadId: lead,\n  redisKey: 'btc-scheduler:lead-action:' + p.idempotencyKey,\n  inflightKey: 'btc-scheduler:lead-action:inflight:' + p.idempotencyKey,\n  sf_base: 'https://bigthink.my.salesforce.com/services/data/v60.0',\n  soql,\n  ...(action === 'create_task' || action === 'clear_task' ? { subjects } : {}),\n  payload: p\n} }];\n"
+      },
+      "id": "1ede4c28-5e56-5a5d-a98c-790448baeae2",
+      "name": "Verify Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b39bd72c-0690-564f-95cb-8bf166383cde",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "698f523c-6ea2-5c38-ad3a-1e19f6bf2a01",
+      "name": "Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bce84006-0951-5e9a-beac-f6aa6a881f92",
+              "leftValue": "={{ $('Verify Signature').first().json.write === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "955a5612-1bc3-5831-88d1-805dd5c9a922",
+      "name": "Write Action?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "propertyName": "cached",
+        "key": "={{ $('Verify Signature').first().json.redisKey }}",
+        "keyType": "automatic",
+        "options": {}
+      },
+      "id": "9bfedc62-1452-5920-b886-a39c59973caa",
+      "name": "Idempotency Lookup",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        880,
+        200
+      ],
+      "credentials": {
+        "redis": {
+          "id": "4i3m00SkLAc8SzwE",
+          "name": "api n8n redis"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d9a2a1e4-eb31-5f96-b3e5-e5223e24636d",
+              "leftValue": "={{ (() => { try { const raw = $json.cached; const c = typeof raw === 'string' ? JSON.parse(raw) : raw; return !!c && typeof c === 'object' && !Array.isArray(c) && typeof c.status === 'string' && c.action === $('Verify Signature').first().json.action; } catch (e) { return false; } })() }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "cc4a0904-e14a-5add-857f-d5f431fce8f5",
+      "name": "Already Processed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// A final outcome is stored for this idempotency key (Already Processed? checked that it parses\n// and belongs to this action): answer with it, without calling the broker or Salesforce.\n// Only final outcomes are stored (spec 8.2), so a replay is always HTTP 200.\nconst raw = $('Idempotency Lookup').first().json.cached;\nconst stored = typeof raw === 'string' ? JSON.parse(raw) : raw;\nreturn [{ json: { httpCode: 200, response: { ...stored, replayed: true } } }];\n"
+      },
+      "id": "fc80508f-43d0-5e69-ae88-fbae60ae6834",
+      "name": "Replay Stored Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "incr",
+        "key": "={{ $('Verify Signature').first().json.inflightKey }}",
+        "expire": true,
+        "ttl": 120
+      },
+      "id": "e2eca35c-d44e-5c64-951c-9ddb4a487ad9",
+      "name": "Claim In Flight",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        200
+      ],
+      "credentials": {
+        "redis": {
+          "id": "4i3m00SkLAc8SzwE",
+          "name": "api n8n redis"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "dc6072f1-5d84-5fc7-98ba-a76c283ac8c8",
+              "leftValue": "={{ (() => { const n = $json[$('Verify Signature').first().json.inflightKey]; return n !== undefined && n !== null && Number(n) > 1; })() }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "cfaf1239-9a44-55cb-8a78-895fba58d159",
+      "name": "In Flight?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Another request with this idempotency key is still running (spec 8.2): answer 503 so the app\n// retries later. This request never claimed the key, so it does not release it.\nconst v = $('Verify Signature').first().json;\nreturn [{ json: { httpCode: 503, response: {\n  status: 'error', action: v.action, leadId: v.leadId, reason: null, error: 'in_flight', retryable: true, problems: [], replayed: false\n} } }];\n"
+      },
+      "id": "1f44a91c-ff79-541f-aa63-1c980ece6670",
+      "name": "Answer In Flight",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "7wen5ULQg7DBlCvC",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {}
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "3afcc21e-99f0-5edc-8907-0f7f08232d59",
+      "name": "Get SF Token",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1760,
+        400
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "19a12967-938f-528f-9bd9-3754c293e4be",
+              "leftValue": "={{ typeof $json.access_token === 'string' && $json.access_token.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "f48cfa05-2b2a-5cf2-b9c8-ffa0445aa26c",
+      "name": "Token OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The token broker gave no access token: nothing was sent to Salesforce; the app retries.\nreturn [{ json: { response: { status: 'error', error: 'Salesforce token unavailable', retryable: true }, store: false } }];\n"
+      },
+      "id": "9c47c90a-3b61-5526-a850-8c234acffade",
+      "name": "Token Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        1800
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "f715f093-98d6-5ded-a10a-2aabcec5fa2d",
+                    "leftValue": "={{ $('Verify Signature').first().json.action }}",
+                    "rightValue": "change_owner",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "change_owner"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "29298a91-bad5-572f-83ff-4fd2331bec5e",
+                    "leftValue": "={{ $('Verify Signature').first().json.action }}",
+                    "rightValue": "lead_status",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "lead_status"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "3d683c4f-87c8-5870-bf49-18cafa5450fc",
+                    "leftValue": "={{ $('Verify Signature').first().json.action }}",
+                    "rightValue": "create_task",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "create_task"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "caba930a-52f3-574a-8a7b-d0739f80239c",
+                    "leftValue": "={{ $('Verify Signature').first().json.action }}",
+                    "rightValue": "clear_task",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "clear_task"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "632643a7-4242-5238-a420-c3ed158cf5b2",
+      "name": "Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2200,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.newOwner) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "22250636-15d7-5d92-84b0-00ed2c15900b",
+      "name": "Find New Owner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2420,
+        0
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.acceptable) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "e6ee3915-105e-5685-8bd7-bb112a474f35",
+      "name": "Find Acceptable Owners",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2640,
+        0
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/queryAll?q={{ encodeURIComponent($('Verify Signature').first().json.soql.lead) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "713079d7-ab76-5781-9f92-1f08c2663f36",
+      "name": "Read Lead For Owner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2860,
+        0
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// change_owner (spec 3.2, 3.4, 3.6 and 8.3), checks in the spec's order: the new owner\n// (strict mapping), the parking owner, the acceptable owners (broad mapping), the Lead (deleted,\n// merged, converted, Hot Lead) and the owner guard. next: 'patch' (change the owner), 'tasks'\n// (already the new owner: only the Task move and the read-back) or 'done' (skip or error).\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst v = $('Verify Signature').first().json;\nconst p = v.payload;\n// A parking owner two Salesforce flows re-route from: never set as owner.\nconst PARKING_OWNER_ID = '005Hp00000j5OGEIA2';\n// The n8n integration user: a Lead it owns may change owner.\nconst INTEGRATION_OWNER_ID = '005Vy00000TpHNtIAN';\nconst USER_ID = /^005[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nconst OWNER_ID = /^00[5G][A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nconst ownerId = value => (typeof value === 'string' && OWNER_ID.test(value) ? value : null);\nconst done = (response, store = false, extra = {}) => [{ json: { next: 'done', response: {\n  previousOwnerId: null, ownerId: null, ownerApplied: null, taskMoved: 0, ...extra, ...response\n}, store } }];\nconst fail = f => done({ status: 'error', error: f.error, retryable: f.retryable });\nconst skip = (reason, store = false, extra = {}) => done({ status: 'skipped', reason }, store, extra);\n\n// 1. The new owner: one active Standard user by Username or Email (or the override Id).\nconst found = queryRows($('Find New Owner').first().json, 'New owner lookup failed');\nif (found.fail) return fail(found.fail);\nlet candidates = found.rows.filter(r => typeof r.Id === 'string' && USER_ID.test(r.Id));\nif (candidates.length > 1) {\n  const email = p.newOwner.email.toLowerCase();\n  candidates = candidates.filter(r => typeof r.Username === 'string' && r.Username.toLowerCase() === email);\n  if (candidates.length !== 1) return skip('owner_ambiguous');\n}\nif (candidates.length === 0) return skip('owner_not_found');\nconst newOwnerId = candidates[0].Id;\nif (sameId(newOwnerId, PARKING_OWNER_ID)) return skip('parking_owner');\n\n// 2. Everyone who has been a host of the booking (any user with a host's email, active or not,\n// plus override Ids), and the new owner.\nconst acceptable = queryRows($('Find Acceptable Owners').first().json, 'Acceptable owner lookup failed');\nif (acceptable.fail) return fail(acceptable.fail);\nconst acceptableIds = acceptable.rows.map(r => r.Id).filter(id => typeof id === 'string' && USER_ID.test(id));\n\n// 3. The Lead, deleted ones included (queryAll).\nconst read = queryRows($('Read Lead For Owner').first().json, 'Lead read failed');\nif (read.fail) return fail(read.fail);\nconst rec = read.rows[0];\nif (!rec || rec.IsDeleted === true) {\n  const merged = !!rec && typeof rec.MasterRecordId === 'string' && rec.MasterRecordId.length > 0;\n  return skip(merged ? 'lead_merged' : 'lead_not_found', true);\n}\nconst current = ownerId(rec.OwnerId);\nconst owners = { previousOwnerId: current, ownerId: current };\nif (rec.IsConverted === true) return skip('converted_lead', true, owners);\n// A swap never moves a Hot Lead between reps (spec 3.4).\nif (rec.Status === 'Hot Lead') return skip('hot_lead', false, owners);\n\n// 4. The guard (A9): the current owner is an earlier host, a queue or the integration user.\n// overrideOwnerGuard (an admin re-sync, spec 3.6) skips this check and nothing else.\nconst known = id => acceptableIds.some(a => sameId(a, id)) || sameId(id, newOwnerId);\nconst guardOk = !!current && (known(current) || current.startsWith('00G') || sameId(current, INTEGRATION_OWNER_ID));\nif (!guardOk && p.overrideOwnerGuard !== true) return skip('owner_changed_elsewhere', false, owners);\n\n// 5. The open \"Meeting Booked\" Tasks of this meeting owned by an acceptable owner (with the\n// override, also the Lead's current owner) move to the new owner.\nconst taskOwners = [];\nfor (const id of acceptableIds.concat(p.overrideOwnerGuard === true && current && USER_ID.test(current) ? [current] : [])) {\n  if (!sameId(id, newOwnerId) && !taskOwners.some(t => sameId(t, id))) taskOwners.push(id);\n}\nconst moveTask = p.moveMeetingTask === true && taskOwners.length > 0;\nconst taskSoql = moveTask\n  ? `SELECT Id, OwnerId FROM Task WHERE WhoId = '${rec.Id}' AND Subject = 'Meeting Booked' AND IsClosed = false `\n    + `AND rcsfl__call_start_time__c = ${p.meeting.startUtc} AND OwnerId IN (${taskOwners.map(id => `'${id}'`).join(', ')}) `\n    + `AND OwnerId != '${newOwnerId}' LIMIT 200`\n  : null;\n\nreturn [{ json: {\n  next: sameId(current, newOwnerId) ? 'tasks' : 'patch',\n  leadId: rec.Id,\n  newOwnerId,\n  previousOwnerId: current,\n  moveTask,\n  taskSoql\n} }];\n"
+      },
+      "id": "09694b2e-b734-5c46-bb32-c48d9fff82a5",
+      "name": "Decide Owner Change",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "995833bc-3348-5735-bbab-c4d48aee421c",
+              "leftValue": "={{ $json.next === 'patch' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "454f7881-db9e-529a-a3db-198412a92c77",
+      "name": "Owner Patch Needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/sobjects/Lead/{{ $('Decide Owner Change').first().json.leadId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Sforce-Auto-Assign",
+              "value": "FALSE"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ OwnerId: $('Decide Owner Change').first().json.newOwnerId }) }}"
+      },
+      "id": "3b702e12-c6bb-5bcc-b888-a0f534640be1",
+      "name": "Patch Lead Owner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        3520,
+        -100
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The owner PATCH. A Lead converted or deleted since the read is skipped like one found so;\n// any other failure is an error, and nothing else is written.\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst d = $('Decide Owner Change').first().json;\nconst e = sfError($('Patch Lead Owner').first().json, 'Owner change failed');\nconst owners = { previousOwnerId: d.previousOwnerId, ownerId: d.previousOwnerId, ownerApplied: null, taskMoved: 0 };\nif (e && e.code === 'CANNOT_UPDATE_CONVERTED_LEAD') return [{ json: { next: 'done', response: { status: 'skipped', reason: 'converted_lead', ...owners }, store: true } }];\nif (e && e.code === 'ENTITY_IS_DELETED') return [{ json: { next: 'done', response: { status: 'skipped', reason: 'lead_not_found', ...owners }, store: true } }];\nif (e) return [{ json: { next: 'done', response: { status: 'error', error: e.error, retryable: e.retryable, ...owners }, store: false } }];\nreturn [{ json: { next: 'tasks' } }];\n"
+      },
+      "id": "50782300-5adc-5646-ba7d-d870249ab9bd",
+      "name": "Check Owner Patch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "037ff323-2d1e-5922-82d2-01045411d6f0",
+              "leftValue": "={{ $json.next === 'tasks' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "ba56aa02-16d5-50e7-9c8c-febfc946efc4",
+      "name": "Continue Owner Change?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8d928e2b-b089-555f-9f17-2488247c8e69",
+              "leftValue": "={{ $('Decide Owner Change').first().json.moveTask === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "a3a61cd7-bda6-543c-98ed-77b59ab974ca",
+      "name": "Move Meeting Task?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4180,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Decide Owner Change').first().json.taskSoql) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "fdfbf122-3b32-509a-a095-f6016ef11a8c",
+      "name": "Find Meeting Tasks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        4400,
+        -100
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The Task updates for the sObject Collections PATCH (up to 200 records, allOrNone false).\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst d = $('Decide Owner Change').first().json;\nconst found = queryRows($('Find Meeting Tasks').first().json, 'Meeting Booked Task lookup failed');\nif (found.fail) return [{ json: { problem: found.fail.error, records: [] } }];\nconst records = found.rows\n  .filter(t => typeof t.Id === 'string' && /^00T[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/.test(t.Id))\n  .map(t => ({ attributes: { type: 'Task' }, id: t.Id, OwnerId: d.newOwnerId }));\nreturn [{ json: { problem: null, records } }];\n"
+      },
+      "id": "3fda999c-8948-5dd3-82f5-606588740bfd",
+      "name": "Build Task Moves",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4620,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b7285939-2ec4-5457-baa9-b19506be6c42",
+              "leftValue": "={{ $json.records.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "6002a31e-2804-5802-b43d-01cfde8edd47",
+      "name": "Tasks To Move?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4840,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/composite/sobjects",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Sforce-Auto-Assign",
+              "value": "FALSE"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ allOrNone: false, records: $('Build Task Moves').first().json.records }) }}"
+      },
+      "id": "22a95395-5017-5f74-8fab-891582de5f9a",
+      "name": "Move Meeting Tasks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        5060,
+        -200
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.ownerBack) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "fe8691c4-ece1-543f-a684-92c410458d2e",
+      "name": "Read Owner Back",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        5060,
+        0
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The change_owner result. updated and unchanged are stored as final outcomes only when the\n// Task move and the read-back worked: otherwise a retry with the same key completes them\n// (the Lead is then already with the new owner: unchanged, and the Task moves).\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst d = $('Decide Owner Change').first().json;\nconst ran = n => { try { return $(n).first().json; } catch (e) { return null; } };\nconst OWNER_ID = /^00[5G][A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nif (d.next === 'done') return [{ json: { response: d.response, store: d.store === true } }];\nconst checked = ran('Check Owner Patch');\nif (d.next === 'patch' && checked && checked.next === 'done') return [{ json: { response: checked.response, store: checked.store === true } }];\n\nconst problems = [];\nlet taskMoved = 0;\nconst moves = ran('Build Task Moves');\nif (moves && moves.problem) problems.push(moves.problem);\nelse if (moves && moves.records.length) {\n  const r = ran('Move Meeting Tasks');\n  const e = sfError(r, 'Meeting Booked Task move failed');\n  if (e) problems.push(e.error);\n  else if (!Array.isArray(r.body)) problems.push('Meeting Booked Task move failed: MALFORMED');\n  else {\n    taskMoved = r.body.filter(x => x && x.success === true).length;\n    const failed = r.body.find(x => !x || x.success !== true);\n    if (failed || r.body.length < moves.records.length) {\n      const code = failed && Array.isArray(failed.errors) && failed.errors[0] && /^[A-Z_]{1,80}$/.test(String(failed.errors[0].statusCode))\n        ? failed.errors[0].statusCode : 'UNKNOWN';\n      problems.push('Meeting Booked Task move failed: ' + code);\n    }\n  }\n}\n\nlet ownerId = null;\nlet ownerApplied = null;\nconst back = queryRows(ran('Read Owner Back'), 'Owner read-back failed');\nif (back.fail) problems.push(back.fail.error);\nelse if (!back.rows[0]) problems.push('Owner read-back failed: NOT_FOUND');\nelse {\n  ownerId = typeof back.rows[0].OwnerId === 'string' && OWNER_ID.test(back.rows[0].OwnerId) ? back.rows[0].OwnerId : null;\n  // false: a Salesforce flow re-routed the Lead after the update.\n  ownerApplied = sameId(ownerId, d.newOwnerId);\n}\nreturn [{ json: { response: {\n  status: d.next === 'patch' ? 'updated' : 'unchanged',\n  leadId: d.leadId,\n  previousOwnerId: d.previousOwnerId,\n  ownerId,\n  ownerApplied,\n  taskMoved,\n  problems\n}, store: problems.length === 0 } }];\n"
+      },
+      "id": "3fbaaf7d-b6a9-5756-b8a9-ad3d601c42a3",
+      "name": "Change Owner Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5060,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/queryAll?q={{ encodeURIComponent($('Verify Signature').first().json.soql.lead) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "88d71b9c-2668-5f9e-b802-8057fe61671a",
+      "name": "Read Lead Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2420,
+        600
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.history) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "f7ac5f82-2576-535d-97bd-4b14f826cf04",
+      "name": "Read Lead History",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2640,
+        600
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.rep) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "fbaf1029-1ff3-5f3a-90a7-4ff19c00a64c",
+      "name": "Find Rep Users",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2860,
+        600
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bbf67720-a78b-5977-80d2-e2ec4797f620",
+              "leftValue": "={{ (() => { const r = $('Read Lead Status').first().json; const s = Number(r && r.statusCode); return !!r && !r.error && s >= 200 && s < 300 && !!r.body && Array.isArray(r.body.records) && r.body.records.length > 0; })() }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "8a5a175f-0923-580b-b546-5e6f5fc08126",
+      "name": "Count Other Records?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3080,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Input of \"BTC Scheduler - SF Lead Contact Count\": the Lead and the broker's token. The\n// sub-workflow reads the merchant's email and returns counts only.\nreturn [{ json: {\n  leadId: $('Verify Signature').first().json.leadId,\n  token: $('Get SF Token').first().json.access_token\n} }];\n"
+      },
+      "id": "a36589df-cc32-510a-a3ed-4a5bfc28e012",
+      "name": "Build Count Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_SF_LEAD_CONTACT_COUNT_ID",
+          "mode": "id",
+          "cachedResultName": "BTC Scheduler - SF Lead Contact Count"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {}
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "410ad9a6-0dea-5b81-89a1-f390987eef5a",
+      "name": "Count Other Records",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        3520,
+        500
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// lead_status (spec 8.4, amendment 4). Read-only; Ids, picklist values, UTC times and counts\n// only. A value Salesforce answered in an unexpected form is passed on unchanged (the app reads\n// it as malformed), and the history is marked truncated with the field named in problems, so\n// a doubtful answer is never read as \"no activity\".\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst v = $('Verify Signature').first().json;\n// The n8n integration user and the Merchant Portal Integration Admin user.\nconst INTEGRATION_USER_IDS = ['005Vy00000TpHNtIAN', '005Vy00000a8wLRIAY'];\nconst SF_DATETIME = /^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?)(Z|[+-]\\d{2}:?\\d{2})$/;\nconst OWNER_ID = /^00[5G][A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nconst USER_ID = /^005[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nconst ran = n => { try { return $(n).first().json; } catch (e) { return null; } };\nconst fail = f => [{ json: { response: { status: 'error', error: f.error, retryable: f.retryable }, store: false } }];\n\nconst lead = queryRows(ran('Read Lead Status'), 'Lead read failed');\nif (lead.fail) return fail(lead.fail);\nconst rec = lead.rows[0];\nif (!rec) {\n  return [{ json: { response: {\n    status: 'not_found', leadId: v.leadId, lead: null, rep: { resolved: false, userIds: [] }, owner: { atStart: null, now: null },\n    otherRecords: null, changes: [], truncated: false\n  }, store: false } }];\n}\nconst hist = queryRows(ran('Read Lead History'), 'Lead history read failed');\nif (hist.fail) return fail(hist.fail);\nconst reps = queryRows(ran('Find Rep Users'), 'Rep lookup failed');\nif (reps.fail) return fail(reps.fail);\nconst counts = ran('Count Other Records');\nlet otherRecords;\nif (counts && Number.isInteger(counts.openLeads) && Number.isInteger(counts.contacts) && counts.openLeads >= 0 && counts.contacts >= 0) {\n  otherRecords = { openLeads: counts.openLeads, contacts: counts.contacts };\n} else if (counts && typeof counts.error === 'string' && typeof counts.retryable === 'boolean') {\n  // The sub-workflow's own answer: error codes only.\n  return fail({ error: counts.error, retryable: counts.retryable });\n} else {\n  return fail({ error: 'Contact count sub-workflow failed', retryable: true });\n}\n\nconst malformed = new Set();\nconst time = (value, field) => {\n  if (value === null || value === undefined) return null;\n  const m = typeof value === 'string' ? SF_DATETIME.exec(value) : null;\n  const ms = m ? Date.parse(m[1] + (m[2] === 'Z' ? 'Z' : m[2].replace(/^([+-]\\d{2}):?(\\d{2})$/, '$1:$2'))) : NaN;\n  if (!Number.isFinite(ms)) { malformed.add(field); return value; }\n  return new Date(ms).toISOString().replace(/\\.\\d{3}Z$/, 'Z');\n};\nconst flag = (value, field) => {\n  if (typeof value === 'boolean') return value;\n  malformed.add(field);\n  return value === undefined ? null : value;\n};\nconst text = value => (typeof value === 'string' ? value : null);\nconst historyValue = value => (['string', 'boolean', 'number'].includes(typeof value) ? value : null);\nconst ownerId = value => (typeof value === 'string' && OWNER_ID.test(value) ? value : null);\n\nconst changes = [];\nlet atStart;\nfor (const h of hist.rows) {\n  // Owner changes come as two rows: Ids (EntityId) and names (Text). Only the Ids are kept.\n  if (h.Field === 'Owner' && h.DataType !== 'EntityId') continue;\n  const userType = h.CreatedBy && typeof h.CreatedBy === 'object' ? h.CreatedBy.UserType : undefined;\n  const integration = INTEGRATION_USER_IDS.some(id => sameId(id, h.CreatedById)) || userType === 'AutomatedProcess';\n  if (h.Field === 'Owner' && atStart === undefined) atStart = ownerId(h.OldValue);\n  changes.push({\n    field: String(h.Field),\n    at: time(h.CreatedDate, 'changes'),\n    actor: integration ? 'integration' : 'user',\n    oldValue: historyValue(h.OldValue),\n    newValue: historyValue(h.NewValue)\n  });\n}\n\nconst isDeleted = flag(rec.IsDeleted, 'lead.isDeleted');\nconst leadOut = {\n  isDeleted,\n  merged: isDeleted === true && typeof rec.MasterRecordId === 'string' && rec.MasterRecordId.length > 0,\n  isConverted: flag(rec.IsConverted, 'lead.isConverted'),\n  status: text(rec.Status),\n  statusDetail: text(rec.csbs__Status_Detail__c),\n  meetingBookedTime: time(rec.Meeting_booked_time__c, 'lead.meetingBookedTime'),\n  noShowStampedAt: time(rec.Meeting_No_Show_Date_Time__c, 'lead.noShowStampedAt'),\n  lastStatusChangeAt: time(rec.Last_Status_Change_Date_Time__c, 'lead.lastStatusChangeAt'),\n  lastStatusDetailChangeAt: time(rec.Last_Status_Detail_Change__c, 'lead.lastStatusDetailChangeAt')\n};\n\nconst problems = [];\nconst overflow = hist.rows.length >= 200 || !hist.done;\nif (overflow) problems.push('LeadHistory has more rows than one answer holds');\nif (malformed.size) problems.push('Salesforce answered malformed values: ' + [...malformed].join(', '));\nconst userIds = [...new Set(reps.rows.map(r => r.Id).filter(id => typeof id === 'string' && USER_ID.test(id)))];\n\nreturn [{ json: { response: {\n  status: 'ok',\n  leadId: typeof rec.Id === 'string' ? rec.Id : v.leadId,\n  lead: leadOut,\n  rep: { resolved: userIds.length > 0, userIds },\n  // The owner just before the first owner change since the start, else the current owner.\n  owner: { atStart: atStart === undefined ? ownerId(rec.OwnerId) : atStart, now: ownerId(rec.OwnerId) },\n  otherRecords,\n  changes,\n  truncated: overflow || malformed.size > 0,\n  problems\n}, store: false } }];\n"
+      },
+      "id": "2f572f8a-2bff-53d0-b640-15fd09ce5a1e",
+      "name": "Lead Status Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.owner) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "ee949083-3a28-52d4-b5a8-ae9bc50c825a",
+      "name": "Find Task Owner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2420,
+        1000
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/queryAll?q={{ encodeURIComponent($('Verify Signature').first().json.soql.lead) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "f0a005af-81a0-5860-b2ff-a019ac3c1eb5",
+      "name": "Read Lead For Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2640,
+        1000
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.taskGuard) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "111c0e2f-8575-569f-a5b3-22ced819b2f5",
+      "name": "Find Existing Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2860,
+        1000
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// create_task (spec 8.5). n8n builds the Task from fixed text; the caller sends no free text.\n// The Lead must exist (a Task is never attached to a Contact or Opportunity), a converted Lead\n// gets no new Task, and the guard on Subject finds this booking's Task even when the Redis record is\n// gone. The owner is the rep when exactly one active Standard user matches (or the override);\n// otherwise it is left to the integration user and problems says why.\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst v = $('Verify Signature').first().json;\nconst p = v.payload;\nconst USER_ID = /^005[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/;\nconst done = (response, store = false) => [{ json: { next: 'done', response: { taskId: null, cleared: false, ...response }, store } }];\nconst fail = f => done({ status: 'error', error: f.error, retryable: f.retryable });\n\nconst found = queryRows($('Find Task Owner').first().json, 'Task owner lookup failed');\nif (found.fail) return fail(found.fail);\nconst problems = [];\nlet candidates = found.rows.filter(r => typeof r.Id === 'string' && USER_ID.test(r.Id));\nif (candidates.length > 1) {\n  const email = p.owner.email.toLowerCase();\n  candidates = candidates.filter(r => typeof r.Username === 'string' && r.Username.toLowerCase() === email);\n  if (candidates.length !== 1) { problems.push('owner_ambiguous'); candidates = []; }\n} else if (candidates.length === 0) problems.push('owner_not_found');\nconst ownerId = candidates.length === 1 ? candidates[0].Id : null;\n\nconst read = queryRows($('Read Lead For Task').first().json, 'Lead read failed');\nif (read.fail) return fail(read.fail);\nconst rec = read.rows[0];\nif (!rec || rec.IsDeleted === true) return done({ status: 'error', error: 'lead_not_found', retryable: false });\n// The guard comes before the converted check: a re-sent create for a Task that exists answers\n// existing (with its Id) even when the Lead has been converted since.\nconst guard = queryRows($('Find Existing Task').first().json, 'Existing Task lookup failed');\nif (guard.fail) return fail(guard.fail);\nconst existing = guard.rows[0];\nif (existing) return done({ status: 'existing', taskId: existing.Id, cleared: existing.Subject === v.subjects.cleared }, true);\nif (rec.IsConverted === true) return done({ status: 'skipped', reason: 'converted_lead' }, true);\n\n// Dates and times in the meeting's zone, assembled from parts so the text does not depend on\n// the runtime's locale data.\nconst zone = p.meeting.timezone;\nconst parts = at => {\n  const out = {};\n  for (const x of new Intl.DateTimeFormat('en-US', {\n    timeZone: zone, weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true\n  }).formatToParts(at)) out[x.type] = x.value;\n  const iso = {};\n  for (const x of new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(at)) iso[x.type] = x.value;\n  return {\n    date: `${iso.year}-${iso.month}-${iso.day}`,\n    day: `${out.weekday}, ${out.month} ${out.day}, ${out.year}`,\n    time: `${out.hour}:${out.minute} ${String(out.dayPeriod).toUpperCase()}`\n  };\n};\nconst start = parts(new Date(p.meeting.startUtc));\nconst end = parts(new Date(p.meeting.endUtc));\nconst description = `Scheduled ${start.day} ${start.time} to ${end.date === start.date ? '' : end.day + ' '}${end.time} ${zone}. `\n  + 'Recorded by BTC Scheduler 30 minutes after the scheduled end: the Lead still said Meeting Booked and its Status and Status Detail had not changed since the start.';\n\nreturn [{ json: {\n  next: 'insert',\n  problems,\n  body: {\n    WhoId: rec.Id,\n    ...(ownerId ? { OwnerId: ownerId } : {}),\n    // Never \"Meeting Booked\" (Salesforce's missed-meeting check), never TaskSubtype Call (Lead\n    // Auto Notes), no rcsfl__ call fields.\n    Subject: v.subjects.open,\n    Status: 'Completed',\n    Priority: 'Normal',\n    Type: 'Other',\n    TaskSubtype: 'Task',\n    ActivityDate: start.date,\n    Description: description\n  }\n} }];\n"
+      },
+      "id": "9b5ee969-657e-5518-b2ef-bd6171ca9c2f",
+      "name": "Decide Task",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6d66af85-a65f-5126-b272-c809eb0ed96d",
+              "leftValue": "={{ $json.next === 'insert' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "eeed1dab-24bb-5fa5-8b8a-bd3c43ced48d",
+      "name": "Insert Task?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3300,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/sobjects/Task",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Sforce-Auto-Assign",
+              "value": "FALSE"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Decide Task').first().json.body) }}"
+      },
+      "id": "402f512c-54b7-5472-babc-aa2190b79954",
+      "name": "Insert Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        3520,
+        900
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The create_task result. The insert is never retried inside n8n: after a timeout the app\n// retries the whole request, and the Subject guard then finds a Task the first try created.\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst d = $('Decide Task').first().json;\nif (d.next !== 'insert') return [{ json: { response: d.response, store: d.store === true } }];\nconst r = $('Insert Task').first().json;\nconst e = sfError(r, 'Task create failed');\nif (e) return [{ json: { response: { status: 'error', error: e.error, retryable: e.retryable, taskId: null, cleared: false }, store: false } }];\nconst id = r.body && typeof r.body.id === 'string' && /^00T[A-Za-z0-9]{12}([A-Za-z0-9]{3})?$/.test(r.body.id) ? r.body.id : null;\nif (!id) return [{ json: { response: { status: 'error', error: 'Task create failed: MALFORMED', retryable: true, taskId: null, cleared: false }, store: false } }];\nreturn [{ json: { response: { status: 'created', taskId: id, cleared: false, problems: d.problems }, store: true } }];\n"
+      },
+      "id": "4531a254-41c6-55b8-be24-de3da76af099",
+      "name": "Create Task Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/query?q={{ encodeURIComponent($('Verify Signature').first().json.soql.task) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "260deb85-53c8-55c4-8a53-ceba5966b252",
+      "name": "Read Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2420,
+        1400
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// clear_task (spec 8.5): the Task must be this booking's rep no-show Task. Already cleared:\n// done, without a second line. Missing: skipped task_not_found. Any other Subject: refused,\n// nothing is written.\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst v = $('Verify Signature').first().json;\nconst read = queryRows($('Read Task').first().json, 'Task read failed');\nconst done = (response, store = false) => [{ json: { next: 'done', response, store } }];\nif (read.fail) return done({ status: 'error', error: read.fail.error, retryable: read.fail.retryable });\nconst t = read.rows[0];\nif (!t) return done({ status: 'skipped', reason: 'task_not_found', taskId: null }, true);\nif (t.Subject === v.subjects.cleared) return done({ status: 'cleared', taskId: t.Id }, true);\nif (t.Subject !== v.subjects.open) return done({ status: 'error', error: 'task_subject_mismatch', retryable: false });\n\n// The clearing date in New York, the business's zone.\nconst parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());\nconst part = type => parts.find(x => x.type === type).value;\nconst line = `Cleared by an admin on ${part('year')}-${part('month')}-${part('day')}.`;\nconst description = typeof t.Description === 'string' && t.Description.trim() ? `${t.Description}\\n${line}` : line;\nreturn [{ json: { next: 'patch', taskId: t.Id, body: { Subject: v.subjects.cleared, Description: description } } }];\n"
+      },
+      "id": "a6c85f58-d76d-5cbe-ab9d-77685fddddb5",
+      "name": "Decide Clear",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        1400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3fe8b3b6-ce1d-566e-8816-234ada018b6a",
+              "leftValue": "={{ $json.next === 'patch' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "42c1487c-1f35-5888-b324-bf9e8f3d5924",
+      "name": "Clear Needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2860,
+        1400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Verify Signature').first().json.sf_base }}/sobjects/Task/{{ $('Decide Clear').first().json.taskId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Get SF Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Sforce-Auto-Assign",
+              "value": "FALSE"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Decide Clear').first().json.body) }}"
+      },
+      "id": "6b1e958b-2cfa-561d-8636-cbcae0afae3c",
+      "name": "Patch Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        3080,
+        1300
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The clear_task result. A Task deleted after the read is skipped like a missing one.\n// --- Salesforce answer helpers (the same in every Code node that reads a Salesforce answer) ---\n// An HTTP Request node answers { statusCode, body } (full response, never an error) or\n// { error } when there was no answer (timeout, network). Errors name the HTTP status or\n// Salesforce's errorCode only, never its message, which can quote record data.\nconst RETRYABLE_CODES = ['UNABLE_TO_LOCK_ROW', 'REQUEST_LIMIT_EXCEEDED', 'SERVER_UNAVAILABLE', 'INVALID_SESSION_ID'];\nconst sfError = (r, what) => {\n  const status = Number(r && r.statusCode);\n  if (r && !r.error && status >= 200 && status < 300) return null;\n  if (!r || r.error || !status) return { code: 'NO_RESPONSE', error: what + ': NO_RESPONSE', retryable: true };\n  const errs = Array.isArray(r.body) ? r.body : (r.body && r.body.errorCode ? [r.body] : []);\n  const given = errs[0] && errs[0].errorCode;\n  const code = typeof given === 'string' && /^[A-Z_]{1,80}$/.test(given) ? given : 'HTTP_' + status;\n  return { code, error: what + ': ' + code, retryable: status >= 500 || status === 429 || status === 401 || RETRYABLE_CODES.includes(code) };\n};\n// The rows of a query answer: { rows, done } or { fail }. A 2xx answer without a records list\n// is a failure too, so a garbled answer is never read as \"no rows\".\nconst queryRows = (r, what) => {\n  const e = sfError(r, what);\n  if (e) return { fail: e };\n  if (!r.body || typeof r.body !== 'object' || !Array.isArray(r.body.records)) {\n    return { fail: { code: 'MALFORMED', error: what + ': MALFORMED', retryable: true } };\n  }\n  return { rows: r.body.records, done: r.body.done !== false };\n};\n// Salesforce Ids compare on their first 15 characters (18-character Ids add a case suffix).\nconst sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 15 && a.slice(0, 15) === b.slice(0, 15);\n// --- end of Salesforce answer helpers ---\nconst d = $('Decide Clear').first().json;\nif (d.next !== 'patch') return [{ json: { response: d.response, store: d.store === true } }];\nconst e = sfError($('Patch Task').first().json, 'Task update failed');\nif (e && e.code === 'ENTITY_IS_DELETED') return [{ json: { response: { status: 'skipped', reason: 'task_not_found', taskId: null }, store: true } }];\nif (e) return [{ json: { response: { status: 'error', error: e.error, retryable: e.retryable }, store: false } }];\nreturn [{ json: { response: { status: 'cleared', taskId: d.taskId }, store: true } }];\n"
+      },
+      "id": "497790f9-d95d-5805-bc8d-9b7a3db39d7f",
+      "name": "Clear Task Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        1400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The result of the action branch that ran (or Token Failed), with the fields every answer\n// carries (spec 8.2). HTTP 200 for every status but error; 503 for a retryable error, 422\n// otherwise. Only final outcomes are stored in Redis: the branch says which (store), and an\n// error never is.\nconst v = $('Verify Signature').first().json;\nconst r = $input.first().json;\nconst res = r.response || {};\nconst status = typeof res.status === 'string' ? res.status : 'error';\nconst isError = status === 'error';\nconst retryable = isError && res.retryable === true;\nconst response = {\n  ...res,\n  status,\n  action: v.action,\n  leadId: res.leadId !== undefined ? res.leadId : v.leadId,\n  reason: res.reason == null ? null : res.reason,\n  error: isError ? String(res.error || 'unknown error') : null,\n  retryable,\n  problems: Array.isArray(res.problems) ? res.problems : [],\n  replayed: false\n};\nreturn [{ json: { httpCode: isError ? (retryable ? 503 : 422) : 200, response, store: !isError && r.store === true } }];\n"
+      },
+      "id": "487eb991-ce56-5b62-97e9-241bd7ef7568",
+      "name": "Outcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5200,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "393c455c-bbff-5929-8123-ff8b9ab0ae4c",
+              "leftValue": "={{ $json.store === true && $('Verify Signature').first().json.write === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "d2780502-cf60-5be7-b2d3-dc63bd843382",
+      "name": "Remember Outcome?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5420,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "set",
+        "key": "={{ $('Verify Signature').first().json.redisKey }}",
+        "value": "={{ JSON.stringify($json.response) }}",
+        "keyType": "string",
+        "expire": true,
+        "ttl": 2592000
+      },
+      "id": "a26f0bac-b518-5127-9265-ff1c56487657",
+      "name": "Remember Outcome",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        5640,
+        300
+      ],
+      "credentials": {
+        "redis": {
+          "id": "4i3m00SkLAc8SzwE",
+          "name": "api n8n redis"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ce29b273-2863-5f6f-b7db-fb1ee4816c4f",
+              "leftValue": "={{ (() => { try { return Number($('Claim In Flight').first().json[$('Verify Signature').first().json.inflightKey]) === 1; } catch (e) { return false; } })() }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "60d245c5-c3aa-52ff-8171-26d901c4e995",
+      "name": "Release In Flight?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5860,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "delete",
+        "key": "={{ $('Verify Signature').first().json.inflightKey }}"
+      },
+      "id": "52d4817e-ec53-548e-92e5-d3f2fa29d9d1",
+      "name": "Release In Flight",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        6080,
+        300
+      ],
+      "credentials": {
+        "redis": {
+          "id": "4i3m00SkLAc8SzwE",
+          "name": "api n8n redis"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The answer: the outcome plus any Redis problem of this run. Redis is a safeguard, not a\n// precondition: when it is down the request still runs, and the answer says so.\nconst o = $('Outcome').first().json;\nconst v = $('Verify Signature').first().json;\nconst ran = n => { try { return $(n).first().json; } catch (e) { return null; } };\nconst problems = [...o.response.problems];\nif (v.write) {\n  const lookup = ran('Idempotency Lookup');\n  if (lookup && lookup.error) problems.push('Redis idempotency lookup failed; continued without it');\n  const claim = ran('Claim In Flight');\n  if (claim && claim.error) problems.push('Redis in-flight check failed; continued without it');\n  // A Redis SET or DELETE passes its input item through when it succeeds and outputs { error }\n  // when it fails. Release In Flight's input is Remember Outcome's output when that ran, so an\n  // error it passes on is not its own.\n  const saved = ran('Remember Outcome');\n  if (o.store && (!saved || saved.error)) problems.push('Redis idempotency record not saved');\n  const released = ran('Release In Flight');\n  const releaseInput = saved || o;\n  if (released && released.error && released.error !== releaseInput.error) problems.push('Redis in-flight key not released');\n}\nreturn [{ json: { httpCode: o.httpCode, response: { ...o.response, problems } } }];\n"
+      },
+      "id": "a12e2e90-1b62-5aec-9d0b-2f18083338a8",
+      "name": "Final Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6300,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.response) }}",
+        "options": {
+          "responseCode": "={{ $json.httpCode }}"
+        }
+      },
+      "id": "559464ec-ffc5-565a-9d52-a2d06ec308d3",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        6520,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## BTC Scheduler - SF Lead Actions\n\nCalled only by BTC Scheduler's Salesforce job lane (owner sync, rep no-show checks and Tasks). Contract: spec section 8 and src/server/salesforce/lead-actions.ts.\n\n- Auth: HMAC-SHA256 over `<X-BTC-Timestamp>.<raw body>` with $env.BTC_SCHEDULER_N8N_SIGNING_SECRET, 5 minute window. Fails closed (401); 503 when the secret is unset. `Idempotency-Key` must equal `idempotencyKey`.\n- The request is validated before any Salesforce call (the rules of the app's leadActionRequestSchema); an invalid body answers 400 with field names only.\n- Actions: change_owner (guard skipped only with `overrideOwnerGuard`; parking owner 005Hp00000j5OGEIA2 is never set), lead_status (read only, no Redis), create_task, clear_task.\n- Salesforce: the SF Token Broker (7wen5ULQg7DBlCvC) bearer token on every call, no credential on any node. Every write sends `Sforce-Auto-Assign: FALSE`. No Phone or Email writes. Insert and PATCH nodes do not retry; the app retries the whole request.\n- Idempotency for writes: `btc-scheduler:lead-action:<idempotencyKey>` (30 days) holds the final outcome, replayed with `replayed: true`. `btc-scheduler:lead-action:inflight:<idempotencyKey>` (SET NX EX 120) answers 503 in_flight to a concurrent retry.\n- Stored outcomes only: change_owner updated, unchanged, converted_lead, lead_not_found, lead_merged; create_task created, existing, skipped converted_lead; clear_task cleared, skipped task_not_found. Mapping and state skips and retryable errors are not stored.\n- Answers hold Ids, picklist values, times, codes and counts only. The merchant's email is read only in the sub-workflow.\n\n### Import\n1. Import into project tPYBDOQFrX8Bp1vZ, folder \"book.bigthinkcapital.com\". Keep it inactive until the release window.\n2. Import \"BTC Scheduler - SF Lead Contact Count\" (n8n/sf-lead-contact-count.json) first, then set its workflow id in Count Other Records in place of REPLACE_WITH_SF_LEAD_CONTACT_COUNT_ID.\n3. Settings: error workflow Q3Ld5IrQCtGimErY, callerPolicy workflowsFromSameOwner, saveDataSuccessExecution none, saveDataErrorExecution all during the pilot (review once notify is stable).\n4. No n8n restart: the signing secret already exists. The Token Broker and the shared writer are not changed.\n",
+        "height": 900,
+        "width": 760
+      },
+      "id": "0ebe8df0-3928-5d6d-a715-0e940f39c804",
+      "name": "Sticky Contract",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -300
+      ]
+    }
+  ],
+  "connections": {
+    "Lead Action Webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify Signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Signature": {
+      "main": [
+        [
+          {
+            "node": "Signature Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature Valid?": {
+      "main": [
+        [
+          {
+            "node": "Write Action?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Action?": {
+      "main": [
+        [
+          {
+            "node": "Idempotency Lookup",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get SF Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Idempotency Lookup": {
+      "main": [
+        [
+          {
+            "node": "Already Processed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already Processed?": {
+      "main": [
+        [
+          {
+            "node": "Replay Stored Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Claim In Flight",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Replay Stored Result": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim In Flight": {
+      "main": [
+        [
+          {
+            "node": "In Flight?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "In Flight?": {
+      "main": [
+        [
+          {
+            "node": "Answer In Flight",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get SF Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer In Flight": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get SF Token": {
+      "main": [
+        [
+          {
+            "node": "Token OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Token OK?": {
+      "main": [
+        [
+          {
+            "node": "Action",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Token Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Token Failed": {
+      "main": [
+        [
+          {
+            "node": "Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Action": {
+      "main": [
+        [
+          {
+            "node": "Find New Owner",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read Lead Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Find Task Owner",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find New Owner": {
+      "main": [
+        [
+          {
+            "node": "Find Acceptable Owners",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Acceptable Owners": {
+      "main": [
+        [
+          {
+            "node": "Read Lead For Owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Lead For Owner": {
+      "main": [
+        [
+          {
+            "node": "Decide Owner Change",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide Owner Change": {
+      "main": [
+        [
+          {
+            "node": "Owner Patch Needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Owner Patch Needed?": {
+      "main": [
+        [
+          {
+            "node": "Patch Lead Owner",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Continue Owner Change?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Patch Lead Owner": {
+      "main": [
+        [
+          {
+            "node": "Check Owner Patch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Owner Patch": {
+      "main": [
+        [
+          {
+            "node": "Continue Owner Change?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue Owner Change?": {
+      "main": [
+        [
+          {
+            "node": "Move Meeting Task?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Change Owner Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move Meeting Task?": {
+      "main": [
+        [
+          {
+            "node": "Find Meeting Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read Owner Back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Meeting Tasks": {
+      "main": [
+        [
+          {
+            "node": "Build Task Moves",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Task Moves": {
+      "main": [
+        [
+          {
+            "node": "Tasks To Move?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tasks To Move?": {
+      "main": [
+        [
+          {
+            "node": "Move Meeting Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read Owner Back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move Meeting Tasks": {
+      "main": [
+        [
+          {
+            "node": "Read Owner Back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Owner Back": {
+      "main": [
+        [
+          {
+            "node": "Change Owner Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Change Owner Result": {
+      "main": [
+        [
+          {
+            "node": "Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Lead Status": {
+      "main": [
+        [
+          {
+            "node": "Read Lead History",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Lead History": {
+      "main": [
+        [
+          {
+            "node": "Find Rep Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Rep Users": {
+      "main": [
+        [
+          {
+            "node": "Count Other Records?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count Other Records?": {
+      "main": [
+        [
+          {
+            "node": "Build Count Input",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Lead Status Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Count Input": {
+      "main": [
+        [
+          {
+            "node": "Count Other Records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count Other Records": {
+      "main": [
+        [
+          {
+            "node": "Lead Status Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead Status Result": {
+      "main": [
+        [
+          {
+            "node": "Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Task Owner": {
+      "main": [
+        [
+          {
+            "node": "Read Lead For Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Lead For Task": {
+      "main": [
+        [
+          {
+            "node": "Find Existing Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Existing Task": {
+      "main": [
+        [
+          {
+            "node": "Decide Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide Task": {
+      "main": [
+        [
+          {
+            "node": "Insert Task?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Task?": {
+      "main": [
+        [
+          {
+            "node": "Insert Task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Task Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Task": {
+      "main": [
+        [
+          {
+            "node": "Create Task Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Task Result": {
+      "main": [
+        [
+          {
+            "node": "Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Task": {
+      "main": [
+        [
+          {
+            "node": "Decide Clear",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide Clear": {
+      "main": [
+        [
+          {
+            "node": "Clear Needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear Needed?": {
+      "main": [
+        [
+          {
+            "node": "Patch Task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Clear Task Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Patch Task": {
+      "main": [
+        [
+          {
+            "node": "Clear Task Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear Task Result": {
+      "main": [
+        [
+          {
+            "node": "Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outcome": {
+      "main": [
+        [
+          {
+            "node": "Remember Outcome?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remember Outcome?": {
+      "main": [
+        [
+          {
+            "node": "Remember Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Release In Flight?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remember Outcome": {
+      "main": [
+        [
+          {
+            "node": "Release In Flight?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Release In Flight?": {
+      "main": [
+        [
+          {
+            "node": "Release In Flight",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Final Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Release In Flight": {
+      "main": [
+        [
+          {
+            "node": "Final Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final Result": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "Q3Ld5IrQCtGimErY",
+    "timezone": "America/New_York"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

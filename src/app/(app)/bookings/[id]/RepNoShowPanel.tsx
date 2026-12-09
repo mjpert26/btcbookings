@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import { withSessionUser } from "@/server/db/client";
 import { loadRepNoShowPanel } from "@/server/no-shows/rep-view";
 import { Badge } from "@/components/ui/Badge";
@@ -13,7 +13,17 @@ import type { BookingSlotProps } from "./slot-types";
  * admins and managers see every row, others only notify-mode rows. A cleared record stays
  * visible with its reason.
  */
-export async function RepNoShowPanel({ booking, user }: BookingSlotProps): Promise<ReactNode> {
+export function RepNoShowPanel(props: BookingSlotProps): ReactNode {
+  // The panel streams in once its rows are loaded, so the rest of the page does not wait for it.
+  return (
+    <Suspense fallback={null}>
+      <RepNoShowPanelContent {...props} />
+    </Suspense>
+  );
+}
+
+/** Loads the panel under the viewer's row-level security. */
+export async function RepNoShowPanelContent({ booking, user }: BookingSlotProps): Promise<ReactNode> {
   if (booking.importSource) return null;
   const view = await withSessionUser(user, (tx) => loadRepNoShowPanel(tx, booking.id, user));
   if (!view) return null;

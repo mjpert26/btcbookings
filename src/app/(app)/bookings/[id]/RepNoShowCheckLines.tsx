@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import { withSessionUser } from "@/server/db/client";
 import { checkEvidenceSummary, loadRepNoShowCheckView } from "@/server/no-shows/rep-view";
 import { REP_NO_SHOW_OUTCOME_LABELS, REP_NO_SHOW_REASON_LABELS } from "@/lib/launch-reasons";
@@ -12,7 +12,17 @@ const reasonLabel = (r: string) => (REP_NO_SHOW_REASON_LABELS as Record<string, 
  * Admin-only lines of the Salesforce card about the rep no-show check (spec 6.6): last
  * outcome and reason, evidence summary and Task status.
  */
-export async function RepNoShowCheckLines({ booking, user }: BookingSlotProps): Promise<ReactNode> {
+export function RepNoShowCheckLines(props: BookingSlotProps): ReactNode {
+  // The lines stream in once their rows are loaded, so the rest of the page does not wait for it.
+  return (
+    <Suspense fallback={null}>
+      <RepNoShowCheckLinesContent {...props} />
+    </Suspense>
+  );
+}
+
+/** Loads the lines under the viewer's row-level security. */
+export async function RepNoShowCheckLinesContent({ booking, user }: BookingSlotProps): Promise<ReactNode> {
   if (user.role !== "admin" || booking.importSource) return null;
   const view = await withSessionUser(user, (tx) => loadRepNoShowCheckView(tx, booking.id));
   if (!view) return null;

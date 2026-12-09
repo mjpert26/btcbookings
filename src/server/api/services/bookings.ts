@@ -10,6 +10,7 @@ import { loadEventTypeById } from "@/server/booking/load";
 import { BookingError, BookingNotFoundError, BookingValidationError, SlotTakenError } from "@/server/booking/types";
 import { ApiError, asCaller, inCallerContext, invalid, notFound, type Caller } from "@/server/api/context";
 import { apiIdempotencyKey } from "@/server/api/idempotency";
+import { ADMIN_ONLY_CODE } from "@/server/api/token-auth";
 import { EMPTY_NO_SHOW_INFO, loadBookingNoShows, noShowFilterSchema, noShowFilterSql, type BookingNoShowInfo } from "@/server/no-shows/summary";
 import { can } from "@/lib/permissions";
 import { salesforceIdSchema } from "@/lib/salesforce-id";
@@ -82,7 +83,15 @@ type Row = {
   hosts: BookingSummary["hosts"];
 };
 
-function toSummary(r: Row, info: BookingNoShowInfo = EMPTY_NO_SHOW_INFO): BookingSummary {
+/** Lead Ids on bookings and lookup by Lead Id are for admins only (spec section 1). */
+const leadIdAdminOnly = () => new ApiError(403, ADMIN_ONLY_CODE, "Only admins can use Salesforce Lead Ids on bookings.");
+
+const NO_SALESFORCE: BookingSummary["salesforce"] = { leadId: null, requestedLeadId: null, leadStatus: null, matchedBy: null };
+
+/** Other callers get nulls; the API is admin-only, so this is a second guard. */
+const seesSalesforce = (caller: Caller) => caller.user.role === "admin";
+
+function toSummary(r: Row, caller: Caller, info: BookingNoShowInfo = EMPTY_NO_SHOW_INFO): BookingSummary {
   return {
     id: r.id,
     status: r.status,
@@ -97,7 +106,9 @@ function toSummary(r: Row, info: BookingNoShowInfo = EMPTY_NO_SHOW_INFO): Bookin
     importedFrom: r.import_source,
     createdAt: r.created_at.toISOString(),
     flaggedReason: r.flagged_reason,
-    salesforce: { leadId: r.sf_lead_id, requestedLeadId: r.sf_lead_id_requested, leadStatus: r.sf_lead_status, matchedBy: r.sf_lead_matched_by },
+    salesforce: seesSalesforce(caller)
+      ? { leadId: r.sf_lead_id, requestedLeadId: r.sf_lead_id_requested, leadStatus: r.sf_lead_status, matchedBy: r.sf_lead_matched_by }
+      : NO_SALESFORCE,
     noShows: info.noShows,
     repNoShowCheck: info.repNoShowCheck,
   };
@@ -114,6 +125,7 @@ export async function listBookings(caller: Caller, raw: z.input<typeof listBooki
   const parsed = listBookingsSchema.safeParse(raw);
   if (!parsed.success) throw invalid(parsed.error);
   const q = parsed.data;
+  if (q.salesforceLeadId && !seesSalesforce(caller)) throw leadIdAdminOnly();
   const mineOnly = q.mine || !can(caller.user.role, "bookings.read_all");
   return asCaller(caller, async (tx) => {
     const rows = await tx<Row[]>`
@@ -138,7 +150,7 @@ export async function listBookings(caller: Caller, raw: z.input<typeof listBooki
       limit ${q.limit} offset ${q.offset}
     `;
     const info = await loadBookingNoShows(tx, rows.map((r) => r.id));
-    return rows.map((r) => toSummary(r, info.get(r.id)));
+    return rows.map((r) => toSummary(r, caller, info.get(r.id)));
   });
 }
 
@@ -181,7 +193,7 @@ export async function getBooking(caller: Caller, id: string): Promise<BookingDet
   if (!detail) throw notFound("Booking");
   const { row, answers, history, info } = detail;
   return {
-    ...toSummary(row, info),
+    ...toSummary(row, caller, info),
     answers: answers.map((a) => ({ key: a.key, label: a.label ? (a.label[row.language] ?? a.label.en ?? Object.values(a.label)[0] ?? null) : null, value: a.value })),
     cancelReason: row.cancel_reason,
     cancelledBy: row.cancelled_by,
@@ -210,6 +222,13 @@ export const scheduleSchema = z.object({
   }),
   answers: z.record(z.string(), z.unknown()).optional(),
   idempotencyKey: z.string().min(8).max(100).optional(),
+  /**
+   * The invitee's Salesforce Lead (15 or 18 characters), stored as 18 characters. Used at once
+   * for lookup (salesforceLeadId filter); Lead Create uses it only while SF_LEAD_ID_MATCH is on.
+   */
+  salesforceLeadId: salesforceIdSchema("00Q")
+    .optional()
+    .describe("Salesforce Lead Id of the invitee (00Q, 15 or 18 characters). Admins only."),
 });
 
 function mapBookingError(err: unknown): never {
@@ -228,6 +247,8 @@ export async function scheduleBooking(caller: Caller, raw: unknown): Promise<Boo
   const parsed = scheduleSchema.safeParse(raw);
   if (!parsed.success) throw invalid(parsed.error);
   const v = parsed.data;
+  // The API is admin-only (canUseIntegrations); a Lead Id is refused for anyone else as well.
+  if (v.salesforceLeadId && caller.user.role !== "admin") throw leadIdAdminOnly();
   const loaded = await loadEventTypeById(service(), v.eventTypeId);
   if (!loaded || !loaded.active) throw notFound("Active booking page");
   const et = loaded.resolved.eventType;
@@ -250,7 +271,12 @@ export async function scheduleBooking(caller: Caller, raw: unknown): Promise<Boo
           idempotencyKey: apiIdempotencyKey(caller.user.id, v.idempotencyKey),
         },
         // The engine writes the booking.create audit entry in its own transaction.
-        { ...bookingOptions(), createdVia: caller.via === "mcp" ? "mcp" : "api", actorUserId: caller.user.id },
+        {
+          ...bookingOptions(),
+          createdVia: caller.via === "mcp" ? "mcp" : "api",
+          actorUserId: caller.user.id,
+          sfLeadIdRequested: v.salesforceLeadId ?? null,
+        },
       ),
     );
     bookingId = result.bookingId;
@@ -277,7 +303,7 @@ async function getBookingAsService(caller: Caller, id: string): Promise<BookingD
       where b.id = ${id}
     `;
     if (!row) throw notFound("Booking");
-    return { ...toSummary(row), answers: [], cancelReason: null, cancelledBy: null, rescheduledFromId: null, history: [] };
+    return { ...toSummary(row, caller), answers: [], cancelReason: null, cancelledBy: null, rescheduledFromId: null, history: [] };
   }
 }
 

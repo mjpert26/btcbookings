@@ -3,6 +3,7 @@ import { z } from "zod";
 import { service, type Db, type Sql } from "@/server/db/client";
 import { env } from "@/server/env";
 import { integrationSettings } from "@/server/settings/integrations";
+import { launchSwitches, type LaunchSwitches } from "@/server/settings/switches";
 import { signRequest } from "@/server/crypto/hmac";
 import { enqueue } from "@/server/jobs/queue";
 import {
@@ -27,6 +28,8 @@ import {
 } from "@/server/salesforce/settings";
 import { latestRescheduledBooking, leadPartner, loadAnswers, loadBooking, loadPrimaryHost } from "@/server/salesforce/booking-data";
 import { decidePartnerEmails, type PartnerCheck, type PartnerLeadStatus } from "@/server/salesforce/partner-extras";
+import { answerMatchedBy, leadLinkOutcome, type LeadMatchedBy } from "@/server/salesforce/lead-link";
+import { LEAD_ID_NOT_HONOURED } from "@/lib/launch-reasons";
 
 /**
  * sf_lead_create: sends one booking to the n8n lead workflow, which matches, updates or
@@ -62,6 +65,16 @@ import { decidePartnerEmails, type PartnerCheck, type PartnerLeadStatus } from "
  * A reschedule job sends no check; it carries the Lead the first booking's check protected
  * (options.partnerProtectLeadId, chainProtectedLeadId), so n8n keeps that Lead's owner and
  * ISO again.
+ *
+ * Requested Lead Id (spec 4.3, A11): an admin's API booking may name its Lead
+ * (bookings.sf_lead_id_requested, copied along the reschedule chain). While SF_LEAD_ID_MATCH
+ * is on, the job sends it as a top-level leadId with contract 2, and n8n matches that Lead by
+ * Id or skips; it never creates a Lead in its place. While the switch is off the booking is
+ * sent exactly as a booking without the field. The answer to such a request is recorded only
+ * when it is an update matched by that Id (sf_lead_matched_by 'lead_id') or a skip with
+ * lead_id_not_found, converted_lead or lead_contact_mismatch (result.leadLink holds the
+ * reason; no partner email for a contact mismatch). Any other answer fails the job with
+ * lead_id_not_honoured and links no Lead (src/server/salesforce/lead-link.ts).
  */
 
 export const SF_LEAD_JOB_KIND = "sf_lead_create";
@@ -75,9 +88,20 @@ export type SalesforceJobDeps = {
   now?: () => number;
   sql?: Sql;
   timeoutMs?: number;
+  /** SF_LEAD_ID_MATCH; launchSwitches() (Admin > Settings, 30-second cache) by default. */
+  switches?: () => Promise<Pick<LaunchSwitches, "sfLeadIdMatch">>;
 };
 
-const payloadSchema = z.object({ bookingId: z.string().uuid(), isReschedule: z.boolean().optional() });
+const payloadSchema = z.object({
+  bookingId: z.string().uuid(),
+  isReschedule: z.boolean().optional(),
+  /**
+   * A reschedule job of a 'create'-mode page whose chain has a requested Lead Id
+   * (enqueueSfLeadOnReschedule). It only sends that Id: while SF_LEAD_ID_MATCH is off it ends
+   * without a request or a status change, and other jobs treat it as absent.
+   */
+  leadIdOnly: z.boolean().optional(),
+});
 
 const responseSchema = z.object({
   status: z.enum(["created", "existing", "updated", "skipped", "duplicate", "error"]),
@@ -90,6 +114,10 @@ const responseSchema = z.object({
   error: z.string().nullish(),
   retryable: z.boolean().nullish(),
   problems: z.array(z.string()).nullish(),
+  /** How the Lead was found (Lead Create step 2); older workflows send none. Unknown values read as null. */
+  matchedBy: z.enum(["lead_id", "email", "created"]).nullish().catch(null),
+  /** The request's contract, echoed by Lead Create step 2. */
+  contract: z.number().int().nullish().catch(null),
   /** Partner duplicate check (options.partnerDuplicateCheck); null when the option is off. */
   partnerCheck: z
     .object({
@@ -122,15 +150,26 @@ class RetryableLeadError extends RetryAfterError {
  * do not stay "pending" forever. A later booking with its own job keeps its own outcome,
  * and so do the bookings after it.
  */
-async function setLeadStatus(db: Db, bookingId: string, status: string, leadId?: string | null): Promise<void> {
+async function setLeadStatus(
+  db: Db,
+  bookingId: string,
+  status: string,
+  leadId?: string | null,
+  /** How Lead Create found `leadId`; recorded only together with a Lead Id. */
+  matchedBy?: LeadMatchedBy | null,
+): Promise<void> {
   await db`
     with recursive chain(id) as (
       select ${bookingId}::uuid
       union
       select b.id from app.bookings b join chain c on b.rescheduled_from_id = c.id
-      where not exists (select 1 from app.jobs j where j.kind = ${SF_LEAD_JOB_KIND} and j.booking_id = b.id)
+      where not exists (
+        select 1 from app.jobs j
+        where j.kind = ${SF_LEAD_JOB_KIND} and j.booking_id = b.id and coalesce(j.payload ->> 'leadIdOnly', '') <> 'true'
+      )
     )
-    update app.bookings set sf_lead_status = ${status}, sf_lead_id = coalesce(${leadId ?? null}, sf_lead_id)
+    update app.bookings set sf_lead_status = ${status}, sf_lead_id = coalesce(${leadId ?? null}, sf_lead_id),
+           sf_lead_matched_by = case when ${leadId ?? null}::text is null then sf_lead_matched_by else ${matchedBy ?? null} end
     where id in (select id from chain)
   `;
 }
@@ -153,10 +192,17 @@ async function recordOutcome(
     isReschedule: boolean;
     partnerCheck: PartnerCheck | null;
     settings: SfSettingsRow;
+    matchedBy?: LeadMatchedBy | null;
+    /** No partner email for this outcome; each enabled option notes this reason instead. */
+    partnerEmailsSkipped?: string;
   },
 ): Promise<Record<string, unknown>[]> {
   return (await sql.begin(async (tx) => {
-    await setLeadStatus(tx, a.bookingId, a.status, a.leadId);
+    await setLeadStatus(tx, a.bookingId, a.status, a.leadId, a.matchedBy);
+    if (a.partnerEmailsSkipped) {
+      const families = [a.settings.partner_notify_lead_created ? "lead_created" : null, a.settings.partner_duplicate_check ? "duplicate" : null];
+      return families.filter((f) => f !== null).map((family) => ({ family, skipped: a.partnerEmailsSkipped }));
+    }
     // The newest booking of the reschedule chain decides: a booking that was rescheduled
     // while n8n was working and whose new booking is cancelled gets no email.
     const latest = await latestRescheduledBooking(tx, a.bookingId, { forUpdate: true });
@@ -274,20 +320,26 @@ async function supersedeWaitingJobs(
   return rows;
 }
 
-/** True when a booking rescheduled from this one (directly or later) has its own lead job. */
-async function laterBookingOwnsLead(db: Db, bookingId: string): Promise<boolean> {
-  const rows = await db`
+/**
+ * True when a booking rescheduled from this one (directly or later) has its own lead job. A
+ * leadIdOnly job counts only while SF_LEAD_ID_MATCH is on: while the switch is off it sends
+ * nothing, so this booking's job runs as it did before such jobs existed.
+ */
+async function laterBookingOwnsLead(db: Db, bookingId: string, deps: SalesforceJobDeps): Promise<boolean> {
+  const [row] = await db<{ plain: boolean | null; lead_id_only: boolean | null }[]>`
     with recursive later(id, depth) as (
       select id, 1 from app.bookings where rescheduled_from_id = ${bookingId}
       union all
       select b.id, l.depth + 1 from app.bookings b join later l on b.rescheduled_from_id = l.id
       where l.depth < 100
     )
-    select 1 from app.jobs j
+    select bool_or(coalesce(j.payload ->> 'leadIdOnly', '') <> 'true') as plain,
+           bool_or(coalesce(j.payload ->> 'leadIdOnly', '') = 'true') as lead_id_only
+    from app.jobs j
     where j.kind = ${SF_LEAD_JOB_KIND} and j.booking_id in (select id from later)
-    limit 1
   `;
-  return rows.length > 0;
+  if (row?.plain) return true;
+  return row?.lead_id_only === true && (await sfLeadIdMatchOn(deps));
 }
 
 /** Summary of the request for job_attempts. Field names and flags only, never values. */
@@ -303,6 +355,8 @@ export function redactedSummary(url: string, payload: LeadPayload): Record<strin
     campaign: Boolean(payload.campaignId),
     options: { ...payload.options, partnerProtectLeadId: payload.options.partnerProtectLeadId !== null },
     noteText: Boolean(payload.noteText),
+    // Contract 2 (spec 4.3): that a Lead Id was sent, not the Id.
+    ...(payload.leadId ? { contract: 2, leadIdSent: true } : {}),
   };
 }
 
@@ -333,6 +387,27 @@ export function chainProtectedLeadId(chain: ChainEntry[]): string | null {
   return null;
 }
 
+/**
+ * The requested Lead Id this job sends to Lead Create (contract 2, spec 4.3), or null for
+ * today's request. Only bookings with sf_lead_id_requested read SF_LEAD_ID_MATCH, at run time,
+ * so turning the switch off stops sending the Id at once, also for jobs already queued. A
+ * switch that cannot be read yet (IntegrationSettingUnavailableError) fails the attempt before
+ * anything is sent, and the job retries.
+ */
+async function leadIdToSend(sql: Sql, bookingId: string, deps: SalesforceJobDeps): Promise<string | null> {
+  const [row] = await sql<{ sf_lead_id_requested: string | null }[]>`
+    select sf_lead_id_requested from app.bookings where id = ${bookingId}
+  `;
+  if (!row?.sf_lead_id_requested) return null;
+  return (await sfLeadIdMatchOn(deps)) ? row.sf_lead_id_requested : null;
+}
+
+/** SF_LEAD_ID_MATCH, read when the job runs. */
+async function sfLeadIdMatchOn(deps: SalesforceJobDeps): Promise<boolean> {
+  const { sfLeadIdMatch } = await (deps.switches ?? (() => launchSwitches()))();
+  return sfLeadIdMatch;
+}
+
 function parseRetryAfter(value: string | null): number | null {
   if (!value) return null;
   const n = Number(value);
@@ -356,6 +431,15 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
     // The jobs_skip_imported_bookings trigger keeps these jobs out; this is a second guard.
     if (booking.import_source) return { result: { skipped: "imported_booking" } };
 
+    // A 'create'-mode reschedule job that exists only to send the requested Lead Id: while
+    // SF_LEAD_ID_MATCH is off it calls nothing and changes nothing, so the booking is handled
+    // exactly as before (when no such job existed).
+    let leadId: string | null | undefined;
+    if (parsed.data.leadIdOnly === true) {
+      leadId = await leadIdToSend(sql, bookingId, deps);
+      if (!leadId) return { result: { skipped: "lead_id_match_off" } };
+    }
+
     // A transient n8n failure: retried, and counted by the Salesforce lane's circuit breaker
     // (reportN8nOutcome; the definite answers below report "answered").
     const fail = async (err: Error): Promise<never> => {
@@ -376,7 +460,7 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
     }
     // The booking was rescheduled and a later booking's job owns the Salesforce work. Only
     // this booking's own status is touched; the later bookings keep their own outcomes.
-    if (booking.status === "rescheduled" && (await laterBookingOwnsLead(sql, bookingId))) {
+    if (booking.status === "rescheduled" && (await laterBookingOwnsLead(sql, bookingId, deps))) {
       await sql`
         update app.bookings set sf_lead_status = 'skipped'
         where id = ${bookingId} and sf_lead_id is null and coalesce(sf_lead_status, 'pending') = 'pending'
@@ -417,8 +501,10 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
       }
       if (isReschedule) protectLeadId = chainProtectedLeadId(chain);
     }
-    if (isReschedule && effective.settings.lead_mode === "create") {
-      // The settings changed to "always create" after the reschedule; that mode never sends reschedules.
+    if (leadId === undefined) leadId = await leadIdToSend(sql, bookingId, deps);
+    if (isReschedule && effective.settings.lead_mode === "create" && !leadId) {
+      // The settings changed to "always create" after the reschedule; that mode sends a
+      // reschedule only to update the Lead the booking requested by Id (spec 4.3).
       await setLeadStatus(sql, bookingId, "skipped");
       return { result: { skipped: "reschedule_in_create_mode" } };
     }
@@ -446,6 +532,7 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
         partner,
         isReschedule,
         partnerProtectLeadId: protectLeadId,
+        leadId,
         settings: effective.settings,
       });
     } catch (err) {
@@ -526,6 +613,9 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
       status: body.status,
       leadId: body.leadId ?? null,
       mode: payload.mode,
+      ...(leadId ? { leadIdSent: true } : {}),
+      ...(body.matchedBy ? { matchedBy: body.matchedBy } : {}),
+      ...(body.contract ? { contract: body.contract } : {}),
       ...(isReschedule ? { isReschedule: true } : {}),
       ...(tookOver ? { tookOverOriginal: true } : {}),
       // Admin-only: the Lead whose owner and ISO this reschedule asked n8n to keep.
@@ -547,18 +637,50 @@ export function createSalesforceHandlers(deps: SalesforceJobDeps = {}): Record<s
       : null;
     // Admin-only (Admin > Salesforce jobs): what the duplicate check found.
     if (partnerCheck) result.partnerCheck = partnerCheck;
-    const outcome = async (status: "created" | "updated" | "skipped" | "duplicate", responseStatus: PartnerLeadStatus, leadId?: string | null) => {
+    const outcome = async (
+      status: "created" | "updated" | "skipped" | "duplicate",
+      responseStatus: PartnerLeadStatus,
+      outcomeLeadId?: string | null,
+      extra: { matchedBy?: LeadMatchedBy | null; partnerEmailsSkipped?: string } = {},
+    ) => {
       const notes = await recordOutcome(sql, {
         bookingId,
         status,
-        leadId,
+        leadId: outcomeLeadId,
         responseStatus,
         isReschedule,
         partnerCheck,
         settings: effective.settings!,
+        matchedBy: extra.matchedBy ?? (outcomeLeadId ? answerMatchedBy(body) : null),
+        partnerEmailsSkipped: extra.partnerEmailsSkipped,
       });
       if (notes.length) result.partnerEmails = notes;
     };
+
+    // A request with a requested Lead Id (contract 2): only an update of that Lead matched by
+    // its Id, or one of the three skips, is recorded (spec 4.3). Anything else came from a
+    // workflow that did not use the Id: the job fails and no Lead is linked.
+    if (leadId) {
+      const link = leadLinkOutcome(leadId, body);
+      switch (link.kind) {
+        case "linked":
+          await outcome("updated", "updated", link.leadId, { matchedBy: "lead_id" });
+          return { result };
+        case "skipped":
+          result.leadLink = link.reason;
+          // The Lead found by Id may belong to someone else: the partner hears nothing about it.
+          await outcome("skipped", "skipped", null, {
+            partnerEmailsSkipped: link.reason === "lead_contact_mismatch" ? link.reason : undefined,
+          });
+          return { result };
+        case "not_honoured":
+          result.leadLink = LEAD_ID_NOT_HONOURED;
+          await setLeadStatus(sql, bookingId, "failed");
+          throw new PermanentJobError(`${LEAD_ID_NOT_HONOURED}: ${link.detail}`, result);
+        case "error":
+          break;
+      }
+    }
 
     switch (body.status) {
       case "created":
@@ -630,8 +752,12 @@ export async function enqueueSfLeadIfEnabled(tx: Db, bookingId: string, eventTyp
  * booking is inserted. `settings` are the effective settings of the event type (after
  * variant inheritance).
  *
- * - Lead creation off, or lead_mode 'create': nothing (reschedules never call Salesforce
- *   in that mode, as before).
+ * - Lead creation off: nothing.
+ * - lead_mode 'create': nothing (reschedules never call Salesforce in that mode, as before),
+ *   unless the booking has a requested Lead Id (spec 4.3). Then one job for the new booking
+ *   with isReschedule and leadIdOnly, which sends the Id while SF_LEAD_ID_MATCH is on and
+ *   otherwise ends without a request or status change. Nothing is superseded and the status
+ *   is not set to pending here: the handler decides when it runs.
  * - The original booking is imported from Calendly: nothing.
  * - The original booking's own lead job has not run yet (pending, or waiting to retry) and
  *   it has no Lead: that job is superseded (marked succeeded with
@@ -654,11 +780,25 @@ export async function enqueueSfLeadOnReschedule(
   },
 ): Promise<string | null> {
   const { settings, oldBookingId, newBookingId } = input;
-  if (!settings?.create_sf_lead || settings.lead_mode === "create") return null;
+  if (!settings?.create_sf_lead) return null;
   const [old] = await tx<{ import_source: string | null; sf_lead_id: string | null }[]>`
     select import_source, sf_lead_id from app.bookings where id = ${oldBookingId}
   `;
   if (!old || old.import_source) return null;
+
+  if (settings.lead_mode === "create") {
+    const [row] = await tx<{ sf_lead_id_requested: string | null }[]>`
+      select sf_lead_id_requested from app.bookings where id = ${newBookingId}
+    `;
+    if (!row?.sf_lead_id_requested) return null;
+    return enqueue(tx, {
+      kind: SF_LEAD_JOB_KIND,
+      payload: { bookingId: newBookingId, isReschedule: true, leadIdOnly: true },
+      idempotencyKey: newBookingId,
+      maxAttempts: sfLeadMaxAttempts(),
+      bookingId: newBookingId,
+    });
+  }
 
   let isReschedule = true;
   if (!old.sf_lead_id) {

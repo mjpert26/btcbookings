@@ -2,6 +2,7 @@ import "server-only";
 import { DateTime } from "luxon";
 import { service, type Db } from "@/server/db/client";
 import { SF_LEAD_MODES, type SfLeadMode } from "@/lib/salesforce";
+import { isSalesforceId18 } from "@/lib/salesforce-id";
 
 export { SF_LEAD_MODES, type SfLeadMode };
 
@@ -271,6 +272,14 @@ export type LeadPayload = {
   /** Partner display name, when the page belongs to a partner team and an ISO is set. */
   isoName: string | null;
   source: "btc-scheduler";
+  /**
+   * Contract 2 only (spec 4.3, SF_LEAD_ID_MATCH on): the Lead an admin's API booking named
+   * (18 characters). n8n matches that Lead by Id, checks its email or phone against the
+   * invitee, and never creates a Lead in its place. Absent from contract 1 requests.
+   */
+  leadId?: string;
+  /** 2 whenever leadId is sent; absent otherwise (contract 1, today's request). */
+  contract?: 2;
 };
 
 /** Question metadata used to pick the note text. Rows come from app.event_type_questions. */
@@ -308,6 +317,11 @@ export type LeadBuildInput = {
    * (chainProtectedLeadId in src/server/salesforce/jobs.ts). Ignored for a first booking.
    */
   partnerProtectLeadId?: string | null;
+  /**
+   * The requested Lead (bookings.sf_lead_id_requested, 18 characters) when the job matches by
+   * Lead Id (SF_LEAD_ID_MATCH on). Null or absent: today's request, without leadId or contract.
+   */
+  leadId?: string | null;
   settings: Pick<
     SfSettingsRow,
     | "field_mapping"
@@ -424,6 +438,12 @@ export function buildLeadPayload(input: LeadBuildInput): LeadPayload {
   if (settings.lead_mode !== "create" && !input.host?.email) {
     throw new SfSettingsError("Updating an existing Lead needs the booking's assigned host");
   }
+  const leadId = input.leadId ?? null;
+  if (leadId !== null) {
+    if (!isSalesforceId18(leadId, "00Q")) throw new SfSettingsError("The requested Lead Id must be an 18-character Lead Id (00Q...)");
+    // A Lead matched by Id is always updated through the Meeting Booked writer, in every mode.
+    if (!input.host?.email) throw new SfSettingsError("Matching a Lead by Id needs the booking's assigned host");
+  }
 
   const startUtc = toUtcIso(booking.startAt);
   const endUtc = toUtcIso(booking.endAt);
@@ -526,5 +546,9 @@ export function buildLeadPayload(input: LeadBuildInput): LeadPayload {
     source: "btc-scheduler",
   };
   if (settings.campaign_id) payload.campaignId = settings.campaign_id;
+  if (leadId !== null) {
+    payload.leadId = leadId;
+    payload.contract = 2;
+  }
   return payload;
 }

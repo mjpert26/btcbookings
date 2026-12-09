@@ -22,6 +22,7 @@ import {
 import { enqueueBookingCreated, issueManageToken } from "@/server/booking/side-effects";
 import { bookingById, buildPublicView } from "@/server/booking/view";
 import { hostNames, writeBookingAudit } from "@/server/booking/audit";
+import { isSalesforceId18 } from "@/lib/salesforce-id";
 import {
   BookingNotFoundError,
   BookingValidationError,
@@ -50,15 +51,25 @@ async function findReplay(db: Db, key: string | null): Promise<string | null> {
   return row?.id ?? null;
 }
 
+/** What an idempotent retry must repeat exactly. */
+type ReplayRequest = { email: string; startMs: number; sfLeadIdRequested: string | null };
+
 /**
  * Returns the existing booking for an idempotent retry. The stored token is decrypted so
- * the client gets the same manage link. A key reused with different details is rejected.
+ * the client gets the same manage link. A key reused with different details (the requested
+ * Salesforce Lead Id included) is rejected.
  */
-async function replayResult(db: Db, bookingId: string, email: string, startMs: number): Promise<BookingResult> {
-  const [row] = await db<{ manage_token_enc: string | null; invitee_email: string; start_at: Date }[]>`
-    select manage_token_enc, invitee_email, start_at from app.bookings where id = ${bookingId}
+async function replayResult(db: Db, bookingId: string, req: ReplayRequest): Promise<BookingResult> {
+  const [row] = await db<{ manage_token_enc: string | null; invitee_email: string; start_at: Date; sf_lead_id_requested: string | null }[]>`
+    select manage_token_enc, invitee_email, start_at, sf_lead_id_requested from app.bookings where id = ${bookingId}
   `;
-  if (!row || !row.manage_token_enc || row.invitee_email !== email || row.start_at.getTime() !== startMs) {
+  if (
+    !row ||
+    !row.manage_token_enc ||
+    row.invitee_email !== req.email ||
+    row.start_at.getTime() !== req.startMs ||
+    row.sf_lead_id_requested !== req.sfLeadIdRequested
+  ) {
     throw new BookingValidationError({ idempotencyKey: "conflict" });
   }
   const booking = (await bookingById(db, bookingId))!;
@@ -97,9 +108,14 @@ export async function createBooking(input: BookingInput, opts: BookingOptions = 
   if (!Number.isFinite(startMs) || startMs <= now) throw new SlotTakenError();
   if (startMs % MINUTE !== 0) throw new SlotTakenError();
 
+  const sfLeadIdRequested = opts.sfLeadIdRequested ?? null;
+  if (sfLeadIdRequested !== null && !isSalesforceId18(sfLeadIdRequested, "00Q")) {
+    throw new BookingValidationError({ salesforceLeadId: "invalid" });
+  }
   const idemKey = scopedIdempotencyKey(et.id, v.idempotencyKey);
+  const replayRequest: ReplayRequest = { email: v.email, startMs, sfLeadIdRequested };
   const existing = await findReplay(sql, idemKey);
-  if (existing) return replayResult(sql, existing, v.email, startMs);
+  if (existing) return replayResult(sql, existing, replayRequest);
 
   // Live calendar pre-check (outside the transaction, bounded by a timeout).
   const range = blockedRange(loaded, startMs, endMs);
@@ -156,6 +172,7 @@ export async function createBooking(input: BookingInput, opts: BookingOptions = 
               tokenEnc: issued.encrypted,
               idempotencyKey: idemKey,
               createdVia: opts.createdVia ?? "public",
+              sfLeadIdRequested,
             });
             await insertBookingHosts(sp, id, hosts, range);
             for (const a of answers.value.answers) {
@@ -195,6 +212,8 @@ export async function createBooking(input: BookingInput, opts: BookingOptions = 
             hosts: await hostNames(tx, hostUserIds),
             hostUserIds,
             createdVia: opts.createdVia ?? "public",
+            // Whether an admin's API booking named a Lead; the Id itself is not audited.
+            ...(sfLeadIdRequested ? { salesforceLeadSupplied: true } : {}),
           },
         });
         return { bookingId: id, token: issued.token };
@@ -202,10 +221,10 @@ export async function createBooking(input: BookingInput, opts: BookingOptions = 
       throw new SlotTakenError();
     }));
   } catch (err) {
-    if (err instanceof Replay) return replayResult(sql, err.bookingId, v.email, startMs);
+    if (err instanceof Replay) return replayResult(sql, err.bookingId, replayRequest);
     if (pgCode(err) === UNIQUE_VIOLATION && idemKey) {
       const again = await findReplay(sql, idemKey);
-      if (again) return replayResult(sql, again, v.email, startMs);
+      if (again) return replayResult(sql, again, replayRequest);
     }
     if (pgCode(err) === EXCLUSION_VIOLATION) throw new SlotTakenError();
     throw err;

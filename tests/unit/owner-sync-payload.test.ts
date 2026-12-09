@@ -107,6 +107,7 @@ describe("owner sync results", () => {
       ownerId: null,
       overrideOwnerGuard: false,
       replayed: false,
+      problems: [],
     });
   });
 
@@ -130,10 +131,21 @@ describe("owner sync results", () => {
         ownerId: NEW_OWNER_SF,
         overrideOwnerGuard: false,
         replayed: false,
+        problems: [],
       },
     });
     const unchanged = ownerSyncOutcome(ctx, TARGET, answer({ status: "unchanged", ownerId: NEW_OWNER_SF, ownerApplied: true, taskMoved: 2, replayed: true }));
     expect(unchanged.ok && unchanged.result).toMatchObject({ status: "unchanged", reason: null, taskMoved: 2, replayed: true });
+  });
+
+  it("keeps the problems n8n reported with an outcome (spec 8.3)", () => {
+    const problems = ["Meeting Booked Task move failed: FIELD_CUSTOM_VALIDATION_EXCEPTION", "Owner read-back failed: timeout"];
+    const updated = ownerSyncOutcome(ctx, TARGET, answer({ status: "updated", ownerId: NEW_OWNER_SF, ownerApplied: null, taskMoved: 0, problems }));
+    expect(updated.ok && updated.result.problems).toEqual(problems);
+    const skipped = ownerSyncOutcome(ctx, TARGET, answer({ status: "skipped", reason: "hot_lead", problems: ["Lead read failed"] }));
+    expect(skipped.ok && skipped.result.problems).toEqual(["Lead read failed"]);
+    const many = ownerSyncOutcome(ctx, TARGET, answer({ status: "unchanged", problems: Array.from({ length: 30 }, (_, i) => `p${i}`) }));
+    expect(many.ok && many.result.problems).toHaveLength(10);
   });
 
   it("keeps every known change_owner skip reason", () => {

@@ -26,6 +26,16 @@ export const MAX_ACCEPTABLE_OWNERS = 20;
 /** A BTC user as the owner sync sends them: email, and the admin-set Salesforce User override. */
 export type OwnerSyncHost = { userId: string; email: string; sfUserId: string | null };
 
+/** Most entries kept from change_owner.problems; each is at most 500 characters (lead-actions.ts). */
+export const MAX_OWNER_SYNC_PROBLEMS = 10;
+
+/**
+ * The stored sf_lead_owner_sync result: OwnerSyncJobResult plus the problems n8n reported with
+ * the outcome (spec 8.3, for example a failed Meeting Booked Task move or owner read-back). The
+ * field lives here until lane-results.ts (work package A) adds it to OwnerSyncJobResult.
+ */
+export type OwnerSyncStoredResult = OwnerSyncJobResult & { problems: string[] };
+
 /** What every result of one job repeats. */
 export type OwnerSyncContext = { trigger: "swap" | "resync"; requestId: string; overrideOwnerGuard: boolean };
 
@@ -77,7 +87,7 @@ export function buildChangeOwnerRequest(input: {
   };
 }
 
-function result(ctx: OwnerSyncContext, over: Partial<OwnerSyncJobResult> & Pick<OwnerSyncJobResult, "status">): OwnerSyncJobResult {
+function result(ctx: OwnerSyncContext, over: Partial<OwnerSyncStoredResult> & Pick<OwnerSyncJobResult, "status">): OwnerSyncStoredResult {
   return {
     trigger: ctx.trigger,
     requestId: ctx.requestId,
@@ -89,22 +99,27 @@ function result(ctx: OwnerSyncContext, over: Partial<OwnerSyncJobResult> & Pick<
     ownerId: null,
     overrideOwnerGuard: ctx.overrideOwnerGuard,
     replayed: false,
+    problems: [],
     ...over,
   };
 }
 
 /** A job that ended before asking n8n (spec 3.3 steps 1 to 7). */
-export function skippedOwnerSync(ctx: OwnerSyncContext, reason: OwnerSyncSkipReason, targetUserId: string | null = null): OwnerSyncJobResult {
+export function skippedOwnerSync(ctx: OwnerSyncContext, reason: OwnerSyncSkipReason, targetUserId: string | null = null): OwnerSyncStoredResult {
   return result(ctx, { status: "skipped", reason, targetUserId });
 }
 
-export type OwnerSyncOutcome = { ok: true; result: OwnerSyncJobResult } | { ok: false; transient: boolean; message: string };
+export type OwnerSyncOutcome = { ok: true; result: OwnerSyncStoredResult } | { ok: false; transient: boolean; message: string };
 
 const isChangeOwnerSkipReason = (v: unknown): v is ChangeOwnerSkipReason =>
   typeof v === "string" && (CHANGE_OWNER_SKIP_REASONS as readonly string[]).includes(v);
 
+const keptProblems = (res: ChangeOwnerResponse): string[] =>
+  res.problems.map((p) => p.trim()).filter(Boolean).slice(0, MAX_OWNER_SYNC_PROBLEMS);
+
 /**
- * The job result of a change_owner answer. A skip needs one of the known reasons (spec 3.3):
+ * The job result of a change_owner answer, with the problems n8n reported (a partial failure
+ * must not read as a clean success). A skip needs one of the known reasons (spec 3.3):
  * anything else means the workflow and the app disagree, so the job fails instead of recording
  * an outcome nobody can read. Only a plain reason code is repeated in the message.
  */
@@ -122,6 +137,7 @@ export function ownerSyncOutcome(ctx: OwnerSyncContext, targetUserId: string, re
           previousOwnerId: res.previousOwnerId,
           ownerId: res.ownerId,
           replayed: res.replayed,
+          problems: keptProblems(res),
         }),
       };
     case "skipped": {
@@ -137,6 +153,7 @@ export function ownerSyncOutcome(ctx: OwnerSyncContext, targetUserId: string, re
             previousOwnerId: res.previousOwnerId,
             ownerId: res.ownerId,
             replayed: res.replayed,
+            problems: keptProblems(res),
           }),
         };
       }

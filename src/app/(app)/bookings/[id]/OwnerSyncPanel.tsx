@@ -8,7 +8,8 @@ import type { BookingSlotProps } from "./slot-types";
 /**
  * Admin-only lines of the Salesforce card about the owner sync (spec 2.7, 3.4 and 3.6): the
  * last outcome in plain words with the Salesforce owner Ids, "Salesforce changed the owner after
- * the update" when n8n read back another owner, a job that is still waiting, and "Re-sync
+ * the update" when n8n read back another owner, what n8n reported it could not complete (for
+ * example the Meeting Booked Task move), a job that is still waiting, and "Re-sync
  * Salesforce owner" (with the override after owner_changed_elsewhere) when the booking and its
  * page allow it. Renders nothing for anyone else, and nothing on bookings that have never had an
  * owner sync and cannot get one.
@@ -60,6 +61,9 @@ async function OwnerSyncLines({ booking, user }: BookingSlotProps): Promise<Reac
         <p className="font-mono text-xs text-muted">{`${last.previousOwnerId ?? "unknown"} → ${last.ownerId ?? "unknown"}`}</p>
       ) : null}
       {last?.ownerApplied === false ? <p className="text-warning-strong">Salesforce changed the owner after the update.</p> : null}
+      {last?.problems.map((p, i) => (
+        <p key={i} className="text-warning-strong">{`Not completed in Salesforce: ${p}`}</p>
+      ))}
       {last?.taskMoved ? <p className="text-xs text-muted">{`Meeting Booked Task moved: ${last.taskMoved}`}</p> : null}
       {o.open ? (
         <p className="text-xs text-muted">

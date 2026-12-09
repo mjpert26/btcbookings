@@ -102,6 +102,7 @@ describe("change_owner request", () => {
       ownerId: NEW_OWNER_SF,
       overrideOwnerGuard: false,
       replayed: false,
+      problems: [],
     });
     // The booking history (hosts and team admins read it) carries no Salesforce Ids.
     const audit = await ownerAuditEntries(sql, s.bookingId);

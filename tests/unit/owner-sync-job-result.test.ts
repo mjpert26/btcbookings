@@ -37,6 +37,13 @@ describe("laneJobResultLines", () => {
       "Skipped: The Lead is a Hot Lead (hot_lead)",
     ]);
     expect(laneJobResultLines("sf_lead_owner_sync", { status: "unchanged", ownerApplied: true })).toEqual(["Owner already right"]);
+    expect(
+      laneJobResultLines("sf_lead_owner_sync", {
+        status: "updated",
+        taskMoved: 0,
+        problems: ["Meeting Booked Task move failed: FIELD_CUSTOM_VALIDATION_EXCEPTION", " ", 7],
+      }),
+    ).toEqual(["Owner changed", "Not completed in Salesforce: Meeting Booked Task move failed: FIELD_CUSTOM_VALIDATION_EXCEPTION"]);
   });
 
   it("describes rep no-show check, follow-up and Task results", () => {

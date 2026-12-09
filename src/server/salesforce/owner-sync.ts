@@ -3,7 +3,6 @@ import { service, type Db, type Sql } from "@/server/db/client";
 import { DeferJobError, PermanentJobError, type JobContext, type JobHandler, type JobRow } from "@/server/jobs/types";
 import { writeBookingAudit } from "@/server/booking/audit";
 import { postLeadAction, throwLeadActionFailure, type LeadActionDeps } from "@/server/salesforce/n8n-client";
-import type { OwnerSyncJobResult } from "@/server/salesforce/lane-results";
 import { OWNER_SYNC_JOB_KIND, ownerSyncPayloadSchema } from "@/server/salesforce/owner-sync-jobs";
 import {
   buildChangeOwnerRequest,
@@ -12,6 +11,7 @@ import {
   skippedOwnerSync,
   type OwnerSyncContext,
   type OwnerSyncHost,
+  type OwnerSyncStoredResult,
 } from "@/server/salesforce/owner-sync-payload";
 import { getEffectiveSfSettings } from "@/server/salesforce/settings";
 import { chainProtectedLeadId, predecessorChain, SF_LEAD_JOB_KIND, type ChainEntry } from "@/server/salesforce/jobs";
@@ -168,7 +168,7 @@ function sameLead(a: string, b: string): boolean {
  * job that is run again after its outcome was stored (the worker stopped before marking it)
  * does not write a second entry.
  */
-async function recordOutcome(sql: Sql, job: JobRow, bookingId: string, result: OwnerSyncJobResult): Promise<{ result: Record<string, unknown> }> {
+async function recordOutcome(sql: Sql, job: JobRow, bookingId: string, result: OwnerSyncStoredResult): Promise<{ result: Record<string, unknown> }> {
   await sql.begin(async (tx) => {
     await tx`update app.jobs set result = ${tx.json(result as never)} where id = ${job.id}`;
     const [seen] = await tx`

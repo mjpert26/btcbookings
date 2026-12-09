@@ -121,6 +121,15 @@ describe("booking page: owner sync lines", () => {
     expect(await page(s.bookingId)).toContain("Salesforce changed the owner after the update");
   });
 
+  it("shows the problems n8n reported with the outcome", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const s = await synced({ status: "updated", taskMoved: 0, problems: ["Meeting Booked Task move failed: FIELD_CUSTOM_VALIDATION_EXCEPTION"] });
+    await signIn(admin.id);
+    expect(await page(s.bookingId)).toContain("Not completed in Salesforce: Meeting Booked Task move failed: FIELD_CUSTOM_VALIDATION_EXCEPTION");
+    const [job] = await sql<{ result: { problems: string[] } }[]>`select result from app.jobs where id = ${s.jobId}`;
+    expect(job.result.problems).toEqual(["Meeting Booked Task move failed: FIELD_CUSTOM_VALIDATION_EXCEPTION"]);
+  });
+
   it("offers the override only after owner_changed_elsewhere", async () => {
     const admin = await makeUser(sql, { role: "admin" });
     const s = await synced({ status: "skipped", reason: "owner_changed_elsewhere", ownerId: OLD_OWNER_SF });

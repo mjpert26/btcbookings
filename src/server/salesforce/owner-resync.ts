@@ -5,6 +5,7 @@ import { actorId, serviceTx, withUser, type Db, type DbActor } from "@/server/db
 import { writeAdminOnlyAudit, writeBookingAudit } from "@/server/booking/audit";
 import { enqueueOwnerSync, OWNER_SYNC_JOB_KIND, ownerSyncPlan } from "@/server/salesforce/owner-sync-jobs";
 import type { OwnerSyncJobResult } from "@/server/salesforce/lane-results";
+import type { OwnerSyncStoredResult } from "@/server/salesforce/owner-sync-payload";
 import { OWNER_SYNC_SKIP_LABELS } from "@/lib/launch-reasons";
 
 /**
@@ -59,6 +60,8 @@ export type OwnerSyncLast = {
   previousOwnerId: string | null;
   ownerId: string | null;
   overrideOwnerGuard: boolean;
+  /** What n8n reported it could not complete in Salesforce (spec 8.3). */
+  problems: string[];
   lastError: string | null;
 };
 
@@ -99,7 +102,7 @@ async function availability(db: Db, b: BookingRow): Promise<ResyncAvailability> 
   return block(reason);
 }
 
-type JobRow = { id: string; status: string; result: Partial<OwnerSyncJobResult> | null; last_error: string | null; run_at: Date; updated_at: Date };
+type JobRow = { id: string; status: string; result: Partial<OwnerSyncStoredResult> | null; last_error: string | null; run_at: Date; updated_at: Date };
 
 async function ownerSyncJobs(db: Db, bookingId: string): Promise<{ last: JobRow | null; open: JobRow | null }> {
   const rows = await db<JobRow[]>`
@@ -120,6 +123,12 @@ async function ownerSyncJobs(db: Db, bookingId: string): Promise<{ last: JobRow 
 /** The override is offered only when the last owner sync ended skipped: owner_changed_elsewhere. */
 function overrideOffered(last: JobRow | null): boolean {
   return last?.status === "succeeded" && last.result?.status === "skipped" && last.result.reason === "owner_changed_elsewhere";
+}
+
+/** The stored problems, tolerating older results without the field. */
+function storedProblems(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return v.filter((p): p is string => typeof p === "string" && p.trim() !== "").map((p) => p.trim());
 }
 
 async function isAdmin(db: Db): Promise<boolean> {
@@ -159,6 +168,7 @@ export async function ownerSyncOverview(actor: DbActor, bookingId: string): Prom
             previousOwnerId: last.result?.previousOwnerId ?? null,
             ownerId: last.result?.ownerId ?? null,
             overrideOwnerGuard: last.result?.overrideOwnerGuard === true,
+            problems: storedProblems(last.result?.problems),
             lastError: last.last_error,
           }
         : null,

@@ -122,6 +122,9 @@ function ownerSyncLines(r: Record<string, unknown>): string[] {
   if (r.ownerApplied === false) lines.push("Salesforce changed the owner after the update");
   if (typeof r.taskMoved === "number" && r.taskMoved > 0) lines.push(`Meeting Booked Task moved: ${r.taskMoved}`);
   if (r.replayed === true) lines.push("Answer replayed by n8n");
+  if (Array.isArray(r.problems)) {
+    for (const p of r.problems) if (text(p)) lines.push(`Not completed in Salesforce: ${text(p)}`);
+  }
   return lines;
 }
 

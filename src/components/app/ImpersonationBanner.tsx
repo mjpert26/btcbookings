@@ -98,7 +98,7 @@ function ReturnButton() {
       onClick={(e) => {
         if (pending) e.preventDefault();
       }}
-      className="inline-flex h-10 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-white px-4 text-sm font-semibold text-warning hover:bg-surface-alt focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-white aria-disabled:opacity-80"
+      className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-white px-4 text-sm font-semibold text-warning hover:bg-surface-alt focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-white aria-disabled:opacity-80"
     >
       {pending ? <Spinner /> : null}
       Return to admin

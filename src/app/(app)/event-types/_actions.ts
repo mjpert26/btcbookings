@@ -422,6 +422,9 @@ export async function updateEventTypeAction(id: string, _prev: ActionState, fd: 
     if (err instanceof HostError) return fail(err.message, { hosts: err.message });
     if (err instanceof SmsUnavailableError || err instanceof FieldError) return fail(err.message, err.fieldErrors);
     if (slugConflict(err)) return fail("That slug is already used.", { slug: "Another booking page of the same owner (or another meeting type) uses this slug in the same language." });
+    if (pgCode(err) === "23514" && pgConstraint(err) === "event_types_merged_check") {
+      return fail("This page was merged into a meeting type and cannot be turned on. Turn the person on in the meeting type's People instead.");
+    }
     if (pgCode(err) === "42501" && String((err as Error).message).includes("admin cutover")) {
       return fail("This page was imported from Calendly. An admin takes it live from Admin > Import.");
     }

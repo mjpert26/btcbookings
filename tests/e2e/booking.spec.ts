@@ -72,7 +72,9 @@ test("books an individual event and shows the confirmation", async ({ page }) =>
 });
 
 test("books a round-robin team event with one assigned host", async ({ page }) => {
-  await page.goto("/t/sales/consultation");
+  // Former team addresses move permanently to the top level.
+  await page.goto("/t/sales/consultation?utm_source=e2e");
+  await expect(page).toHaveURL(/\/sales\/consultation\?utm_source=e2e$/);
   await expect(page.getByRole("heading", { level: 1, name: "Funding consultation" })).toBeVisible();
   // Team pages never list members.
   await expect(page.getByText(/Alex Morgan|Bea Santos|Carlos Mendez/)).toHaveCount(0);
@@ -114,12 +116,12 @@ test("books a round-robin team event with one assigned host", async ({ page }) =
 test("the Spanish variant renders in Spanish and routes to its own pool", async ({ page }) => {
   const html = page.locator("html");
   const skipLink = page.locator('a[href="#main"]');
-  await page.goto("/t/sales/consultation");
+  await page.goto("/sales/consultation");
   await expect(html).toHaveAttribute("lang", "en");
   await expect(skipLink).toHaveText("Skip to content");
   // The language switcher is a client navigation; the document language follows it.
   await page.getByRole("link", { name: "Español" }).click();
-  await expect(page).toHaveURL(/\/t\/sales\/consultation\/es$/);
+  await expect(page).toHaveURL(/\/sales\/consultation\/es$/);
   await expect(page.getByRole("heading", { level: 1, name: "Consulta de financiamiento" })).toBeVisible();
   await expect(html).toHaveAttribute("lang", "es");
   await expect(skipLink).toHaveText("Saltar al contenido");
@@ -177,5 +179,50 @@ test.describe("not found", () => {
     const res3 = await page.goto("/alex-morgan");
     expect(res3?.status()).toBe(404);
     await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+    // A meeting type has no address for someone it is not assigned to; a team page has none
+    // for someone outside its host pool.
+    expect((await page.goto("/alex-morgan/quick-chat"))?.status()).toBe(404);
+    expect((await page.goto("/sales/dana-rivera"))?.status()).toBe(404);
   });
+});
+
+test("books a meeting type with the person whose address it is, and moves old addresses", async ({ page }) => {
+  await page.goto("/bea-santos");
+  await expect(page.getByRole("heading", { level: 1, name: "Bea Santos" })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Quick chat/ })).toHaveAttribute("href", "/bea-santos/quick-chat");
+
+  // Bea's old personal address moves to the meeting type it was merged into.
+  await page.goto("/bea-santos/old-chat");
+  await expect(page).toHaveURL(/\/bea-santos\/quick-chat$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Quick chat" })).toBeVisible();
+  await expect(page.getByText("Bea Santos").first()).toBeVisible();
+  await pickFirstSlot(page, /^Times for /);
+  await page.getByLabel("Full name").fill("Sam Example");
+  await page.getByLabel("Email").fill("sam.example@example.com");
+  await page.getByLabel(/^Phone number/).fill("+1 212 555 0103");
+  await page.getByRole("button", { name: "Schedule meeting" }).click();
+  await expect(page.getByRole("heading", { name: "You are scheduled" })).toBeVisible();
+  const hosts = page.getByRole("listitem").filter({ hasText: /Alex Morgan|Bea Santos|Carlos Mendez/ });
+  await expect(hosts).toHaveCount(1);
+  await expect(hosts).toHaveText(/Bea Santos/);
+});
+
+test("books a team page with one chosen member", async ({ page }) => {
+  // The team has one round-robin page Alex hosts, so its booking page opens directly.
+  await page.goto("/sales/alex-morgan");
+  await expect(page.getByRole("heading", { level: 1, name: "Funding consultation" })).toBeVisible();
+  await expect(page.getByText("Alex Morgan").first()).toBeVisible();
+  await pickFirstSlot(page, /^Times for /);
+  await page.getByLabel("Full name").fill("Lee Example");
+  await page.getByLabel("Email").fill("lee.example@example.com");
+  await page.getByLabel(/^Phone number/).fill("+1 212 555 0104");
+  await page.getByRole("button", { name: "Schedule meeting" }).click();
+  await expect(page.getByRole("heading", { name: "You are scheduled" })).toBeVisible();
+  const hosts = page.getByRole("listitem").filter({ hasText: /Alex Morgan|Bea Santos|Carlos Mendez/ });
+  await expect(hosts).toHaveCount(1);
+  await expect(hosts).toHaveText(/Alex Morgan/);
+
+  // The full address works too.
+  await page.goto("/sales/alex-morgan/consultation");
+  await expect(page.getByRole("heading", { level: 1, name: "Funding consultation" })).toBeVisible();
 });

@@ -116,7 +116,7 @@ test.describe("regular user", () => {
     await expect(card("Funding consultation")).toContainText("Team: Funding Advisors");
     await expect(card("Funding consultation").getByRole("button", { name: "Copy link" })).toBeVisible();
     await expect(card("Funding consultation").getByRole("link")).toHaveCount(1);
-    await expect(card("Funding consultation").getByRole("link", { name: /View page/ })).toHaveAttribute("href", `${origin}/t/funding-advisors/consultation`);
+    await expect(card("Funding consultation").getByRole("link", { name: /View page/ })).toHaveAttribute("href", `${origin}/funding-advisors/consultation`);
     await page.screenshot({ path: path.join(SHOTS, "user-event-types-read-only.png"), fullPage: true });
 
     // The editor pages send her back to the list with a notice.
@@ -983,7 +983,7 @@ test.describe("team member", () => {
     await expect(main.getByText("Your booking pages and the pages of the teams you are on.")).toBeVisible();
     const card = main.getByRole("listitem").filter({ has: page.getByRole("heading", { name: "Funding consultation" }) });
     await expect(card).toContainText("Team: Funding Advisors");
-    await expect(card).toContainText("/t/funding-advisors/consultation");
+    await expect(card).toContainText("/funding-advisors/consultation");
     // He can read only the bookings he hosts, so the count is his.
     await expect(card).toContainText("1 upcoming with you");
     await expect(card.getByRole("link")).toHaveText([/View page/]);
@@ -994,7 +994,7 @@ test.describe("team member", () => {
     await card.getByRole("button", { name: "Copy link" }).click();
     await expect(card.getByRole("button", { name: "Copied" })).toBeVisible();
     const origin = new URL(page.url()).origin;
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`${origin}/t/funding-advisors/consultation`);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`${origin}/funding-advisors/consultation`);
     await page.screenshot({ path: path.join(SHOTS, "member-event-types-team-page.png"), fullPage: true });
   });
 });

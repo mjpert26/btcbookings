@@ -5,8 +5,10 @@ import postgres from "postgres";
 /**
  * Recreates the e2e database from the migrations and seeds demo booking data:
  * - Dana Rivera (/dana-rivera): "intro-call" (30 or 60 min) with a Spanish variant.
- * - Sales team (/t/sales): round-robin "consultation" for Alex and Bea, and a Spanish
+ * - Sales team (/sales): round-robin "consultation" for Alex and Bea, and a Spanish
  *   variant routed to Carlos. Salesforce lead creation is on for the parent.
+ * - Meeting type "quick-chat" (shared), assigned to Bea and Carlos. Bea's old personal page
+ *   "old-chat" was merged into it, so /bea-santos/old-chat moves to /bea-santos/quick-chat.
  * Standalone on purpose: it does not import app modules (they are server-only).
  */
 export const E2E_DATABASE_URL = process.env.E2E_DATABASE_URL ?? "postgres://postgres@127.0.0.1:54329/btc_e2e_booking";
@@ -110,6 +112,17 @@ export async function seedE2E(url = E2E_DATABASE_URL): Promise<void> {
   await sql`insert into app.event_type_hosts (event_type_id, team_member_id) values (${consult.id}, ${members[alex]}), (${consult.id}, ${members[bea]})`;
   await sql`insert into app.event_type_hosts (event_type_id, team_member_id) values (${consultEs.id}, ${members[carlos]})`;
   await sql`insert into app.event_type_sf_settings (event_type_id, create_sf_lead) values (${consult.id}, true)`;
+
+  const [chat] = await sql<{ id: string }[]>`
+    insert into app.event_types (slug, language, name, description, durations, default_duration, min_notice_min, scheduling_mode)
+    values ('quick-chat', 'en', 'Quick chat', ${sql.json({ en: "A quick call about your funding question." })}, '{15}', 15, 60, 'individual')
+    returning id
+  `;
+  await sql`insert into app.event_type_assignments (event_type_id, user_id) values (${chat.id}, ${bea}), (${chat.id}, ${carlos})`;
+  await sql`
+    insert into app.event_types (owner_user_id, slug, language, name, scheduling_mode, is_active, merged_into_event_type_id, merged_at)
+    values (${bea}, 'old-chat', 'en', 'Quick chat', 'individual', false, ${chat.id}, now())
+  `;
   await sql.end();
 }
 

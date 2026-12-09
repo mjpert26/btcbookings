@@ -225,7 +225,9 @@ export async function resolveRow(db: Db, row: EventTypeRow): Promise<ResolvedEve
  * returned too: they are reachable by direct URL, just not listed.
  *
  * - user: the person's active personal page with that slug, else the active shared meeting type
- *   with that slug assigned to them (assignment on), booked with them.
+ *   with that slug assigned to them (assignment on), booked with them. When the person had a
+ *   personal page with that slug that was merged into a meeting type, only that meeting type is
+ *   considered (it moves to the meeting type's slug when that differs).
  * - team: the team's active page with that slug. With `memberSlug`, only a round-robin page
  *   whose host pool includes that active member, booked with that member only.
  */
@@ -244,11 +246,20 @@ export async function loadPublicEventType(
       where owner_user_id = ${owner.id} and slug = ${eventSlug} and language = ${language} and is_active
     `;
     if (row) return { owner, resolved: await resolveRow(db, row) };
+    // An old address of this person that was merged into a meeting type keeps meaning that
+    // meeting type, even when another meeting type assigned to them now uses the same slug.
+    const [merged] = await db<{ target_id: string; target_slug: string }[]>`
+      select t.id as target_id, t.slug as target_slug
+      from app.event_types old join app.event_types t on t.id = old.merged_into_event_type_id
+      where old.owner_user_id = ${owner.id} and old.slug = ${eventSlug} and old.language = ${language}
+    `;
+    if (merged && merged.target_slug !== eventSlug) return null; // mergedEventRedirect() moves it
     const [shared] = await db<EventTypeRow[]>`
       select ${db(EVENT_COLUMNS.map((c) => `e.${c}`) as unknown as string[])}
       from app.event_types e
       join app.event_type_assignments a on a.event_type_id = e.id and a.user_id = ${owner.id} and a.is_active
       where e.owner_user_id is null and e.team_id is null and e.slug = ${eventSlug} and e.language = ${language} and e.is_active
+        ${merged ? db`and e.id = ${merged.target_id}` : db``}
     `;
     if (!shared) return null;
     return {

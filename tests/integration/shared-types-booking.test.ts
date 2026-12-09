@@ -183,6 +183,18 @@ describe("old personal pages after the merge", () => {
     expect(await mergedEventRedirect(sql, "nobody", "intro", "en")).toBeNull();
   });
 
+  it("keeps an old address on its own meeting type when another assigned type uses the same slug", async () => {
+    const jane = await makeHost(sql, { slug: "jane" });
+    const a = await sharedType({ slug: "intro-call-2", name: "Intro Call" });
+    const b = await sharedType({ slug: "intro-call", name: "Other" });
+    await assign(a.id, jane.id);
+    await assign(b.id, jane.id);
+    await mergedCopy(jane.id, "intro-call", a.id);
+    expect(await loadPublicEventType(sql, { kind: "user", slug: "jane" }, "intro-call", "en")).toBeNull();
+    expect(await mergedEventRedirect(sql, "jane", "intro-call", "en")).toBe("/jane/intro-call-2");
+    expect((await loadPublicEventType(sql, { kind: "user", slug: "jane" }, "intro-call-2", "en"))?.resolved.eventType.id).toBe(a.id);
+  });
+
   it("keeps bookings on the old row and reschedules them onto the shared type", async () => {
     const jane = await makeHost(sql, { slug: "jane" });
     const old = await makeEvent(sql, { userId: jane.id }, { slug: "intro", name: "Intro Call", minNotice: 0 });

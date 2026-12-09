@@ -36,7 +36,7 @@ pages to top-level addresses, and keeps every existing link working.
 | Address | Serves |
 |---|---|
 | `/{person}` | The person's listed, active personal pages and listed, active shared types assigned to them (assignment on). Team types are not listed here: a team type routes through the team, and `/{team}/{person}` is the address for booking a team type with one person. |
-| `/{person}/{type}[/es]` | 1. the person's active personal page with that slug; 2. the shared type with that slug assigned to them; 3. a merged personal page with that slug: **308** to `/{person}/{new-slug}[/es]` (only when the slug changed; when it did not, step 2 serves it directly); else 404. |
+| `/{person}/{type}[/es]` | 1. the person's active personal page with that slug; 2. when the person had a personal page with that slug that was merged: the meeting type it was merged into, served directly when the slug is unchanged, else **308** to `/{person}/{new-slug}[/es]` (an old link never lands on a different meeting type that now uses the same slug); 3. the shared type with that slug assigned to them; else 404. |
 | `/{team}` | The team's listed, active team types (was `/t/{team}`). |
 | `/{team}/{type}[/es]` | Round-robin or collective booking of the team type (was `/t/{team}/{type}`). |
 | `/{team}/{person}[/es]` | Team types that can be booked with that person: active, round-robin (collective types need every host and are not offered), and the person is an active member in the type's host pool. One type: the booking page is shown directly. Several: a list linking to `/{team}/{person}/{type}`. None: 404. |

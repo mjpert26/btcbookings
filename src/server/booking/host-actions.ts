@@ -8,7 +8,10 @@ import { enqueueBookingSlackNotices } from "@/server/slack/booking-notices";
 
 export type HostCancelResult =
   | { ok: true; alreadyCancelled: boolean }
-  | { ok: false; reason: "not_found" | "not_cancellable" | "imported" };
+  | { ok: false; reason: "not_found" | "not_cancellable" | "imported" | "started" | "reason_required" };
+
+/** A reason of at least this many characters is needed to cancel a booking after its start (spec 6.8). */
+export const CANCEL_AFTER_START_REASON_MIN = 3;
 
 /**
  * Cancels a booking on behalf of a signed-in host, event owner, team admin or admin.
@@ -24,13 +27,21 @@ export type HostCancelResult =
  *
  * Step 2 is idempotent (active=false, unique job idempotency keys), so if it fails after
  * step 1 committed, calling this function again completes the cancellation.
+ *
+ * Once the booking has started, only admins may cancel it, with a reason of at least 3
+ * characters (spec 6.8): others get "started", admins without a reason "reason_required". The
+ * check reads the clock and app.is_admin() in the same transaction as the trigger
+ * app.guard_cancel_after_start(), which enforces the same rule in the database, so the two agree.
+ * The audit entry then records afterStart: true.
  */
 export async function cancelBookingAsHost(actor: DbActor, bookingId: string, reason: string | null): Promise<HostCancelResult> {
   const actorUserId = actorId(actor);
   // Pass the signed-in user from the web so that an admin signed in as them is recorded.
   const step1 = await withUser(actor, async (tx) => {
-    const [b] = await tx<{ id: string; status: string; cancelled_by: string | null; import_source: string | null }[]>`
-      select id, status, cancelled_by, import_source from app.bookings where id = ${bookingId}
+    // start_at <= now() uses the transaction's clock, the same one the cancel guard trigger uses.
+    const [b] = await tx<{ id: string; status: string; cancelled_by: string | null; import_source: string | null; started: boolean; is_admin: boolean }[]>`
+      select id, status, cancelled_by, import_source, start_at <= now() as started, app.is_admin() as is_admin
+      from app.bookings where id = ${bookingId}
     `;
     if (!b) return { kind: "not_found" as const };
     // Imported bookings are records only; the source system (Calendly) still owns them.
@@ -39,6 +50,10 @@ export async function cancelBookingAsHost(actor: DbActor, bookingId: string, rea
       return { kind: "already" as const, finishable: b.cancelled_by === "host" };
     }
     if (b.status === "rescheduled") return { kind: "not_cancellable" as const };
+    if (b.started) {
+      if (!b.is_admin) return { kind: "started" as const };
+      if ((reason ?? "").trim().length < CANCEL_AFTER_START_REASON_MIN) return { kind: "reason_required" as const };
+    }
     // RLS (bookings_update) only lets current hosts, owners and admins write. A caller who
     // can read but not write the booking gets zero rows and must not reach step 2.
     const updated = await tx`
@@ -53,7 +68,7 @@ export async function cancelBookingAsHost(actor: DbActor, bookingId: string, rea
       bookingId,
       actorUserId,
       before: { status: b.status },
-      after: { status: "cancelled", cancelledBy: "host", reason },
+      after: { status: "cancelled", cancelledBy: "host", reason, ...(b.started ? { afterStart: true } : {}) },
     });
     return { kind: "cancelled" as const };
   });
@@ -61,6 +76,8 @@ export async function cancelBookingAsHost(actor: DbActor, bookingId: string, rea
   if (step1.kind === "not_found") return { ok: false, reason: "not_found" };
   if (step1.kind === "not_cancellable") return { ok: false, reason: "not_cancellable" };
   if (step1.kind === "imported") return { ok: false, reason: "imported" };
+  if (step1.kind === "started") return { ok: false, reason: "started" };
+  if (step1.kind === "reason_required") return { ok: false, reason: "reason_required" };
   if (step1.kind === "already" && !step1.finishable) return { ok: true, alreadyCancelled: true };
 
   await service().begin(async (tx) => {
@@ -91,3 +108,4 @@ export async function cancelBookingAsHost(actor: DbActor, bookingId: string, rea
 
   return { ok: true, alreadyCancelled: step1.kind === "already" };
 }
+

@@ -7,14 +7,18 @@ import { service, type Sql, type Tx } from "@/server/db/client";
 import { decryptSecret } from "@/server/crypto/aes";
 import { enqueue } from "@/server/jobs/queue";
 import { PermanentJobError, RetryAfterError, type JobContext, type JobHandler, type JobResult, type JobRow } from "@/server/jobs/types";
-import { buildBookingEventBody, isNoShowWebhookEvent, isWebhookEvent, type WebhookEvent } from "@/server/webhooks/payload";
+import { buildBookingEventBody, isNoShowWebhookEvent, isRepNoShowWebhookEvent, isWebhookEvent, type WebhookEvent } from "@/server/webhooks/payload";
+import { buildNoShowEventBody } from "@/server/webhooks/no-show-body";
 import { signatureHeader, SIGNATURE_HEADER } from "@/server/webhooks/sign";
 import { resolvePublicUrl, type LookupFn } from "@/server/webhooks/url";
 
 /**
  * webhook_dispatch: one per booking event (enqueued by the bookings triggers). Records a
  * delivery for every enabled endpoint subscribed to the event (and to the booking's team,
- * when the endpoint is limited to one) and enqueues its webhook_deliver job.
+ * when the endpoint is limited to one) and enqueues its webhook_deliver job. The no-show events
+ * (trigger on app.booking_no_shows, payload noShowId) carry the slim body of
+ * src/server/webhooks/no-show-body.ts, never the full booking body; rep no-show events go only
+ * to endpoints that are not limited to a team (spec 10).
  *
  * webhook_deliver: POSTs one delivery, signed with the endpoint's secret. 2xx succeeds;
  * redirects (not followed) and 4xx other than 408, 409, 425 and 429 fail without retrying;
@@ -33,6 +37,8 @@ const dispatchSchema = z.object({
   event: z.string().refine(isWebhookEvent),
   eventId: z.uuid(),
   occurredAt: z.string(),
+  /** The booking_no_shows row of a no-show event (4-argument app.enqueue_booking_webhook). */
+  noShowId: z.uuid().optional(),
 });
 const deliverSchema = z.object({ deliveryId: z.uuid() });
 
@@ -97,20 +103,30 @@ export async function handleWebhookDispatch(job: Pick<JobRow, "payload">, deps: 
   const parsed = dispatchSchema.safeParse(job.payload);
   if (!parsed.success) throw new PermanentJobError("Invalid webhook_dispatch payload");
   const p = { ...parsed.data, event: parsed.data.event as WebhookEvent };
-  // No-show events are sent only with their slim body (work package H). Until it exists they
-  // are never delivered, so the full booking body never goes out for them.
-  if (isNoShowWebhookEvent(p.event)) return { result: { skipped: "no_show_body_unavailable" } };
   const sql = deps.sql ?? service();
+  // Rep no-show events are internal performance data: never sent to an endpoint limited to a
+  // team, even if one were subscribed (the form and a check constraint refuse that too).
   const endpoints = await sql<{ id: string }[]>`
     select e.id from app.webhook_endpoints e
     where e.enabled and ${p.event} = any (e.events)
-      and (e.team_id is null or e.team_id = (
-        select et.team_id from app.bookings b join app.event_types et on et.id = b.event_type_id where b.id = ${p.bookingId}
-      ))
+      and ${
+        isRepNoShowWebhookEvent(p.event)
+          ? sql`e.team_id is null`
+          : sql`(e.team_id is null or e.team_id = (
+              select et.team_id from app.bookings b join app.event_types et on et.id = b.event_type_id where b.id = ${p.bookingId}
+            ))`
+      }
   `;
   if (!endpoints.length) return { result: { skipped: "no_endpoints" } };
-  const body = await buildBookingEventBody(sql, p);
-  if (!body) return { result: { skipped: "booking_not_found" } };
+  let body: Record<string, unknown> | null;
+  if (isNoShowWebhookEvent(p.event)) {
+    // Only the slim body; without its row there is nothing to send.
+    body = p.noShowId ? await buildNoShowEventBody(sql, { ...p, event: p.event, noShowId: p.noShowId }) : null;
+    if (!body) return { result: { skipped: "no_show_body_unavailable" } };
+  } else {
+    body = await buildBookingEventBody(sql, p);
+    if (!body) return { result: { skipped: "booking_not_found" } };
+  }
   const created = await sql.begin(async (tx: Tx) => {
     let n = 0;
     for (const e of endpoints) {

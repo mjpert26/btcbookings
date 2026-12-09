@@ -32,7 +32,15 @@ function SecretResult({ state }: { state: SecretState }) {
   );
 }
 
-export function NewWebhookForm({ events, teams }: { events: { value: string; label: string }[]; teams: { id: string; name: string }[] }) {
+export function NewWebhookForm({
+  events,
+  teams,
+  eventsHint,
+}: {
+  events: { value: string; label: string; defaultChecked?: boolean }[];
+  teams: { id: string; name: string }[];
+  eventsHint?: string;
+}) {
   const [state, action, pending] = useActionState(createWebhookAction, IDLE);
   return (
     <div className="space-y-4">
@@ -60,10 +68,11 @@ export function NewWebhookForm({ events, teams }: { events: { value: string; lab
         </div>
         <fieldset className="text-sm">
           <legend className="font-semibold text-ink">Events</legend>
+          {eventsHint ? <p className="mt-1 text-xs text-muted">{eventsHint}</p> : null}
           <div className="mt-2 grid gap-2 sm:grid-cols-2">
             {events.map((e) => (
               <label key={e.value} className="flex items-center gap-2">
-                <input type="checkbox" name="events" value={e.value} defaultChecked className="size-4" />
+                <input type="checkbox" name="events" value={e.value} defaultChecked={e.defaultChecked ?? true} className="size-4" />
                 <span>
                   {e.label} <code className="font-mono text-xs text-muted">{e.value}</code>
                 </span>

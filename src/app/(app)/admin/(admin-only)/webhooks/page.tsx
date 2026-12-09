@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { requireAdmin } from "@/server/auth/session";
-import { listWebhooks } from "@/server/webhooks/admin";
-import { WEBHOOK_EVENT_LABELS, WEBHOOK_EVENTS } from "@/server/webhooks/payload";
+import { listWebhooks, REP_EVENTS_UNSCOPED_MESSAGE } from "@/server/webhooks/admin";
+import { isNoShowWebhookEvent, WEBHOOK_EVENT_LABELS, WEBHOOK_EVENTS } from "@/server/webhooks/payload";
 import { SIGNATURE_HEADER } from "@/server/webhooks/sign";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
@@ -22,7 +22,9 @@ export default async function AdminWebhooksPage() {
   const user = await requireAdmin();
   const { endpoints, deliveries, teams } = await listWebhooks(user);
   const zone = user.timezone;
-  const events = WEBHOOK_EVENTS.map((e) => ({ value: e, label: WEBHOOK_EVENT_LABELS[e] }));
+  // The no-show events start unchecked: endpoints take them only after the release's rollback
+  // window has closed (older code would not accept them).
+  const events = WEBHOOK_EVENTS.map((e) => ({ value: e, label: WEBHOOK_EVENT_LABELS[e], defaultChecked: !isNoShowWebhookEvent(e) }));
 
   return (
     <>
@@ -34,7 +36,7 @@ export default async function AdminWebhooksPage() {
         <Card>
           <CardHeader title="Add a webhook" description="HTTPS only. Private and internal addresses are refused. The signing secret is shown once." />
           <CardBody>
-            <NewWebhookForm events={events} teams={teams} />
+            <NewWebhookForm events={events} teams={teams} eventsHint={REP_EVENTS_UNSCOPED_MESSAGE} />
           </CardBody>
         </Card>
 

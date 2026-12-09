@@ -165,7 +165,7 @@ export async function syncDelta(userId: string, now = new Date()): Promise<Delta
       ).count;
     }
 
-    const conflicts = await detectConflicts(tx, userId, mode, window, latest);
+    const conflicts = await detectConflicts(tx, userId, mode, window, latest, now);
 
     await tx`
       update app.calendar_connections set
@@ -269,6 +269,10 @@ type Candidate = {
  * Changes the app made itself are ignored: a cancelled or rescheduled booking is no longer
  * confirmed, and a booking whose Outlook update is still queued (graph_event_upsert pending,
  * running or awaiting retry) is skipped until the job has written the new times.
+ *
+ * Meetings that have started (start_at <= now, the sync's clock) are left alone: deleting or
+ * moving their event neither cancels nor flags the booking (spec 6.8), so it stays in the rep
+ * no-show check. Only admins cancel a booking after its start.
  */
 async function detectConflicts(
   tx: Tx,
@@ -276,6 +280,7 @@ async function detectConflicts(
   mode: "full" | "incremental",
   window: { start: Date; end: Date },
   latest: Map<string, { removed: true } | { removed: false; event: ParsedEvent }>,
+  now: Date,
 ): Promise<ConflictAction[]> {
   const touched = [...latest.keys()];
   if (mode === "incremental" && touched.length === 0) return [];
@@ -290,6 +295,7 @@ async function detectConflicts(
     join app.bookings b on b.id = bh.booking_id
     where bh.user_id = ${userId} and bh.role = 'primary' and bh.active
       and b.status = 'confirmed' and bh.graph_event_id is not null
+      and b.start_at > ${now}
       and (
         bh.graph_event_id = any(${touched}::text[])
         or (${mode === "full"}::boolean and b.start_at < ${window.end} and b.end_at > ${window.start})

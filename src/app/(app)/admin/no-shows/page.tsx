@@ -27,8 +27,8 @@ export default async function NoShowsPage({ searchParams }: { searchParams: Prom
   const { range, team, teams, report } = await loadNoShowReport(user, input);
   const showShadow = report.totals.shadow > 0;
 
-  const href = (row: NoShowReportRow, noShow?: string) =>
-    row.repUserId ? reportBookingsHref({ from: range.from, to: range.to, host: row.repUserId, team: team?.id, noShow }) : null;
+  const href: RowHref = (row, noShow, repMode) =>
+    row.repUserId ? reportBookingsHref({ from: range.from, to: range.to, host: row.repUserId, team: team?.id, noShow, repMode }) : null;
 
   return (
     <>
@@ -98,14 +98,20 @@ export default async function NoShowsPage({ searchParams }: { searchParams: Prom
           Shadow records are rep no-shows recorded while checks run in record mode; reps are not told about them. Cleared records no longer count. Late actions are
           Salesforce changes the rep made after the check window.
         </p>
+        <p>
+          A count opens the bookings it counts. A rep&apos;s name opens all of their past bookings in the range, including bookings cancelled before the start and
+          imported bookings, which the report does not count.
+        </p>
       </div>
     </>
   );
 }
 
-function ReportRow({ row, showShadow, href }: { row: NoShowReportRow; showShadow: boolean; href: (row: NoShowReportRow, noShow?: string) => string | null }) {
-  const count = (n: number, noShow?: string): ReactNode => {
-    const to = n > 0 ? href(row, noShow) : null;
+type RowHref = (row: NoShowReportRow, noShow?: string, repMode?: "notify" | "record") => string | null;
+
+function ReportRow({ row, showShadow, href }: { row: NoShowReportRow; showShadow: boolean; href: RowHref }) {
+  const count = (n: number, noShow?: string, repMode?: "notify" | "record"): ReactNode => {
+    const to = n > 0 ? href(row, noShow, repMode) : null;
     return to ? (
       <Link href={to} className="font-semibold text-primary hover:underline">
         {n}
@@ -119,7 +125,7 @@ function ReportRow({ row, showShadow, href }: { row: NoShowReportRow; showShadow
     <TR>
       <TH scope="row" className="whitespace-nowrap font-medium text-navy">
         {repHref ? (
-          <Link href={repHref} className="text-primary hover:underline">
+          <Link href={repHref} className="text-primary hover:underline" aria-label={`All past bookings of ${row.repName} in the range`}>
             {row.repName}
           </Link>
         ) : (
@@ -128,8 +134,8 @@ function ReportRow({ row, showShadow, href }: { row: NoShowReportRow; showShadow
       </TH>
       <TD className="text-right tabular-nums">{row.meetingsEnded}</TD>
       <TD className="text-right tabular-nums">{row.evaluated}</TD>
-      <TD className="text-right tabular-nums">{count(row.repNoShows, "rep")}</TD>
-      {showShadow ? <TD className="text-right tabular-nums">{row.shadow}</TD> : null}
+      <TD className="text-right tabular-nums">{count(row.repNoShows, "rep", "notify")}</TD>
+      {showShadow ? <TD className="text-right tabular-nums">{count(row.shadow, "rep", "record")}</TD> : null}
       <TD className="text-right tabular-nums">{row.rate === null ? "—" : `${Math.round(row.rate * 100)}%`}</TD>
       <TD className="text-right tabular-nums">{count(row.openDisputes, "rep_disputed")}</TD>
       <TD className="text-right tabular-nums">{row.cleared}</TD>

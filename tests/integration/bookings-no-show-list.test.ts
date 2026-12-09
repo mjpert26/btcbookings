@@ -244,6 +244,27 @@ describe("noShow filter", () => {
     expect(invitees(html)).toEqual(TEAM_PAST);
   });
 
+  it("narrows rep no-shows to one mode for admins and managers, and ignores the mode from anyone else", async () => {
+    const w = await noShowWorld();
+    for (const viewer of [w.admin.id, w.mara.id]) {
+      expect(invitees(await bookingsAs(viewer, { ...past("rep"), repMode: "notify" }))).toEqual(["Nora Notify", "Pia Paged"]);
+      expect(invitees(await bookingsAs(viewer, { ...past("rep"), repMode: "record" }))).toEqual(["Otto Owner", "Rita Record"]);
+      // Without a rep no-show filter the mode does nothing.
+      expect(invitees(await bookingsAs(viewer, { ...past(), repMode: "record" }))).toEqual(ALL_PAST);
+      expect(invitees(await bookingsAs(viewer, { ...past("rep"), repMode: "other" }))).toEqual(["Nora Notify", "Otto Owner", "Pia Paged", "Rita Record"]);
+    }
+    const html = await bookingsAs(w.admin.id, { ...past("rep"), repMode: "record" });
+    expect(text(html)).toContain("Rep no-show mode: Shadow record");
+    expect(html).toContain('href="/bookings?tab=past&amp;noShow=rep"');
+    expect(html).toContain('<input type="hidden" name="repMode" value="record"/>');
+    expect(html).toContain('href="/bookings?tab=upcoming&amp;noShow=rep&amp;repMode=record"');
+    for (const viewer of [w.ana.id, w.tia.id]) {
+      const own = await bookingsAs(viewer, { ...past("rep"), repMode: "record" });
+      expect(invitees(own)).toEqual(["Nora Notify"]);
+      expect(own).not.toContain('name="repMode"');
+    }
+  });
+
   it("keeps the filter in the tab and page links, selects it, and ignores unknown values", async () => {
     const w = await noShowWorld();
     const html = await bookingsAs(w.admin.id, past("rep"));

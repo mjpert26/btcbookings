@@ -178,11 +178,23 @@ export function reportRange(input: { from?: string | null; to?: string | null },
   };
 }
 
-/** The past bookings of a report row: the range, and the rep, team and no-show filter when given. */
-export function reportBookingsHref(p: { from: string; to: string; host?: string | null; team?: string | null; noShow?: string | null }): string {
+/**
+ * The past bookings of a report row: the range, and the rep, team and no-show filter when given.
+ * `repMode` narrows a `rep` filter to notify-mode rows or to record-mode (shadow) rows, so the
+ * list matches the Rep no-shows or the Shadow records count.
+ */
+export function reportBookingsHref(p: {
+  from: string;
+  to: string;
+  host?: string | null;
+  team?: string | null;
+  noShow?: string | null;
+  repMode?: "notify" | "record" | null;
+}): string {
   const q = new URLSearchParams({ tab: "past", from: p.from, to: p.to });
   if (p.host) q.set("host", p.host);
   if (p.team) q.set("team", p.team);
   if (p.noShow) q.set("noShow", p.noShow);
+  if (p.repMode) q.set("repMode", p.repMode);
   return `/bookings?${q.toString()}`;
 }

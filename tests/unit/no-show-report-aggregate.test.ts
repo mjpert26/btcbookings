@@ -162,5 +162,8 @@ describe("reportBookingsHref", () => {
     expect(reportBookingsHref({ from: "2026-11-01", to: "2026-11-30", host: "u1", team: "t1", noShow: "rep_disputed" })).toBe(
       "/bookings?tab=past&from=2026-11-01&to=2026-11-30&host=u1&team=t1&noShow=rep_disputed",
     );
+    expect(reportBookingsHref({ from: "2026-11-01", to: "2026-11-30", host: "u1", noShow: "rep", repMode: "record" })).toBe(
+      "/bookings?tab=past&from=2026-11-01&to=2026-11-30&host=u1&noShow=rep&repMode=record",
+    );
   });
 });

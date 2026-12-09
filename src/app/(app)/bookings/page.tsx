@@ -42,6 +42,11 @@ const filterSchema = z.object({
   eventType: z.string().uuid().optional().catch(undefined),
   status: z.enum(STATUSES).optional().catch(undefined),
   noShow: noShowFilterSchema.optional().catch(undefined),
+  /**
+   * Narrows the "rep" no-show filter to notify-mode or record-mode (shadow) rows, so the links
+   * from /admin/no-shows match their counts. Admins and managers only.
+   */
+  repMode: z.enum(["notify", "record"]).optional().catch(undefined),
   /** The current primary host (links from /admin/no-shows). */
   host: z.string().uuid().optional().catch(undefined),
   team: z.string().uuid().optional().catch(undefined),
@@ -95,6 +100,7 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
   const readAllBookings = can(user.role, "bookings.read_all");
   const noShowOptions = NO_SHOW_OPTIONS.filter((o) => readAllBookings || !o.readAllOnly);
   const noShow = noShowOptions.some((o) => o.value === f.noShow) ? f.noShow : undefined;
+  const repMode = readAllBookings && noShow === "rep" ? f.repMode : undefined;
 
   const { rows, eventTypes, total, hostName, teamName } = await withSessionUser(user, async (tx) => {
     const where = tx`
@@ -104,6 +110,14 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
         ${f.eventType ? tx`and b.event_type_id = ${f.eventType}` : tx``}
         ${f.status ? tx`and b.status = ${f.status}` : tx``}
         ${noShowFilterSql(tx, noShow)}
+        ${
+          repMode
+            ? tx`and exists (
+                select 1 from app.booking_no_shows nm
+                where nm.booking_id = b.id and nm.kind = 'rep' and nm.undone_at is null and nm.mode = ${repMode}
+              )`
+            : tx``
+        }
         ${
           f.host
             ? tx`and exists (
@@ -164,12 +178,15 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
 
   const qs = (over: Record<string, string | undefined>) => {
     const p = new URLSearchParams();
-    const merged = { tab: f.tab, from: f.from, to: f.to, eventType: f.eventType, status: f.status, noShow, host: f.host, team: f.team, ...over };
+    const merged = { tab: f.tab, from: f.from, to: f.to, eventType: f.eventType, status: f.status, noShow, repMode, host: f.host, team: f.team, ...over };
     for (const [k, v] of Object.entries(merged)) if (v) p.set(k, v);
     return `/bookings?${p.toString()}`;
   };
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const chips = [
+    repMode
+      ? { key: "repMode", label: "Rep no-show mode", value: repMode === "record" ? "Shadow record" : "Notify", removeHref: qs({ repMode: undefined, page: undefined }) }
+      : null,
     f.host ? { key: "host", label: "Primary host", value: hostName ?? "Unknown user", removeHref: qs({ host: undefined, page: undefined }) } : null,
     f.team ? { key: "team", label: "Team", value: teamName ?? "Unknown team", removeHref: qs({ team: undefined, page: undefined }) } : null,
   ].filter((c) => c !== null);
@@ -187,6 +204,7 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
 
       <form method="get" action="/bookings" className="mb-4 grid grid-cols-1 gap-3 rounded-brand border border-border bg-surface p-4 sm:grid-cols-2 lg:grid-cols-3 lg:items-end 2xl:grid-cols-6" aria-label="Filter bookings">
         <input type="hidden" name="tab" value={f.tab} />
+        {repMode ? <input type="hidden" name="repMode" value={repMode} /> : null}
         {f.host ? <input type="hidden" name="host" value={f.host} /> : null}
         {f.team ? <input type="hidden" name="team" value={f.team} /> : null}
         <Input label="From" type="date" name="from" defaultValue={f.from} />

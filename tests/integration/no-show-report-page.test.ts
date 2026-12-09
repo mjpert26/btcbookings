@@ -171,7 +171,12 @@ describe("/admin/no-shows", () => {
     const ana = rowOf(await reportAs(w.admin.id, { ...RANGE, team: w.team.id }), "Ana Lopez");
     const base = `/bookings?tab=past&amp;from=2026-10-31&amp;to=2026-11-01&amp;host=${w.ana.id}&amp;team=${w.team.id}`;
     expect(ana[0]).toContain(`href="${base}"`);
-    expect(ana[3]).toContain(`href="${base}&amp;noShow=rep"`);
+    // The rep's name opens every past booking of the rep in the range, and says so.
+    expect(ana[0]).toContain(`aria-label="All past bookings of Ana Lopez in the range"`);
+    // Rep no-shows link to notify-mode rows only, shadow records to record-mode rows only, so
+    // each list matches its count.
+    expect(ana[3]).toContain(`href="${base}&amp;noShow=rep&amp;repMode=notify"`);
+    expect(ana[4]).toContain(`href="${base}&amp;noShow=rep&amp;repMode=record"`);
     expect(ana[6]).toContain(`href="${base}&amp;noShow=rep_disputed"`);
     expect(ana[8]).toContain(`href="${base}&amp;noShow=merchant"`);
     // Counts of zero are not links.

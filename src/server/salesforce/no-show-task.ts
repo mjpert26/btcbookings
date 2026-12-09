@@ -14,11 +14,14 @@ import { clearTaskRequest, createTaskRequest } from "@/server/no-shows/lead-acti
  * the Lead of a notify-mode rep no-show. n8n builds the Task; the request carries Ids, UTC times,
  * the rep's zone and email only.
  *
- * - create: a cleared record is skipped without a request (`skipped: cleared`), and so is a
- *   record-mode row or any record while REP_NO_SHOW_SF_TASK is off at run time (`no_task`), so the
- *   switch stops Task writes that are still queued. A converted Lead gets no Task (n8n answers
- *   `skipped: converted_lead`). The Task Id is stored in booking_no_shows.sf_task_id, also when the
- *   record was cleared during the request, so the clear job finds it.
+ * - create: on its first attempt a cleared record is skipped without a request (`skipped:
+ *   cleared`); a retry still sends create_task, because an earlier attempt may have written the
+ *   Task although the app saw a timeout or error, and n8n then answers with its Id. A record-mode
+ *   row is skipped (`no_task`), and so is any record while REP_NO_SHOW_MODE is not notify or
+ *   REP_NO_SHOW_SF_TASK is off at run time, so either switch stops Task writes that are still
+ *   queued. A converted Lead gets no Task (n8n answers `skipped: converted_lead`). The Task Id is
+ *   stored in booking_no_shows.sf_task_id, also when the record was cleared during the request,
+ *   so the clear job finds it.
  * - clear: waits (DeferJobError, 5 minutes) while the create job of the same record is open
  *   (pending, failed or running), then reads sf_task_id fresh; without one there is nothing to
  *   rename (`skipped: no_task`). It runs whatever the switches say: it only renames a Task BTC
@@ -78,10 +81,14 @@ async function runTask(job: JobRow, ctx: JobContext, deps: RepNoShowTaskDeps) {
   };
 
   if (action === "create") {
-    if (row.undone_at) return skip("cleared");
+    // A retry may follow an attempt that wrote the Task although the app saw a failure, so only
+    // the first attempt skips a cleared record without asking n8n. The retry learns the Task Id
+    // (n8n answers existing) and the waiting clear job renames it.
+    if (row.undone_at && job.attempts <= 1) return skip("cleared");
     if (row.mode !== "notify") return skip("no_task");
     if (row.sf_task_id) return result({ status: "existing", reason: null, taskId: row.sf_task_id, replayed: false });
-    if (!(await launchSwitches()).repNoShowSfTask) return skip("no_task");
+    const switches = await launchSwitches();
+    if (switches.repNoShowMode !== "notify" || !switches.repNoShowSfTask) return skip("no_task");
 
     const outcome = await postLeadAction(
       createTaskRequest({

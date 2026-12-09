@@ -7,8 +7,8 @@ import { createRepNoShowTaskHandlers } from "@/server/salesforce/no-show-task";
 import { blockNetwork, fakeN8n, LEAD, REP_SF, repWorld, resetSwitches, setMode, TASK_SF, type FakeN8n, type RepWorld } from "./rep-no-show-fixtures";
 
 /**
- * sf_rep_no_show_task (spec 6.4, 6.5 and 8.5): the create action skips cleared records and honours
- * REP_NO_SHOW_SF_TASK, stores the Task Id; the clear action waits for an open create job and then
+ * sf_rep_no_show_task (spec 6.4, 6.5 and 8.5): the create action skips cleared records on its first
+ * attempt, honours REP_NO_SHOW_MODE and REP_NO_SHOW_SF_TASK at run time and stores the Task Id; the clear action waits for an open create job and then
  * renames the Task. Create and clear in either order leave no uncleared Task.
  */
 
@@ -127,6 +127,26 @@ describe("create", () => {
     expect(n8n.calls).toHaveLength(0);
   });
 
+  it("skips a queued create once REP_NO_SHOW_MODE is no longer notify when the job runs", async () => {
+    const w = await repWorld(sql);
+    setMode("notify");
+    const id = await notifyRow(w);
+    await enqueueRepNoShowTask(sql, { bookingId: w.bookingId, noShowId: id, action: "create" });
+    setMode("record");
+    const n8n = fakeN8n(answers.created);
+    await run(n8n);
+    expect((await taskJobs())[0].result).toMatchObject({ status: "skipped", reason: "no_task", taskId: null });
+
+    const v = await repWorld(sql, { startH: -5 });
+    const other = await notifyRow(v);
+    await enqueueRepNoShowTask(sql, { bookingId: v.bookingId, noShowId: other, action: "create" });
+    setMode("off");
+    await run(n8n);
+    expect((await taskJobs())[1].result).toMatchObject({ status: "skipped", reason: "no_task", taskId: null });
+    expect(n8n.calls).toHaveLength(0);
+    expect(await taskId(id)).toBeNull();
+  });
+
   it("retries transient failures and stops on a permanent one", async () => {
     const w = await repWorld(sql);
     setMode("notify");
@@ -180,6 +200,34 @@ describe("clear", () => {
     expect(c1.result).toMatchObject({ status: "skipped", reason: "cleared" });
     expect(c2.result).toMatchObject({ status: "skipped", reason: "no_task" });
     expect(n8n.calls).toHaveLength(0);
+  });
+
+  it("clears a Task an earlier timed-out create attempt wrote (create times out, clear, create retry)", async () => {
+    const w = await repWorld(sql);
+    setMode("notify");
+    const id = await notifyRow(w);
+    await enqueueRepNoShowTask(sql, { bookingId: w.bookingId, noShowId: id, action: "create" });
+    // n8n wrote the Task, but the app saw a 503.
+    await run(fakeN8n(() => ({ status: 503, json: { status: "error", error: "down", retryable: true } })));
+    const [create] = await taskJobs();
+    expect(create.status).toBe("failed");
+    expect(await taskId(id)).toBeNull();
+
+    await clear(w);
+    const n8n = fakeN8n((body) =>
+      body.action === "create_task"
+        ? { json: { status: "existing", action: "create_task", leadId: LEAD, taskId: TASK_SF, cleared: false, replayed: true, problems: [] } }
+        : answers.created(body),
+    );
+    await sql`update app.jobs set run_at = now() - interval '1 second' where id = ${create.id}`;
+    await run(n8n);
+    expect(await taskId(id)).toBe(TASK_SF);
+    expect((await taskJobs())[0].result).toMatchObject({ status: "existing", taskId: TASK_SF, replayed: true });
+
+    await sql`update app.jobs set run_at = now() where kind = 'sf_rep_no_show_task' and status = 'pending'`;
+    await run(n8n);
+    expect(n8n.calls.map((c) => c.body.action)).toEqual(["create_task", "clear_task"]);
+    expect((await taskJobs())[1].result).toMatchObject({ action: "clear", status: "cleared", taskId: TASK_SF });
   });
 
   it("clears a Task written while the record was being cleared", async () => {

@@ -12,6 +12,8 @@ import { ForbiddenError, setUserActive, type SetUserActiveResult } from "@/serve
 import type { ActionState } from "@/lib/form-state";
 import { fail, ok, requestIpHash, str } from "@/server/ui/form";
 import { ROLES, type Role } from "@/lib/permissions";
+import { audited } from "@/server/ui/admin";
+import { setSalesforceUserLink, SalesforceUserLinkError } from "@/server/salesforce/user-links";
 
 const schema = z.object({ userId: z.string().uuid(), role: z.enum(ROLES) });
 
@@ -107,4 +109,33 @@ export async function decideLinkRequestAction(_prev: ActionState, fd: FormData):
   if (!res.ok) return fail(res.error);
   revalidatePath("/admin/users");
   return ok(res.message);
+}
+
+const sfLinkSchema = z.object({ userId: z.string().uuid(), sfUserId: z.string().max(100), intent: z.enum(["save", "clear"]) });
+
+/**
+ * Sets or clears a user's Salesforce User override (spec 3.2), used by the owner sync when the
+ * user's email differs between BTC and Salesforce. setSalesforceUserLink() checks the admin role
+ * again and audits user.salesforce_link in the same transaction.
+ */
+export async function setSalesforceUserLinkAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  const user = await requireAdmin();
+  const parsed = sfLinkSchema.safeParse({ userId: str(fd, "userId"), sfUserId: str(fd, "sfUserId"), intent: str(fd, "intent") || "save" });
+  if (!parsed.success) return fail("Invalid request.");
+  const { userId, sfUserId, intent } = parsed.data;
+  if (intent === "save" && !sfUserId.trim()) {
+    return fail("Enter the Salesforce User Id, or clear the override.", { sfUserId: "Enter the Salesforce User Id, or clear the override." });
+  }
+  let res;
+  try {
+    res = await audited(() => setSalesforceUserLink(user, userId, intent === "clear" ? null : sfUserId), user);
+  } catch (err) {
+    if (err instanceof SalesforceUserLinkError) return fail(err.message, err.code === "invalid" ? { sfUserId: err.message } : undefined);
+    throw err;
+  }
+  revalidatePath("/admin/users");
+  if (!res.sfUserId) {
+    return ok(res.changed ? `${res.name}'s Salesforce user override is cleared. BTC Scheduler finds their Salesforce user by email.` : `${res.name} has no Salesforce user override.`);
+  }
+  return ok(res.changed ? `${res.name} now uses Salesforce user ${res.sfUserId}.` : `${res.name} already uses Salesforce user ${res.sfUserId}.`);
 }

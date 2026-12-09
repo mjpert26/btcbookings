@@ -8,15 +8,17 @@ import { ROLE_LABEL, type Role } from "@/lib/permissions";
 import { startImpersonationAction } from "@/app/(app)/_actions/impersonation";
 import { setRoleAction, setUserActiveAction } from "../../_actions/users";
 import { DeactivateUser } from "./DeactivateUser";
+import { SalesforceUserDialog } from "./SalesforceUserDialog";
 
 const ROLE_ORDER: Role[] = ["user", "manager", "admin"];
 
 /**
  * The actions of one Admin > Users row: one visible action (Sign in as for eligible users,
  * Reactivate for inactive users) and a More actions menu with Add time off, the role changes
- * (none for the last admin) and Deactivate…, which opens the confirmation dialog. The dialog is
- * rendered next to the menu, not inside its panel, so closing the menu does not unmount it. The
- * server actions check everything again (requireAdmin(), last-admin lock, self-deactivation).
+ * (none for the last admin), Salesforce user… (the override dialog) and Deactivate…, which opens
+ * the confirmation dialog. The dialogs are rendered next to the menu, not inside its panel, so
+ * closing the menu does not unmount them. The server actions check everything again
+ * (requireAdmin(), last-admin lock, self-deactivation).
  */
 export function UserRowActions({
   user,
@@ -24,12 +26,13 @@ export function UserRowActions({
   lastAdmin,
   canSignInAs,
 }: {
-  user: { id: string; name: string; role: Role; isActive: boolean; upcoming: number };
+  user: { id: string; name: string; role: Role; isActive: boolean; upcoming: number; sfUserId: string | null };
   isSelf: boolean;
   lastAdmin: boolean;
   canSignInAs: boolean;
 }) {
   const [deactivating, setDeactivating] = useState(false);
+  const [sfOpen, setSfOpen] = useState(false);
   const canDeactivate = user.isActive && !isSelf && !lastAdmin;
   // A successful deactivation removes the open dialog without closing it. Forget that it was
   // open, so that Reactivate does not show the confirmation again (adjusted during render).
@@ -62,6 +65,7 @@ export function UserRowActions({
                 Make {ROLE_LABEL[r].toLowerCase()}
               </MenuActionItem>
             ))}
+        <MenuItem onSelect={() => setSfOpen(true)}>Salesforce user…</MenuItem>
         {canDeactivate ? (
           <>
             <MenuSeparator />
@@ -71,6 +75,7 @@ export function UserRowActions({
           </>
         ) : null}
       </Menu>
+      <SalesforceUserDialog userId={user.id} name={user.name} sfUserId={user.sfUserId} open={sfOpen} onOpenChange={setSfOpen} />
       {canDeactivate ? (
         <DeactivateUser userId={user.id} name={user.name} upcomingBookings={user.upcoming} open={deactivating} onOpenChange={setDeactivating} />
       ) : null}

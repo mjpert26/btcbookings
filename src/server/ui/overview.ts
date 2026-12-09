@@ -1,5 +1,7 @@
 import "server-only";
-import type { Db } from "@/server/db/client";
+import { service, type Db } from "@/server/db/client";
+import { breakerStates, type BreakerName } from "@/server/salesforce/circuit-breaker";
+import { ownerChangesNotApplied } from "@/server/salesforce/admin";
 import { notCancelledReminder, RETRYABLE_DEAD_KINDS } from "@/server/alerts/rules";
 
 export type AdminCounts = {
@@ -93,4 +95,45 @@ export async function listRetryableDeadJobs(db: Db, limit = 25): Promise<Retryab
     order by j.updated_at desc, j.id
     limit ${limit}
   `;
+}
+
+/** What each Salesforce lane breaker pauses, as the admin pages say it. */
+export const BREAKER_LABELS: Record<BreakerName, string> = {
+  n8n_lead_create: "Lead create jobs",
+  n8n_lead_actions: "Lead Actions jobs (owner sync and rep no-shows)",
+};
+
+export type LanePause = { name: BreakerName; label: string; openUntil: Date };
+
+/**
+ * Salesforce lane breakers that are open now ("Salesforce jobs paused until <time>", spec
+ * section 7). app.circuit_breakers has no app_user grants, so this reads on the service
+ * connection; call it only on pages that are already limited to admins.
+ */
+export async function salesforceLanePauses(db: Db = service()): Promise<LanePause[]> {
+  const now = Date.now();
+  return (await breakerStates(db))
+    .filter((b) => b.openUntil && b.openUntil.getTime() > now)
+    .map((b) => ({ name: b.name, label: BREAKER_LABELS[b.name], openUntil: b.openUntil! }));
+}
+
+export type SalesforceLaneCounts = {
+  /** Dead jobs of the Salesforce lane kinds other than sf_lead_create (owner sync, rep no-show check, follow-up and Task). */
+  deadLaneJobs: number;
+  /** Jobs of those kinds that failed and will retry. */
+  failedLaneJobs: number;
+  /** "Salesforce owner changes not applied, last 7 days" (spec 3.3; ownerChangesNotApplied). */
+  ownerNotApplied: number;
+};
+
+/**
+ * Counts of the new Salesforce lane kinds for the admin overview. Lead create jobs keep their
+ * own card (loadAdminCounts). Run as an admin under withUser: app.sf_jobs follows the jobs' RLS.
+ */
+export async function loadSalesforceLaneCounts(db: Db): Promise<SalesforceLaneCounts> {
+  const [c] = await db<{ dead: number; failed: number }[]>`
+    select count(*) filter (where status = 'dead')::int as dead, count(*) filter (where status = 'failed')::int as failed
+    from app.sf_jobs where kind <> 'sf_lead_create' and status in ('dead', 'failed')
+  `;
+  return { deadLaneJobs: c.dead, failedLaneJobs: c.failed, ownerNotApplied: (await ownerChangesNotApplied(db)).total };
 }

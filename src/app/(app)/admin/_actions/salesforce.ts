@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { DateTime } from "luxon";
 import { z } from "zod";
 import { requireAdmin, type SessionUser } from "@/server/auth/session";
 import { withSessionUser } from "@/server/db/client";
@@ -13,15 +14,18 @@ import {
   saveSfSettings,
   SF_BULK_MAX_PAGES,
   SF_REQUEUE_SPACING_SECONDS,
+  sfJobKindOf,
   type SfBulkPreview,
   type SfBulkTarget,
   type SfSettingsInput,
 } from "@/server/salesforce/admin";
 import type { ActionState } from "@/lib/form-state";
 import { bool, fail, isUuid, json, ok, pgCode, str, zodFieldErrors } from "@/server/ui/form";
-import { adminError, audited } from "@/server/ui/admin";
+import { adminError, audited, sentence } from "@/server/ui/admin";
 import { SF_ACCOUNT_ID_RE, SF_CAMPAIGN_ID_RE, SF_FIELD_RE, SF_OWNER_ID_RE } from "@/lib/ids";
 import { ISO_FIELD, SF_BUILTIN_SOURCES, SF_LEAD_MODES, type SfLeadMode } from "@/lib/salesforce";
+import { SALESFORCE_JOB_KINDS } from "@/server/jobs/kinds";
+import { retrySfJob, retrySfJobs, SfJobRetryError } from "@/server/salesforce/sf-jobs";
 
 /**
  * Admin actions for Salesforce lead settings and the lead outbox. Each action parses the form
@@ -54,6 +58,7 @@ const settingsSchema = z
     partnerEmailTo: z.array(z.email("Enter valid email addresses, one per line.")).max(5, "Enter at most 5 recipients."),
     partnerEmailBcc: z.array(z.email("Enter valid email addresses.")).max(3, "Enter at most 3 BCC addresses."),
     partnerEmailReplyTo: z.union([z.literal(""), z.email("Enter a valid email address.")]),
+    syncOwnerOnHostChange: z.boolean(),
   })
   .superRefine((v, ctx) => {
     if (v.ownerMode === "fixed" && !v.ownerFixedId) ctx.addIssue({ code: "custom", path: ["ownerFixedId"], message: "Enter the owner's User or Queue ID." });
@@ -140,6 +145,7 @@ function parseSettingsForm(fd: FormData) {
     partnerEmailTo: emailList(str(fd, "partnerEmailTo")),
     partnerEmailBcc: emailList(str(fd, "partnerEmailBcc")),
     partnerEmailReplyTo: str(fd, "partnerEmailReplyTo"),
+    syncOwnerOnHostChange: bool(fd, "syncOwnerOnHostChange"),
   });
 }
 
@@ -162,6 +168,8 @@ function toSettingsInput(v: z.infer<typeof settingsSchema>): SfSettingsInput {
     partnerEmailTo: v.partnerEmailTo,
     partnerEmailBcc: v.partnerEmailBcc,
     partnerEmailReplyTo: v.partnerEmailReplyTo || null,
+    // The form shows the setting only for Assigned host; otherwise it is saved as off (spec 3.7).
+    syncOwnerOnHostChange: v.ownerMode === "assigned_host" && v.syncOwnerOnHostChange,
   };
 }
 
@@ -207,14 +215,30 @@ const RETRY_ERRORS: Record<string, string> = {
   BTC01: "This booking was rescheduled. Retry the Salesforce job of the new booking instead.",
 };
 
+/** Messages for the refusals of retrySfJob() and retrySfJobs() (src/server/salesforce/sf-jobs.ts). */
+function sfJobRetryError(err: unknown): ActionState | null {
+  if (!(err instanceof SfJobRetryError)) return null;
+  if (err.code === "forbidden") return fail("You do not have permission to do that.");
+  return fail(sentence(err.message));
+}
+
+/**
+ * Retries one failed or dead Salesforce lane job. Lead create jobs keep their own retry
+ * (retrySfLeadJob, audited as sf_lead_job.retry); the other kinds go through app.retry_sf_job
+ * with its refusals (retrySfJob, audited as sf_job.retry).
+ */
 export async function retrySfJobAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
   const user = await requireAdmin();
   const jobId = str(fd, "jobId");
   if (!isUuid(jobId)) return fail("Invalid job.");
   let res;
   try {
-    res = await audited(() => retrySfLeadJob(user, jobId));
+    const kind = await sfJobKindOf(user, jobId);
+    if (!kind) return fail("Job not found.");
+    res = kind === "sf_lead_create" ? await audited(() => retrySfLeadJob(user, jobId), user) : await audited(() => retrySfJob(user, jobId), user);
   } catch (err) {
+    const known = sfJobRetryError(err);
+    if (known) return known;
     const code = pgCode(err);
     if (code && RETRY_ERRORS[code]) return fail(RETRY_ERRORS[code]);
     return adminError(err);
@@ -342,4 +366,45 @@ export async function bulkSfSettingsAction(_prev: ActionState, fd: FormData): Pr
   } catch (err) {
     return adminError(err);
   }
+}
+
+const bulkRetrySchema = z
+  .object({
+    kind: z.enum(SALESFORCE_JOB_KINDS, "Choose a Salesforce job kind."),
+    from: z.iso.date("Choose a start date."),
+    to: z.iso.date("Choose an end date."),
+  })
+  .refine((v) => v.from <= v.to, { path: ["to"], message: "The end date must be on or after the start date." });
+
+/**
+ * Retries up to 500 dead jobs of one kind created between two dates (inclusive, in the admin's
+ * time zone), for example after an n8n outage. Each job keeps its own refusals (spec section 7).
+ */
+export async function retrySfJobsBulkAction(_prev: ActionState, fd: FormData): Promise<ActionState> {
+  const user = await requireAdmin();
+  const parsed = bulkRetrySchema.safeParse({ kind: str(fd, "kind"), from: str(fd, "from"), to: str(fd, "to") });
+  if (!parsed.success) return fail("Please fix the highlighted fields.", zodFieldErrors(parsed.error));
+  const { kind } = parsed.data;
+  const from = DateTime.fromISO(parsed.data.from, { zone: user.timezone }).startOf("day");
+  const to = DateTime.fromISO(parsed.data.to, { zone: user.timezone }).plus({ days: 1 }).startOf("day");
+  let res;
+  try {
+    res = await audited(() => retrySfJobs(user, { kind, from: from.toJSDate(), to: to.toJSDate() }), user);
+  } catch (err) {
+    const known = sfJobRetryError(err);
+    if (known) return known;
+    return adminError(err);
+  }
+  revalidatePath("/admin/salesforce/jobs");
+  revalidatePath("/admin");
+  if (!res.retried && !res.refused) return ok("There are no dead jobs of that kind in that range.");
+  return ok(
+    [
+      `${count(res.retried, "job")} queued for retry.`,
+      res.refused ? `${count(res.refused, "job")} could not be retried (for example, its booking is no longer live).` : "",
+      res.retried + res.refused >= 500 ? "Up to 500 jobs are retried at a time. Run it again for the rest." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
 }

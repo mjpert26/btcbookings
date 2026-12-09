@@ -1,6 +1,8 @@
 import "server-only";
 import { z } from "zod";
-import { withUser, type Tx } from "@/server/db/client";
+import { withUser, type Db, type Tx } from "@/server/db/client";
+import { SALESFORCE_JOB_KINDS, type SalesforceJobKind } from "@/server/jobs/kinds";
+import { CHANGE_OWNER_SKIP_REASONS } from "@/server/salesforce/lead-actions";
 import { changedFields, maskEmail, writeAudit } from "@/server/audit";
 import { sfLeadMaxAttempts } from "@/server/salesforce/retry";
 import {
@@ -79,6 +81,8 @@ export type SfSettingsDto = {
   partnerEmailTo: string[];
   partnerEmailBcc: string[];
   partnerEmailReplyTo: string | null;
+  /** Change the Lead owner when an admin or team admin changes the host (spec 3.7). */
+  syncOwnerOnHostChange: boolean;
   updatedBy: string | null;
   updatedAt: string | null;
 };
@@ -117,6 +121,7 @@ function toDto(row: SfSettingsRow | null | undefined): SfSettingsDto | null {
     partnerEmailTo: row.partner_email_to ?? [],
     partnerEmailBcc: row.partner_email_bcc ?? [],
     partnerEmailReplyTo: row.partner_email_reply_to,
+    syncOwnerOnHostChange: row.sync_owner_on_host_change,
     updatedBy: row.updated_by,
     updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
   };
@@ -199,6 +204,11 @@ export const sfSettingsInputSchema = z
     partnerEmailTo: z.array(partnerEmail).max(PARTNER_EMAIL_MAX_TO).default([]),
     partnerEmailBcc: z.array(partnerEmail).max(PARTNER_EMAIL_MAX_BCC).default([]),
     partnerEmailReplyTo: partnerEmail.nullish().transform((v) => v ?? null),
+    /**
+     * "Change the Salesforce Lead owner when the host changes" (spec 3.7). Omitted: the stored
+     * value is kept (false for a new row). Saved as false unless ownerMode is assigned_host.
+     */
+    syncOwnerOnHostChange: z.boolean().optional(),
     /** Variants only: true uses the variant's own row, false inherits the parent's. */
     overrideParent: z.boolean().optional(),
   })
@@ -243,7 +253,9 @@ function normalizeInput(raw: SfSettingsInput) {
   if (input.logSkippedConverted && !input.isoAccountId && input.leadMode !== "create") {
     throw new SfSettingsValidationError("logSkippedConverted: set the Lead source (ISO) first");
   }
-  return { ...input, staticValues, ownerFixedId, partnerEmailTo, partnerEmailBcc };
+  // null keeps the stored value; leaving assigned_host always turns it off (spec 3.7).
+  const syncOwnerOnHostChange = input.ownerMode === "assigned_host" ? (input.syncOwnerOnHostChange ?? null) : false;
+  return { ...input, staticValues, ownerFixedId, partnerEmailTo, partnerEmailBcc, syncOwnerOnHostChange };
 }
 
 /**
@@ -274,6 +286,7 @@ function auditSnapshot(v: SfSettingsView): Record<string, unknown> {
     partnerEmailTo: own?.partnerEmailTo ?? null,
     partnerEmailBcc: own?.partnerEmailBcc ?? null,
     partnerEmailReplyTo: own?.partnerEmailReplyTo ?? null,
+    syncOwnerOnHostChange: own?.syncOwnerOnHostChange ?? null,
   };
 }
 
@@ -343,13 +356,14 @@ export async function saveSfSettings(actor: Actor, eventTypeId: string, raw: SfS
           (event_type_id, create_sf_lead, lead_mode, field_mapping, static_values, campaign_id, owner_mode, owner_fixed_id,
            create_task, create_note, set_meeting_booked_fields,
            log_skipped_converted, partner_notify_lead_created, partner_duplicate_check,
-           partner_email_to, partner_email_bcc, partner_email_reply_to, updated_by)
+           partner_email_to, partner_email_bcc, partner_email_reply_to, sync_owner_on_host_change, updated_by)
         values (${eventTypeId}, ${input.createSfLead}, coalesce(${leadMode}::app.sf_lead_mode, ${DEFAULT_SF_LEAD_MODE}::app.sf_lead_mode),
                 ${tx.json(input.fieldMapping)}, ${tx.json(input.staticValues as never)},
                 ${input.campaignId}, ${input.ownerMode}, ${input.ownerFixedId},
                 ${input.createTask}, ${input.createNote}, ${input.setMeetingBookedFields},
                 ${input.logSkippedConverted}, ${input.partnerNotifyLeadCreated}, ${input.partnerDuplicateCheck},
-                ${input.partnerEmailTo}::text[], ${input.partnerEmailBcc}::text[], ${input.partnerEmailReplyTo}::text, ${actor.id})
+                ${input.partnerEmailTo}::text[], ${input.partnerEmailBcc}::text[], ${input.partnerEmailReplyTo}::text,
+                coalesce(${input.syncOwnerOnHostChange}::boolean, false), ${actor.id})
         on conflict (event_type_id) do update set
           create_sf_lead = excluded.create_sf_lead,
           lead_mode = coalesce(${leadMode}::app.sf_lead_mode, s.lead_mode),
@@ -367,6 +381,7 @@ export async function saveSfSettings(actor: Actor, eventTypeId: string, raw: SfS
           partner_email_to = excluded.partner_email_to,
           partner_email_bcc = excluded.partner_email_bcc,
           partner_email_reply_to = excluded.partner_email_reply_to,
+          sync_owner_on_host_change = coalesce(${input.syncOwnerOnHostChange}::boolean, s.sync_owner_on_host_change),
           updated_by = excluded.updated_by
       `;
     }
@@ -752,14 +767,15 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
             (event_type_id, create_sf_lead, lead_mode, field_mapping, static_values, campaign_id, owner_mode, owner_fixed_id,
              create_task, create_note, set_meeting_booked_fields,
              log_skipped_converted, partner_notify_lead_created, partner_duplicate_check,
-             partner_email_to, partner_email_bcc, partner_email_reply_to, updated_by)
+             partner_email_to, partner_email_bcc, partner_email_reply_to, sync_owner_on_host_change, updated_by)
           select x.id, ${input.createSfLead}::boolean,
                  coalesce(${leadMode}::app.sf_lead_mode, ${DEFAULT_SF_LEAD_MODE}::app.sf_lead_mode),
                  ${tx.json(input.fieldMapping)}, ${tx.json(input.staticValues as never)}, ${input.campaignId}::text,
                  ${input.ownerMode}::app.sf_owner_mode, ${input.ownerFixedId}::text,
                  ${input.createTask}::boolean, ${input.createNote}::boolean, ${input.setMeetingBookedFields}::boolean,
                  ${input.logSkippedConverted}::boolean, ${input.partnerNotifyLeadCreated}::boolean, ${input.partnerDuplicateCheck}::boolean,
-                 ${input.partnerEmailTo}::text[], ${input.partnerEmailBcc}::text[], ${input.partnerEmailReplyTo}::text, ${actor.id}::uuid
+                 ${input.partnerEmailTo}::text[], ${input.partnerEmailBcc}::text[], ${input.partnerEmailReplyTo}::text,
+                 coalesce(${input.syncOwnerOnHostChange}::boolean, false), ${actor.id}::uuid
           from unnest(${createIds}::uuid[]) as x(id)
           on conflict (event_type_id) do nothing
           returning event_type_id
@@ -789,6 +805,7 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
             partner_email_to = case when ${templateEmails}::boolean then ${input.partnerEmailTo}::text[] else s.partner_email_to end,
             partner_email_bcc = case when ${templateEmails}::boolean then ${input.partnerEmailBcc}::text[] else s.partner_email_bcc end,
             partner_email_reply_to = case when ${templateEmails}::boolean then ${input.partnerEmailReplyTo}::text else s.partner_email_reply_to end,
+            sync_owner_on_host_change = coalesce(${input.syncOwnerOnHostChange}::boolean, s.sync_owner_on_host_change),
             updated_by = ${actor.id}::uuid
           from jsonb_to_recordset(${tx.json(
             replaceIds.map((id) => ({
@@ -862,6 +879,7 @@ export async function applySfSettingsBulk(actor: Actor, raw: SfBulkApplyInput): 
             partnerEmailTo: input.partnerEmailTo,
             partnerEmailBcc: input.partnerEmailBcc,
             partnerEmailReplyTo: input.partnerEmailReplyTo,
+            syncOwnerOnHostChange: input.syncOwnerOnHostChange,
           }),
           created: createdIds,
           replaced: replacedIds,
@@ -988,6 +1006,158 @@ export async function listSfLeadJobs(actor: Actor, filters: SfLeadJobFilters = {
           createdAt: a.created_at.toISOString(),
         })),
     }));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Salesforce lane jobs (spec section 7): every kind, through app.sf_jobs
+// ---------------------------------------------------------------------------
+
+export type SfJobView = SfLeadJobView & {
+  kind: SalesforceJobKind;
+  /** sf_lead_owner_sync: "swap" or "resync"; null for the other kinds. */
+  trigger: string | null;
+};
+
+export const sfJobFiltersSchema = z
+  .object({
+    kind: z.array(z.enum(SALESFORCE_JOB_KINDS)).optional(),
+    status: z.array(z.enum(["pending", "running", "succeeded", "failed", "dead"])).optional(),
+    eventTypeId: z.string().uuid().optional(),
+    bookingId: z.string().uuid().optional(),
+    limit: z.number().int().min(1).max(200).default(50),
+    offset: z.number().int().min(0).default(0),
+  })
+  .strict();
+export type SfJobFilters = z.input<typeof sfJobFiltersSchema>;
+
+type AttemptRow = {
+  job_id: string;
+  attempt_no: number;
+  response_code: number | null;
+  error: string | null;
+  duration_ms: number | null;
+  request_summary: Record<string, unknown> | null;
+  created_at: Date;
+};
+
+/**
+ * Jobs of the Salesforce lane kinds, newest first, with their attempt history. app.sf_jobs is a
+ * security-invoker view over app.jobs, so only admins read rows.
+ */
+export async function listSfJobs(actor: Actor, filters: SfJobFilters = {}): Promise<SfJobView[]> {
+  const f = sfJobFiltersSchema.parse(filters);
+  return withUser(actor.id, async (tx) => {
+    await assertAdmin(tx);
+    const rows = await tx<(JobViewRow & { kind: SalesforceJobKind; trigger: string | null })[]>`
+      select id, kind, booking_id, event_type_id, status::text as status, attempts, max_attempts, run_at, last_error, result,
+             sf_lead_id, sf_lead_status, created_at, updated_at,
+             case when kind = 'sf_lead_owner_sync' then payload ->> 'trigger' end as trigger
+      from app.sf_jobs
+      where true
+        ${f.kind ? tx`and kind = any(${f.kind})` : tx``}
+        ${f.status ? tx`and status::text = any(${f.status})` : tx``}
+        ${f.eventTypeId ? tx`and event_type_id = ${f.eventTypeId}` : tx``}
+        ${f.bookingId ? tx`and booking_id = ${f.bookingId}` : tx``}
+      order by created_at desc, id
+      limit ${f.limit} offset ${f.offset}
+    `;
+    const ids = rows.map((r) => r.id);
+    const attempts = ids.length
+      ? await tx<AttemptRow[]>`
+          select job_id, attempt_no, response_code, error, duration_ms, request_summary, created_at
+          from app.job_attempts where job_id = any(${ids}::uuid[])
+          order by attempt_no, created_at
+        `
+      : [];
+    return rows.map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      trigger: r.trigger,
+      bookingId: r.booking_id,
+      eventTypeId: r.event_type_id,
+      status: r.status,
+      attempts: r.attempts,
+      maxAttempts: r.max_attempts,
+      runAt: r.run_at.toISOString(),
+      lastError: r.last_error,
+      result: r.result,
+      sfLeadId: r.sf_lead_id,
+      sfLeadStatus: r.sf_lead_status,
+      createdAt: r.created_at.toISOString(),
+      updatedAt: r.updated_at.toISOString(),
+      attemptLog: attempts
+        .filter((a) => a.job_id === r.id)
+        .map((a) => ({
+          attemptNo: a.attempt_no,
+          responseCode: a.response_code,
+          error: a.error,
+          durationMs: a.duration_ms,
+          requestSummary: a.request_summary,
+          createdAt: a.created_at.toISOString(),
+        })),
+    }));
+  });
+}
+
+/** The kind of a Salesforce lane job, or null when the admin cannot see such a job. */
+export async function sfJobKindOf(actor: Actor, jobId: string): Promise<SalesforceJobKind | null> {
+  if (!z.uuid().safeParse(jobId).success) return null;
+  return withUser(actor.id, async (tx) => {
+    await assertAdmin(tx);
+    const [j] = await tx<{ kind: SalesforceJobKind }[]>`select kind from app.sf_jobs where id = ${jobId}`;
+    return j?.kind ?? null;
+  });
+}
+
+/** Days counted by "Salesforce owner changes not applied" (spec 3.3). */
+export const OWNER_NOT_APPLIED_DAYS = 7;
+
+export type OwnerChangesNotApplied = { total: number; byReason: { reason: string; count: number }[] };
+
+/**
+ * Owner sync jobs of the last OWNER_NOT_APPLIED_DAYS that n8n answered with a known skip
+ * (owner not found or ambiguous, changed elsewhere, converted, deleted or merged Lead, parking
+ * owner, hot lead), most frequent first. Run-time skips before n8n (switch, page setting,
+ * superseded) are not counted. `db`: an admin's transaction (jobs are admin-only).
+ */
+export async function ownerChangesNotApplied(db: Db): Promise<OwnerChangesNotApplied> {
+  const rows = await db<{ reason: string; count: number }[]>`
+    select result ->> 'reason' as reason, count(*)::int as count
+    from app.jobs
+    where kind = 'sf_lead_owner_sync' and status = 'succeeded'
+      and result ->> 'status' = 'skipped'
+      and result ->> 'reason' = any(${[...CHANGE_OWNER_SKIP_REASONS]}::text[])
+      and updated_at > now() - make_interval(days => ${OWNER_NOT_APPLIED_DAYS})
+    group by 1
+    order by 2 desc, 1
+  `;
+  return { total: rows.reduce((n, r) => n + r.count, 0), byReason: rows };
+}
+
+export type SfJobKindCounts = { kind: SalesforceJobKind; dead: number; failed: number; waiting: number };
+
+/** Dead, failed (retrying) and waiting (pending or running) jobs per lane kind, and the owner changes not applied. */
+export async function sfJobCounts(actor: Actor): Promise<{ byKind: SfJobKindCounts[]; ownerNotApplied: OwnerChangesNotApplied }> {
+  return withUser(actor.id, async (tx) => {
+    await assertAdmin(tx);
+    const rows = await tx<SfJobKindCounts[]>`
+      select kind,
+             count(*) filter (where status = 'dead')::int as dead,
+             count(*) filter (where status = 'failed')::int as failed,
+             count(*) filter (where status in ('pending', 'running'))::int as waiting
+      from app.sf_jobs
+      where status in ('dead', 'failed', 'pending', 'running')
+      group by kind
+    `;
+    const byKind = new Map(rows.map((r) => [r.kind, r]));
+    return {
+      byKind: SALESFORCE_JOB_KINDS.map((kind) => {
+        const r = byKind.get(kind);
+        return { kind, dead: r?.dead ?? 0, failed: r?.failed ?? 0, waiting: r?.waiting ?? 0 };
+      }),
+      ownerNotApplied: await ownerChangesNotApplied(tx),
+    };
   });
 }
 

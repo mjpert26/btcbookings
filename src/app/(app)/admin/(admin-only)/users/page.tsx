@@ -15,6 +15,7 @@ import { formatRelative } from "@/lib/format";
 import { decideLinkRequestAction } from "../../_actions/users";
 import { listPendingLinkRequests } from "@/server/auth/link-requests";
 import { upcomingHostedBookings } from "@/server/auth/admin";
+import { salesforceUserLinks } from "@/server/salesforce/user-links";
 import { ROLE_LABEL, type Role } from "@/lib/permissions";
 import { canBeImpersonated } from "@/lib/impersonation";
 import {
@@ -53,7 +54,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
   const filter = parseUserFilter(sp.role);
   const like = `%${q.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
 
-  const { users, adminCount, linkRequests, upcoming } = await withSessionUser(user, async (tx) => {
+  const { users, adminCount, linkRequests, upcoming, sfLinks } = await withSessionUser(user, async (tx) => {
     const users = await tx<UserRow[]>`
       select u.id, u.name, u.email, u.role, u.is_active, u.last_login_at, u.photo_url, cc.status as calendar,
              exists (select 1 from app.admin_seeds s where s.email = u.email) as seeded
@@ -65,7 +66,9 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
     const [{ n }] = await tx<{ n: number }[]>`select count(*)::int as n from app.users where role = 'admin' and is_active`;
     const linkRequests = await listPendingLinkRequests(tx);
     const upcoming = await upcomingHostedBookings(tx, users.map((u) => u.id));
-    return { users, adminCount: n, linkRequests, upcoming };
+    // Salesforce User overrides (spec 3.2); admin-only under row-level security.
+    const sfLinks = await salesforceUserLinks(tx, users.map((u) => u.id));
+    return { users, adminCount: n, linkRequests, upcoming, sfLinks };
   });
 
   // The chips count the users that match the search text; the table shows the chosen chip's users.
@@ -200,6 +203,11 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
                           </Badge>
                         ) : null}
                         {lastAdmin ? <Badge title="At least one admin must remain">Last admin</Badge> : null}
+                        {sfLinks.has(u.id) ? (
+                          <Badge tone="neutral" title={`Salesforce user ${sfLinks.get(u.id)!.sfUserId}`}>
+                            Salesforce user set
+                          </Badge>
+                        ) : null}
                       </span>
                     </TD>
                     <TD>
@@ -220,7 +228,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
                     <TD className="whitespace-nowrap text-muted">{formatRelative(u.last_login_at)}</TD>
                     <TD>
                       <UserRowActions
-                        user={{ id: u.id, name: u.name, role: u.role, isActive: u.is_active, upcoming: u.hosting }}
+                        user={{ id: u.id, name: u.name, role: u.role, isActive: u.is_active, upcoming: u.hosting, sfUserId: sfLinks.get(u.id)?.sfUserId ?? null }}
                         isSelf={u.id === user.id}
                         lastAdmin={lastAdmin}
                         canSignInAs={u.id !== user.id && canBeImpersonated({ role: u.role, isActive: u.is_active })}

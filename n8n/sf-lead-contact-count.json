@@ -236,8 +236,8 @@
     },
     {
       "parameters": {
-        "content": "## BTC Scheduler - SF Lead Contact Count\n\nSub-workflow of \"BTC Scheduler - SF Lead Actions\" (lead_status). Input `{ leadId, token }`, where `token` is the SF Token Broker's bearer token from the caller.\n\n- Reads the Lead's Email and counts other open Leads (`IsConverted = false`, another Id) and Contacts with that Email. Both 0 when the Lead has no Email.\n- Returns `{ openLeads, contacts, error, retryable }` only, never the email. Errors carry Salesforce error codes only.\n- Keeps no execution data (success and error), because this is the one step that reads a merchant's email.\n- Return Counts must stay the last node: n8n hands the last node's item to the caller.\n",
-        "height": 380,
+        "content": "## BTC Scheduler - SF Lead Contact Count\n\nSub-workflow of \"BTC Scheduler - SF Lead Actions\" (lead_status). Input `{ leadId, token }`, where `token` is the SF Token Broker's bearer token from the caller.\n\n- Reads the Lead's Email and counts other open Leads (`IsConverted = false`, another Id) and Contacts with that Email. Both 0 when the Lead has no Email.\n- Returns `{ openLeads, contacts, error, retryable }` only, never the email. Errors carry Salesforce error codes only.\n- Keeps no execution data (success and error), because this is the one step that reads a merchant's email.\n- Return Counts must stay the last node: n8n hands the last node's item to the caller.\n- Import into the same project and folder as SF Lead Actions, before it, and put this workflow's id in its Count Other Records node. No webhook; it never needs to be active.\n",
+        "height": 440,
         "width": 620
       },
       "id": "06c3451d-c890-5b8d-9d31-96a60b0e9674",

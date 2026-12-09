@@ -99,7 +99,7 @@ then `pnpm typecheck` and `pnpm lint`. No integration database or e2e run is nee
   from the environment, never printed): GET `query` only, SELECT only, prints status, row counts and
   field names, never record values. Tests: strings equal the workflow's, non-SELECT refused, only GET
   requests, no values or token in the output. Spec 16.3.
-- [ ] **D9. Privacy sweep and import notes.** Tests: across every branch fixture, no answer contains
+- [x] **D9. Privacy sweep and import notes.** Tests: across every branch fixture, no answer contains
   an email, a name or the token; the sticky notes of both files describe the contract, Redis keys,
   stored outcomes and the import steps (project, folder, inactive, sub-workflow id); final
   `pnpm typecheck`, `pnpm lint`, `pnpm test:unit`. Spec 8.1, 8.2.

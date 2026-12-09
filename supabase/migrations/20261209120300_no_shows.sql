@@ -34,7 +34,7 @@ create index if not exists bookings_end_check_idx on app.bookings (end_at)
 -- ---------------------------------------------------------------------------
 -- Tables
 -- ---------------------------------------------------------------------------
-create table app.rep_no_show_checks (
+create table if not exists app.rep_no_show_checks (
   id uuid primary key default gen_random_uuid(),
   booking_id uuid not null references app.bookings (id) on delete cascade,
   attempt smallint not null check (attempt >= 1),
@@ -50,11 +50,12 @@ create table app.rep_no_show_checks (
   updated_at timestamptz not null default now(),
   unique (booking_id, attempt)
 );
-create index rep_no_show_checks_checked_idx on app.rep_no_show_checks (checked_at) where checked_at is not null;
+create index if not exists rep_no_show_checks_checked_idx on app.rep_no_show_checks (checked_at) where checked_at is not null;
+drop trigger if exists rep_no_show_checks_touch on app.rep_no_show_checks;
 create trigger rep_no_show_checks_touch before update on app.rep_no_show_checks
   for each row execute function app.touch_updated_at();
 
-create table app.booking_no_shows (
+create table if not exists app.booking_no_shows (
   id uuid primary key default gen_random_uuid(),
   booking_id uuid not null references app.bookings (id) on delete cascade,
   kind text not null check (kind in ('merchant', 'rep')),
@@ -83,9 +84,9 @@ create table app.booking_no_shows (
   constraint booking_no_shows_undo check ((undone_at is null) = (undone_by_role is null))
 );
 -- At most one active row per kind, and at most one rep row per booking ever.
-create unique index booking_no_shows_active_idx on app.booking_no_shows (booking_id, kind) where undone_at is null;
-create unique index booking_no_shows_one_rep_idx on app.booking_no_shows (booking_id) where kind = 'rep';
-create index booking_no_shows_rep_user_idx on app.booking_no_shows (user_id, created_at)
+create unique index if not exists booking_no_shows_active_idx on app.booking_no_shows (booking_id, kind) where undone_at is null;
+create unique index if not exists booking_no_shows_one_rep_idx on app.booking_no_shows (booking_id) where kind = 'rep';
+create index if not exists booking_no_shows_rep_user_idx on app.booking_no_shows (user_id, created_at)
   where kind = 'rep' and undone_at is null;
 
 -- ---------------------------------------------------------------------------
@@ -95,6 +96,7 @@ alter table app.rep_no_show_checks enable row level security;
 alter table app.booking_no_shows enable row level security;
 
 grant select on app.rep_no_show_checks to app_user;
+drop policy if exists rep_no_show_checks_select on app.rep_no_show_checks;
 create policy rep_no_show_checks_select on app.rep_no_show_checks for select to app_user
   using (app.is_manager());
 
@@ -102,6 +104,7 @@ grant select (id, booking_id, kind, user_id, marked_by, marked_by_role, source, 
               disputed_at, disputed_by, dispute_closed_at, dispute_closed_by, created_at,
               undone_at, undone_by, undone_by_role, undo_reason)
   on app.booking_no_shows to app_user;
+drop policy if exists booking_no_shows_select on app.booking_no_shows;
 create policy booking_no_shows_select on app.booking_no_shows for select to app_user
   using (app.can_read_booking(booking_id) and (kind = 'merchant' or mode = 'notify' or app.is_manager()));
 
@@ -369,6 +372,7 @@ end;
 $$;
 revoke all on function app.booking_no_shows_webhook_events() from public;
 
+drop trigger if exists booking_no_shows_webhook_events on app.booking_no_shows;
 create trigger booking_no_shows_webhook_events
   after insert or update of undone_at on app.booking_no_shows
   for each row execute function app.booking_no_shows_webhook_events();

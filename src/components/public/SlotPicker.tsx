@@ -170,7 +170,7 @@ export function SlotPicker(props: Props) {
               <span className="text-danger">{t("slotsError")}</span>
               <button
                 type="button"
-                className="font-medium text-primary underline"
+                className="inline-flex min-h-11 items-center font-medium text-primary underline"
                 onClick={() => {
                   setSlots(null);
                   setReload((r) => r + 1);
@@ -183,7 +183,7 @@ export function SlotPicker(props: Props) {
           {!loading && !error && available.size === 0 && canNext ? (
             <button
               type="button"
-              className="mt-2 text-sm font-medium text-primary underline"
+              className="mt-1 inline-flex min-h-11 items-center text-sm font-medium text-primary underline"
               onClick={() => {
                 const n = addMonths(month.y, month.m, 1);
                 changeMonth(n.y, n.m);

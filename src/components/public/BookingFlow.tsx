@@ -7,6 +7,7 @@ import type { PublicEventType } from "@/server/booking/types";
 import { SlotPicker, type ClientSlot } from "./SlotPicker";
 import { Turnstile, type TurnstileHandle } from "./Turnstile";
 import { detectTimezone, formatDateTime, formatTime } from "./time";
+import { Spinner } from "@/components/ui/Spinner";
 
 const noop = () => () => {};
 
@@ -312,8 +313,9 @@ function IntakeForm(props: {
           <button
             type="submit"
             disabled={submitting}
-            className="inline-flex min-h-12 w-full items-center justify-center rounded-lg bg-primary px-6 text-base font-semibold text-primary-foreground transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+            className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-lg bg-primary px-6 text-base font-semibold text-primary-foreground transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
           >
+            {submitting ? <Spinner /> : null}
             {submitting ? t("submitting") : t("submit")}
           </button>
         </div>

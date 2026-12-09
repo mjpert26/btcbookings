@@ -198,9 +198,10 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
               ) : (
                 <ul className="divide-y divide-border">
                   {data.teams.map((t) => (
-                    <li key={t.id} className="flex items-center justify-between gap-2 px-5 py-3">
+                    <li key={t.id} className={`relative flex items-center justify-between gap-2 px-5 py-3${t.can_open ? " hover:bg-surface-alt" : ""}`}>
                       {t.can_open ? (
-                        <Link href={`/teams/${t.id}`} className="truncate font-medium text-navy hover:text-primary hover:underline">
+                        // Covers the row, so the whole row opens the team.
+                        <Link href={`/teams/${t.id}`} className="truncate font-medium text-navy after:absolute after:inset-0 after:content-[''] hover:text-primary hover:underline">
                           {t.name}
                         </Link>
                       ) : (

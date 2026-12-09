@@ -265,9 +265,10 @@ export default async function BookingsPage({ searchParams }: { searchParams: Pro
             </THead>
             <TBody>
               {rows.map((b) => (
-                <TR key={b.id}>
+                // The date link covers the whole row (after:inset-0), so any part of the row opens the booking.
+                <TR key={b.id} className="relative cursor-pointer">
                   <TD className="whitespace-nowrap">
-                    <Link href={`/bookings/${b.id}`} className="font-semibold text-primary hover:underline">
+                    <Link href={`/bookings/${b.id}`} className="font-semibold text-primary after:absolute after:inset-0 after:content-[''] hover:underline">
                       {formatDate(b.start_at, zone)}
                     </Link>
                     <div className="text-muted">

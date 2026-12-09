@@ -7,6 +7,7 @@ import { SlotPicker, type ClientSlot } from "./SlotPicker";
 import { Turnstile, type TurnstileHandle } from "./Turnstile";
 import { useDetectedTimezone } from "./BookingFlow";
 import { formatDateTime } from "./time";
+import { Spinner } from "@/components/ui/Spinner";
 
 type Props = {
   token: string;
@@ -179,9 +180,9 @@ export function ManageBooking(props: Props) {
     </div>
   ) : null;
   const primaryBtn =
-    "inline-flex min-h-11 items-center justify-center rounded-lg bg-primary px-5 text-sm font-semibold text-primary-foreground hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60";
+    "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-primary px-5 text-sm font-semibold text-primary-foreground hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60";
   const dangerBtn =
-    "inline-flex min-h-11 items-center justify-center rounded-lg bg-danger px-5 text-sm font-semibold text-white hover:bg-danger/90 disabled:cursor-not-allowed disabled:opacity-60";
+    "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-danger px-5 text-sm font-semibold text-white hover:bg-danger/90 disabled:cursor-not-allowed disabled:opacity-60";
   const secondaryBtn =
     "inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-white px-5 text-sm font-semibold text-primary hover:border-primary";
 
@@ -208,6 +209,7 @@ export function ManageBooking(props: Props) {
         {errorBox}
         <div className="flex flex-wrap gap-3">
           <button type="button" className={dangerBtn} disabled={busy} onClick={doCancel}>
+            {busy ? <Spinner /> : null}
             {busy ? t("manage.cancelling") : t("manage.cancelConfirm")}
           </button>
           <button type="button" className={secondaryBtn} onClick={closeView}>
@@ -225,7 +227,7 @@ export function ManageBooking(props: Props) {
           <h2 id="reschedule-heading" ref={viewHeading} tabIndex={-1} className="text-lg font-semibold outline-none">
             {t("manage.rescheduleHeading")}
           </h2>
-          <button type="button" className="text-sm font-medium text-primary underline" onClick={closeView}>
+          <button type="button" className="-mr-2 inline-flex min-h-11 items-center px-2 text-sm font-medium text-primary underline" onClick={closeView}>
             {t("manage.back")}
           </button>
         </div>
@@ -238,6 +240,7 @@ export function ManageBooking(props: Props) {
             {errorBox}
             <div className="flex flex-wrap gap-3">
               <button type="button" className={primaryBtn} disabled={busy} onClick={doReschedule}>
+                {busy ? <Spinner /> : null}
                 {busy ? t("manage.rescheduling") : t("manage.rescheduleConfirm")}
               </button>
               <button type="button" className={secondaryBtn} onClick={backToPicker}>

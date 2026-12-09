@@ -21,8 +21,10 @@ const variants: Record<ButtonVariant, string> = {
   subtle: "bg-primary/10 text-navy hover:bg-primary/15",
 };
 
+// Small buttons stay 32 px tall in dense layouts; an invisible ::after extends the hit area to
+// 40 px (Fitts's law) without moving anything.
 const sizes: Record<ButtonSize, string> = {
-  sm: "h-8 px-3 text-sm",
+  sm: "relative h-8 px-3 text-sm after:absolute after:inset-x-0 after:-inset-y-1 after:content-['']",
   md: "h-10 px-4 text-sm",
   lg: "h-12 px-6 text-base",
 };

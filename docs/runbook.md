@@ -15,7 +15,7 @@ select attempt_no, response_code, error, created_at from app.job_attempts where 
 select source, route, error_name, message, occurrences, last_seen_at from app.error_log where resolved_at is null order by last_seen_at desc limit 50;
 ```
 
-Contents: [Launch cutover](#launch-cutover), [Applying migrations](#applying-migrations-that-lock-busy-tables), [Monitoring](#monitoring), [Offboarding](#offboarding), [Sign in as](#sign-in-as-support), [Blocking time (agents)](#blocking-time-agents), [Booking pages for reps](#booking-pages-for-reps), [Promoting a user to admin](#promoting-a-user-to-admin), [Rollback](#rollback), [Restore](#restore), then incident procedures, including [All-day Outlook events on the wrong day](#all-day-outlook-events-on-the-wrong-day).
+Contents: [Launch cutover](#launch-cutover), [Applying migrations](#applying-migrations-that-lock-busy-tables), [Launch APIs release](#launch-apis-release-host-swap-salesforce-owner-sync-no-shows) (switches, migrations, order, rollback, host swap, owner sync, no-shows), [Monitoring](#monitoring), [Offboarding](#offboarding), [Sign in as](#sign-in-as-support), [Blocking time (agents)](#blocking-time-agents), [Booking pages for reps](#booking-pages-for-reps), [Promoting a user to admin](#promoting-a-user-to-admin), [Rollback](#rollback), [Restore](#restore), then incident procedures, including [All-day Outlook events on the wrong day](#all-day-outlook-events-on-the-wrong-day).
 
 ---
 
@@ -36,7 +36,7 @@ Do not use **Take everything live** on Admin > Import during the launch. It now 
 | 5 | Pair the n8n secrets (`N8N_SIGNING_SECRET` = `BTC_SCHEDULER_N8N_SIGNING_SECRET`, `SF_SYNC_SIGNING_SECRET` = `BTC_SCHEDULER_SIGNING_SECRET`), set them and `BTC_SCHEDULER_BASE_URL` in the n8n environment, and recreate the n8n containers at a quiet time (`docker compose up -d`; a restart does not reload the environment). | Admin > Settings shows `N8N_SIGNING_SECRET` set, and the Salesforce admin pages no longer show "Bookings cannot be sent to Salesforce yet" |
 | 6 | Test BTC Scheduler - SF Lead Create with its test URL (`docs/n8n-workflows.md`, "Import and test"), delete the test records, then activate it. Keep every Calendly n8n flow active. | The test returns `created` |
 | 7 | Give every page that will go live its Salesforce settings: **Admin > Lead routing > Apply settings in bulk**, then question mappings per page (`docs/n8n-workflows.md`, "Bulk settings"). A page without settings never sends its bookings to Salesforce. | No page planned for go-live is counted "without Salesforce settings" |
-| 8 | Apply the launch migrations (next section), then deploy a commit with a green CI run. | Production runs the new commit; **Project > Settings > Cron Jobs** in Vercel lists the eight crons in `vercel.json`, including `/api/cron/graph-delta-jobs` and `/api/cron/alerts` |
+| 8 | Apply the launch migrations (next section), then deploy a commit with a green CI run. | Production runs the new commit; **Project > Settings > Cron Jobs** in Vercel lists the nine crons in `vercel.json`, including `/api/cron/graph-delta-jobs`, `/api/cron/salesforce-jobs` and `/api/cron/alerts` |
 | 9 | In Admin > Settings, set `SLACK_ADMIN_NOTIFY_CHANNEL` (admin alerts) and `SLACK_BOOKINGS_CHANNEL` and `SLACK_HOST_DMS` (booking notifications), and invite the bot to those channels (`docs/slack-setup.md`). Resolve stale entries in Admin > Errors. | A test alert or booking post arrives |
 | 10 | Give hostless team pages hosts or leave them off; configure home page routing if the root URL will be shared (`docs/home-page.md`); enter company holidays as time off (Admin > Time off); merchant SMS reminders are on by default on every page once the provider is ready (`docs/reminders.md`). | Each item closed |
 
@@ -135,6 +135,245 @@ The launch migrations (`20261202100000` to `20261202170000`) are additive, and e
 
 ---
 
+## Launch APIs release (host swap, Salesforce owner sync, no-shows)
+
+This release adds host swaps, the Salesforce Lead owner sync, the Salesforce Lead Id on API bookings, the time off API, merchant and rep no-shows, and the rule that only admins can cancel a meeting after it has started. It ships in one release with the UI refresh (9dbd167), deployed in two pushes on the same evening. Every feature that writes to Salesforce or judges a rep sits behind a switch that is off at deploy. Design: `docs/superpowers/specs/2026-12-08-launch-apis-design.md`. The go-live steps are in `docs/go-live-checklist.md`.
+
+### Switches
+
+Set in **Admin > Settings**, group "Salesforce owner sync and no-shows" (global admins). A change takes effect on all instances within about 30 seconds, without a deploy. A value saved there wins over a Vercel value of the same name; the Vercel value is the fallback. While an instance cannot read Admin > Settings yet (a cold instance), job handlers retry the job instead of acting on a guess.
+
+| Setting | Values | Value at deploy | What it controls |
+|---|---|---|---|
+| `REP_NO_SHOW_MODE` | `off`, `record`, `notify` | `off` (unset) | `off`: nothing is checked. `record`: bookings are checked and the results are stored, visible to admins and managers only; nothing is sent to the rep, the admin channel, Salesforce or webhooks. `notify`: rep no-shows are also messaged, posted to the admin channel, written to Salesforce (unless `REP_NO_SHOW_SF_TASK` is off) and sent to unscoped webhook endpoints |
+| `REP_NO_SHOW_SINCE` | ISO instant, for example `2026-12-10T03:00:00Z` | empty | Required while the mode is not `off` (the panel refuses the combination, and the effective mode is `off` without it). Meetings that ended before this instant are never checked. When saved it may be at most 24 hours in the past, so turning the checks on never judges older meetings |
+| `REP_NO_SHOW_SF_TASK` | `on`, `off` | `on` (unset) | In `notify` mode, whether the completed "BTC Scheduler: Rep No-Show" Task is written to the Lead. Turn it off if partner users can see the Leads (open question Q10) |
+| `SF_LEAD_OWNER_SYNC` | `on`, `off` | `off` (unset) | Global kill switch of the Lead owner change after a host swap. Each page also needs its own setting "Change the Salesforce Lead owner when the host changes" (off by default) |
+| `SF_LEAD_ID_MATCH` | `on`, `off` | `off` (unset) | Whether an API booking with a Lead Id sends that Id to Lead Create |
+
+New environment variable: `N8N_LEAD_ACTION_WEBHOOK_PATH` (default `/webhook/btc-scheduler/lead-action`), the path of the Lead Actions workflow. It stays in Vercel with the other n8n URLs and is also checked by the Salesforce readiness notice.
+
+What each switch stops, and what it does not:
+
+- **`REP_NO_SHOW_MODE=off`.** The sweep selects nothing. Checks already queued end `not_evaluated: mode_off`. Rep no-show DMs and Salesforce Tasks already queued are skipped when they run (`mode_not_notify`, `no_task`). **The admin channel post of a rep no-show is a generic `slack_admin_alert` job whose text is built when the no-show is recorded, so a post that is already queued is not stopped by switching the mode.** Webhook deliveries already queued are still delivered. `record` stops new `notify` effects in the same way.
+- **`REP_NO_SHOW_SF_TASK=off`.** Stops Task creation, including jobs already queued (`skipped: no_task`). Clearing a rep no-show still renames a Task that exists.
+- **`SF_LEAD_OWNER_SYNC=off`.** No owner sync job is created for a swap (the REST answer says `salesforceOwner: not_applicable, disabled`), and a job already queued ends `skipped: disabled`. **The switch is partial:** Lead Create's shared writer still sets the Lead owner to the booking's current primary host on any later lead job (a reschedule, or a first lead job that is still retrying), exactly as it did before this release. Turning the switch on later does not reconcile swaps made while it was off; see "Swaps made while owner sync was off" below.
+- **`SF_LEAD_ID_MATCH=off`.** The requested Lead Id is stored and used for lookup, but `leadId` never leaves the app: the booking is sent to Lead Create exactly like an API booking without the field. **It must be off before Lead Create is restored from a backup** (the older workflow ignores `leadId` and would match by email).
+- **Deactivating the Lead Actions workflow** is the last resort. The Salesforce jobs of that workflow pause behind the circuit breaker and resume when it is active again; jobs that died are retried in bulk.
+
+### Applying the migrations of this release
+
+Eight files, applied by hand in the SQL editor before the feature code deploys, each followed by its `public.app_migrations` row. They are additive, so the earlier code (1958095 and 9dbd167) still runs on the new schema, with one intended exception: the cancel guard (below). `20261203180000_merchant_sms_default.sql` still goes in **after** the deploy. **Do not run `pnpm db:migrate` before the deploy:** it applies every unrecorded file in order and would apply `20261203180000` first, without a lock timeout.
+
+| File | Contents | Lock handling |
+|---|---|---|
+| `20261209120000_sf_lead_link.sql` | `app.bookings.sf_lead_id_requested` and `sf_lead_matched_by`, their checks and grants; the two lookup indexes; `event_type_sf_settings.sync_owner_on_host_change`; `app.salesforce_user_links` | Columns and checks inside `lock_timeout`; indexes built by hand first (below) |
+| `20261209120100_host_swap.sql` | `booking_hosts.assigned_at` and `assignment`; `app.swap_host_role`, `app.can_swap_booking_host`; role-aware `app.outlook_delete_superseded`; `audit_log_select` keeps `booking_swap` entries admin-only | `lock_timeout` |
+| `20261209120200_cancel_after_start.sql` | `app.guard_cancel_after_start()` and its trigger | `lock_timeout` |
+| `20261209120300_no_shows.sql` | `app.rep_no_show_checks`, `app.booking_no_shows`, RLS, the SECURITY DEFINER functions, the webhook trigger, `bookings_end_check_idx` | Index built by hand first; foreign keys to `app.bookings` inside `lock_timeout` |
+| `20261209120400_webhook_no_show_events.sql` | The two webhook event checks, `webhook_endpoints_rep_events_unscoped`, the 4-argument `app.enqueue_booking_webhook` | `lock_timeout` |
+| `20261209120500_sf_jobs.sql` | `app.sf_jobs`, `app.retry_sf_job`, `app.retry_sf_jobs`, `app.circuit_breakers` | None |
+| `20261209120600_api_idempotency_keys.sql` | `app.api_idempotency_keys` | None |
+| `20261209120700_launch_settings_keys.sql` | Lets `app.integration_settings` accept the five switch keys. **Apply it before the deploy:** without it, saving a switch in Admin > Settings fails | None |
+
+Procedure:
+
+1. Files that start with `set local lock_timeout = '3s';` must run **inside a transaction**: Supabase `apply_migration` does this, with `psql` use `-1`, and in the SQL editor wrap them as below. Outside a transaction Postgres warns and the timeout has no effect.
+
+   ```sql
+   begin;
+   -- contents of the migration file (it starts with set local lock_timeout = '3s';)
+   insert into public.app_migrations (name) values ('<file name>');
+   commit;
+   ```
+
+   If a file fails with a lock timeout, nothing was applied: wait a minute and run it again.
+2. Build the three `app.bookings` indexes by hand without blocking writes. `bookings_sf_lead_id_requested_idx` needs the new column, so add the two columns first, then build the indexes (each statement on its own, not in a transaction):
+
+   ```sql
+   begin;
+   set local lock_timeout = '3s';
+   alter table app.bookings
+     add column if not exists sf_lead_id_requested text,
+     add column if not exists sf_lead_matched_by text;
+   commit;
+
+   create index concurrently if not exists bookings_sf_lead_id_idx on app.bookings (sf_lead_id) where sf_lead_id is not null;
+   create index concurrently if not exists bookings_sf_lead_id_requested_idx on app.bookings (sf_lead_id_requested) where sf_lead_id_requested is not null;
+   create index concurrently if not exists bookings_end_check_idx on app.bookings (end_at)
+     where import_source is null and status in ('confirmed', 'flagged', 'cancelled');
+   ```
+
+   If a concurrent build fails it leaves an invalid index: `drop index concurrently app.<name>;` and run the statement again. The migration files use `if not exists` for the columns and indexes, so they then skip them.
+3. Apply the eight files in order, one at a time, each wrapped as above.
+4. **Validation locks.** In `20261209120000` (two checks on `app.bookings`), `20261209120100` (the check on `app.booking_hosts`) and `20261209120400` (the check on `app.webhook_deliveries`), `validate constraint` runs in the same transaction as `add constraint ... not valid`, so the `ACCESS EXCLUSIVE` lock is held while the table is scanned. The tables are small, and the migration rehearsal times these files with production-like row counts. Record the timings here after the rehearsal: `20261209120000`: ____, `20261209120100`: ____, `20261209120400`: ____.
+5. Check, read-only:
+
+   ```sql
+   select name from public.app_migrations where name >= '20261209' order by name;
+   select relname, relrowsecurity from pg_class
+   where relnamespace = 'app'::regnamespace
+     and relname in ('booking_no_shows', 'rep_no_show_checks', 'salesforce_user_links', 'api_idempotency_keys', 'circuit_breakers');
+   select indexrelid::regclass, indisvalid from pg_index
+   where indexrelid::regclass::text in ('app.bookings_sf_lead_id_idx', 'app.bookings_sf_lead_id_requested_idx', 'app.bookings_end_check_idx');
+   select tgname from pg_trigger where tgrelid = 'app.bookings'::regclass and not tgisinternal;
+   ```
+
+   The trigger list must include `bookings_guard_cancel_after_start`; every row of the second query must show `relrowsecurity = true`, and every index must be valid.
+
+### Order of the release
+
+1. Deploy with all switches off (`SF_LEAD_OWNER_SYNC`, `SF_LEAD_ID_MATCH` unset or `off`, `REP_NO_SHOW_MODE` unset or `off`) and the Lead Actions workflow inactive. Nothing new reaches Salesforce or Slack. **Project > Settings > Cron Jobs** in Vercel must list nine crons, including `/api/cron/salesforce-jobs`.
+2. Release night, after the verification checks: activate Lead Create (the reviewed 50-node file, `docs/n8n-workflows.md` "Rollout in two steps") and Lead Actions; apply Salesforce settings (B4) on the hidden test pages only; set `REP_NO_SHOW_SINCE` to the current time, then `REP_NO_SHOW_MODE` to `record` (it only reads Salesforce, nothing is sent). `SF_LEAD_OWNER_SYNC` stays off.
+3. Next morning, the end-to-end tests: turn `SF_LEAD_OWNER_SYNC` on immediately before test E7 (host swap with a free target). At that point only the test pages have Salesforce settings, and only they have "Change the Salesforce Lead owner when the host changes" on, so no real Lead can change owner. If E7 fails, turn it off again. When E7 and E12 (rep no-show in `record` mode) pass, give the pilot pages their Salesforce settings, then turn the per-page setting on for pilot pages only, then the waves.
+4. `SF_LEAD_ID_MATCH` only after the `leadId` change of Lead Create (step 2) is applied and its tests and test E13 pass, possibly days later.
+5. `REP_NO_SHOW_MODE=notify` only after the owner has reviewed at least five business days of `record` results (the pilot plus five business days), the reps have been told the rule, and the open questions Q7, Q9 and Q10 are answered.
+
+### If Salesforce is not ready
+
+Leave Lead Create and Lead Actions inactive and all three switches off. The release still delivers the new UI, the admin-only API and MCP, permissions, the SMS default, the all-day fix, host swaps (Outlook, emails, Slack, reminders, audit and webhooks; the owner sync answers `not_applicable: disabled`), reschedules that keep swapped hosts, the cancellation-after-start rule, merchant no-shows, the time off API, and Lead Id storage and lookup. It does not deliver Lead Create, the owner sync, Lead Id matching or rep no-shows (the mode stays `off`; in `record` every check would be `not_evaluated: no_lead`). Lead jobs of the few pages with settings pause behind the `n8n_lead_create` breaker without using attempts; after Lead Create is activated, retry the dead ones in bulk (below).
+
+### Rollback of this release
+
+1. **Switches off first** (Admin > Settings, about 30 seconds). This removes every new effect on Salesforce and Slack without a deploy.
+2. Then Vercel Instant Rollback to the first deployment of the evening (9dbd167), or to 1958095; see [Rollback](#rollback). The release was pushed in two pushes so each half has a rollback target.
+3. New job kinds (`sf_lead_owner_sync`, `rep_no_show_check`, `rep_no_show_followup`, `sf_rep_no_show_task`) stay pending under older code, which does not know them, and run after a re-promote. The older deployment has no `/api/cron/salesforce-jobs`; `sf_lead_create` runs in its main worker as before.
+4. API bookings with a requested Lead Id made during the rollback are processed by the older handler as first bookings matched by email (the same as the switch off), because `sf_lead_id` is not set at insert. After a re-promote, list them for admin review. Nothing is re-sent automatically, because that would write the meeting to a second Lead:
+
+   ```sql
+   select id, created_at, start_at, sf_lead_id_requested, sf_lead_id, sf_lead_status
+   from app.bookings
+   where sf_lead_id_requested is not null
+     and sf_lead_id is distinct from sf_lead_id_requested
+     and created_at >= '<rollback start, UTC>'
+   order by created_at;
+   ```
+5. The cancel guard (below) stays in place: older code shows an error for a host cancel after the start, which fails closed.
+6. Do not subscribe webhook endpoints to the four new events until the rollback window closes.
+7. Restoring Lead Create from a backup: turn `SF_LEAD_ID_MATCH` off first.
+
+### Host swap and Salesforce owner sync
+
+A swap is available to admins on any booking and to team admins on their team's pages (Change host on the booking page, REST and MCP for admin keys). It is refused for imported, cancelled, rescheduled and started bookings, and while an admin is signed in as someone. Details: `docs/api-and-mcp.md`, `docs/PLAN.md` (4.6).
+
+- **Assign anyway** (web) and `force: true` (REST) override Outlook busy, "Outlook could not be checked live" and working hours for admins and team admins, and time off and out of office for admins only. They need a reason. A BTC double booking and the other hard blocks can never be overridden. **MCP cannot force.** A swap to a rep whose Salesforce user is the parking owner proceeds; the Lead owner sync is skipped with `parking_owner`.
+- Every forced swap, and every team admin assigning a booking to themselves, is posted to the admin Slack channel (booking link, kinds of conflict, no reason text). The reason and the conflict times are in the admin-only audit entry `booking_swap.detail` (Admin > Audit log, entity type `booking_swap`).
+- The new host is not checked for a rep no-show on this meeting when the swap was forced or made less than 2 hours before the start; the Change host dialog says so.
+- A swapped host is kept on reschedule, so the Lead owner stays consistent.
+
+**Owner sync.** It runs only when the primary host changed, the page's owner mode is `assigned_host`, the page's setting "Change the Salesforce Lead owner when the host changes" is on, `SF_LEAD_OWNER_SYNC` is on and the booking is not imported. The job syncs the Lead to whoever is the primary host when it runs, so a chain A to B to C ends with C. It waits while a lead job of the booking is open, skips a Lead protected by the partner duplicate check, and changes the owner only when the current owner is someone who has been a host of the booking, a queue or the integration user.
+
+The booking page's Salesforce card (admins) shows the last outcome. Skipped outcomes are successful jobs:
+
+| Reason | Meaning and action |
+|---|---|
+| `disabled`, `page_setting_off`, `owner_mode` | The switch, the page setting or the page's owner mode is off. Turn it on and use Re-sync Salesforce owner if the change is still wanted |
+| `owner_not_found`, `owner_ambiguous` | No, or more than one, active Standard Salesforce user matches the new host's email. Set an override (Admin > Users > More actions > Salesforce user…, a 005 Id), then Re-sync |
+| `owner_changed_elsewhere` | Someone who was never a host owns the Lead (for example a manager reassigned it). Nothing was changed. Re-sync with "Override the Salesforce owner change" and a reason (3 to 500 characters, kept in the admin-only audit entry `booking_swap.owner_override`) only if the swap should win. The override skips only this check |
+| `partner_protected` | The partner duplicate check protects this Lead's owner |
+| `converted_lead`, `lead_not_found`, `lead_merged`, `hot_lead`, `parking_owner` | Never changed. A Hot Lead is not moved between reps |
+| `superseded`, `booking_not_live`, `no_lead` | A newer sync of the booking will run; the booking was cancelled or rescheduled; the booking has no Lead yet |
+
+Re-sync Salesforce owner is admin-only and web only. It is offered when the booking is live, the page setting and the switch are on and owner mode is `assigned_host`. After a failed job, use **Retry** on Admin > Salesforce jobs instead.
+
+**Swaps made while owner sync was off.** No job exists for them. Admins can re-sync a booking; this lists the manual primary swaps that have no owner sync job:
+
+```sql
+select a.created_at, a.entity_id as booking_id, a.after ->> 'swapId' as swap_id, a.after ->> 'toUserId' as to_user_id
+from app.audit_log a
+where a.action = 'booking.reassign' and a.entity_type = 'booking'
+  and a.after ->> 'manual' = 'true' and a.after ->> 'role' = 'primary'
+  and not exists (
+    select 1 from app.jobs j
+    where j.kind = 'sf_lead_owner_sync' and j.idempotency_key = a.entity_id || ':sf_owner:' || (a.after ->> 'swapId'))
+order by a.created_at;
+```
+
+**Per-page setting in bulk.** The checkbox is part of the template in **Admin > Lead routing > Apply settings in bulk**. Leave it off in the template: with **Replace existing settings** the template's value overwrites the setting of pages that already have it on. Turn it on per page, in the page's own Salesforce settings, only after tests E7 and E12 pass (Admin > Lead routing lists which pages have it on).
+
+**Salesforce user overrides.** Before launch the active BTC users are compared with Salesforce users under both rules (the strict owner rule and Lead Create's plain-email rule) and the unmatched, ambiguous and rule-dependent people get an override. Lead Create and the shared writer do not use overrides: a rep whose email differs between the systems is not set as Lead owner when a booking is made, and the rep no-show check does not charge that rep unless an override is set.
+
+### Salesforce lane, circuit breakers and retries
+
+`/api/cron/salesforce-jobs` runs every minute (the ninth cron, `maxDuration` 60). It first runs the rep no-show sweep, then the jobs that call n8n: `sf_lead_create`, `sf_lead_owner_sync`, `rep_no_show_check`, `rep_no_show_followup` and `sf_rep_no_show_task`. The main worker never claims these, so a slow n8n (10 to 20 second timeouts) does not delay confirmation emails, Outlook or Slack. Without the cron route in the Cron Jobs list these jobs do not run.
+
+- **Breakers.** Two, in `app.circuit_breakers`: `n8n_lead_create` (`sf_lead_create`) and `n8n_lead_actions` (the other four kinds), so an inactive Lead Actions workflow cannot pause Lead Create. Five consecutive transient failures (timeout, network error, 401, 404, 429, 5xx) open a breaker for 5 minutes. While it is open the lane does not claim that breaker's jobs: they stay pending and use no attempts. After the pause one job is tried, and a success resets the count. The Admin overview and Admin > Salesforce jobs show "Salesforce jobs paused until <time>". A 404 or 401 trips the breaker too, so a missing or inactive workflow looks like this.
+
+  ```sql
+  select name, consecutive_failures, open_until from app.circuit_breakers;
+  ```
+- **Retry.** On Admin > Salesforce jobs: **Retry** per dead or failed job (audited `sf_job.retry`; `sf_lead_job.retry` for lead creation), and **Retry dead jobs in bulk** for one kind and a date range, up to 500 jobs per run (`sf_job.retry_bulk`). Use the bulk retry after an n8n outage and after activating the workflows. Each job is checked as a single retry would be: an owner sync of a booking that is no longer live, a Task create of a cleared rep no-show, and a check that is no longer pending are refused. Skipped outcomes are successful jobs and are redone with Re-sync Salesforce owner, not Retry.
+- **Dead jobs** of the new kinds are reported by the alerts cron like other dead jobs. Lead jobs retry for about 26.6 hours; rep no-show checks retry for about 74 hours, so a late answer is still correct (only changes inside the meeting window count).
+- **Token cache.** The Salesforce Token Broker caches its access token in Redis (`sf:access_token`) for up to 50 minutes. After changing or re-authorizing the integration user, delete that Redis key, or calls keep failing with the revoked session until it expires. This affects Lead Create and Lead Actions alike.
+- **Lead Actions executions.** The workflow keeps error executions during the pilot (`saveDataErrorExecution: all`; its requests hold Ids, picklist values, times and employee emails only) and no success data. Review that setting once `notify` is stable. The sub-workflow that reads a merchant's email keeps no execution data. Idempotency records for writes are in Redis under `btc-scheduler:lead-action:<key>` (30 days) and hold final outcomes only.
+
+```sql
+select kind, status, count(*) from app.jobs
+where kind in ('sf_lead_create', 'sf_lead_owner_sync', 'rep_no_show_check', 'rep_no_show_followup', 'sf_rep_no_show_task')
+  and created_at > now() - interval '1 day' group by 1, 2 order by 1, 2;
+```
+
+### Salesforce Lead Id on API bookings
+
+`salesforceLeadId` on `POST /api/v1/bookings` is stored in `sf_lead_id_requested` and can be looked up at once (`GET /api/v1/bookings?salesforceLeadId=`). The Salesforce card shows the outcome: matched by Lead Id, or skipped with a plain reason ("The Lead Id does not match the invitee", "No Lead has this Id", "The Lead with this Id is converted"). In every skipped case nothing is written to Salesforce and no Lead is created. `lead_id_not_honoured` means Lead Create answered by email instead of by Id (an older workflow): the job failed permanently, `sf_lead_id` was not set, and Lead Create may already have written to the matched Lead, so turn `SF_LEAD_ID_MATCH` off and check the workflow version. Before retrying a booking after a wrong answer, delete its Redis key `btc-scheduler:lead:<bookingId>`, or n8n replays the stored answer.
+
+### No-shows
+
+**Merchant no-show.** An active host of a booking marks the merchant as a no-show on the booking page from the meeting's start until 7 days after its end; admins at any time. Team admins, page owners and managers cannot, and nobody can while signed in as someone. Undo is available to the same people. Marks are audited (`booking.merchant_no_show`, `booking.merchant_no_show_undo`), not written to Salesforce and not posted to Slack. Webhook endpoints can subscribe to `booking.no_show` and `booking.no_show_removed`.
+
+**Rep no-show check.** The sweep creates one check for each booking whose meeting ended 30 minutes ago or more (and no more than 24 hours ago, and not before `REP_NO_SHOW_SINCE`), including bookings made before the release, reschedules and swaps. If the cron route is down for more than 24 hours, meetings that ended earlier are not checked (there is no backfill). Imported Calendly bookings are never checked.
+
+Reading a check (also on the booking page: Salesforce card, admins):
+
+```sql
+select c.attempt, c.due_at, c.checked_at, c.mode, c.outcome, c.reason, c.evidence
+from app.rep_no_show_checks c where c.booking_id = '<booking id>' order by c.attempt;
+
+select outcome, reason, count(*) from app.rep_no_show_checks
+where checked_at > now() - interval '1 day' group by 1, 2 order by 3 desc;
+```
+
+| Outcome | Meaning |
+|---|---|
+| `held` | The meeting counts as held: the Lead was converted (`converted`), or a user changed Status (`status_changed`) or Status Detail (`status_detail_changed`), or the Lead was stamped "Meeting No Show" (`no_show_stamped`) between the start and 30 minutes after the end |
+| `rep_no_show` | The rep owned the Lead at the start, the Lead still said "Meeting Booked" and nothing changed in that window. A `booking_no_shows` row exists |
+| `merchant_no_show` | A host or admin had marked the merchant as a no-show before the check. If the mark is undone later, the booking is checked again (attempt 2, same window) |
+| `not_evaluated` | A deliberate non-decision, never a record. Reasons: `mode_off`, `booking_not_live`, `cancelled_after_start`, `flagged`, `no_host`, `forced_assignment`, `late_assignment`, `outlook_event_missing`, `no_lead`, `lead_pending`, `lead_not_found`, `lead_merged`, `history_unavailable`, `rep_not_in_salesforce`, `lead_owned_by_other`, `lead_meeting_time_differs`, `converted_outside_window`, `changed_before_start`, `multiple_records` (other open Leads or Contacts share the merchant's email). `lead_pending` means Lead Create had not finished; most checks are `not_evaluated` until Lead Create is live and the page has Salesforce settings |
+| `error` | Salesforce or n8n could not be reached for about 74 hours (`attempts_exhausted`). Never a no-show. Retry the job on Admin > Salesforce jobs |
+
+`history_unavailable` on many checks usually means Lead field history is off for Status, Status Detail or Owner, or the integration user cannot read `LeadHistory`; check `FieldDefinition` (`IsFieldHistoryTracked`) in Salesforce.
+
+**Disputes, clearing and keeping.** A host who marks the merchant no-show after a rep no-show was recorded does not remove the record: it becomes "disputed", shown to admins and managers (and to the rep for `notify` records). Disputed records still count until an admin clears them (reason of 3 to 500 characters; the record stays visible as cleared, and a `notify` record's Salesforce Task is renamed "BTC Scheduler: Rep No-Show (cleared)", not deleted) or keeps them (web only). Admin > No-shows lists open disputes in their own column.
+
+```sql
+select n.booking_id, n.user_id, n.mode, n.created_at, n.disputed_at
+from app.booking_no_shows n
+where n.kind = 'rep' and n.undone_at is null and n.disputed_at is not null and n.dispute_closed_at is null;
+```
+
+**Visibility.** Rep records in `record` mode are visible to admins and managers only (database policy), in every query including the bookings list, the API and the team Distribution card. `notify` records are also visible to the charged rep, the team admins of the page's team and the booking's hosts. Admin > No-shows (`/admin/no-shows`) is the report for admins (managers read only).
+
+**Late actions.** For every rep no-show a follow-up read at 24 hours after the due time stores the first later change by a user in the check's evidence (`lateAction`). In `record` mode this shows how many reps act after the window, to decide whether a longer window or an automatic clear is wanted before `notify`:
+
+```sql
+select count(*) filter (where jsonb_typeof(c.evidence -> 'lateAction') = 'object') as acted_later,
+       count(*) filter (where jsonb_typeof(c.evidence -> 'lateAction') = 'null') as no_later_action,
+       count(*) filter (where c.evidence -> 'lateAction' is null) as follow_up_pending
+from app.rep_no_show_checks c where c.outcome = 'rep_no_show';
+```
+
+**Duplicate Salesforce alert.** Salesforce already messages the Lead owner and team lead 60 minutes after the start when Status Detail is still "Meeting Booked". For a 30-minute meeting the BTC check (end + 30 minutes) and Salesforce's fire at the same moment. Agree with the Salesforce administrator before `notify` whether to keep both. To test without a real Salesforce post, change the test Lead's Status Detail between BTC's check and Salesforce's, or warn that channel first.
+
+### Cancelling after the start, and Outlook changes
+
+Once a meeting has started, only an admin can cancel it, with a reason of at least 3 characters: the Cancel button is shown only to admins then, REST and MCP answer 409 `reason_required` without a reason, and a database trigger refuses a direct update by anyone else. A host who needs a started meeting cancelled asks an admin. Deleting or moving the Outlook event of a meeting that has started no longer cancels or flags the booking; changes before the start behave as before. Cancellations after the start are still selected by the rep no-show sweep and recorded as `not_evaluated: cancelled_after_start`, so the report shows a pattern.
+
+### Time off API and webhooks
+
+The time off API (`/api/v1/time-off`, MCP `list_time_off`, `add_time_off`, `remove_time_off`) applies the rules and limits of Admin > Time off (100 upcoming blocks per person) and is audited with `via` `api` or `mcp`. Its idempotency keys are kept in `app.api_idempotency_keys` for 30 days by the maintenance cron. The four no-show webhook events are described in `docs/webhooks.md`; do not subscribe endpoints to them until the rollback window of the release closes, and never a team-limited endpoint to the two rep events.
+
+---
+
 ## Monitoring
 
 In launch week one named person runs these checks every hour on launch day, then daily.
@@ -155,7 +394,7 @@ Each condition is posted once (`app.alert_state`). Setup: set `SLACK_ADMIN_NOTIF
 
 `/admin`:
 
-- **Dead jobs, last 7 days.** Counts per job kind (reminders cancelled with their booking are not counted) and a list of dead Outlook event and email jobs with **Retry**. Retry runs the job now with a full new set of attempts and is audited (`job.retry`). Fix the cause first, for example by asking the host to reconnect Outlook. Salesforce lead jobs are retried on Admin > Salesforce jobs.
+- **Dead jobs, last 7 days.** Counts per job kind (reminders cancelled with their booking are not counted) and a list of dead Outlook event and email jobs with **Retry**. Retry runs the job now with a full new set of attempts and is audited (`job.retry`). Fix the cause first, for example by asking the host to reconnect Outlook. Salesforce jobs (lead creation, owner sync, rep no-show checks and Tasks) are retried on Admin > Salesforce jobs. The overview also shows "Salesforce jobs paused until <time>" while a circuit breaker is open, the dead Salesforce lane jobs, and the Salesforce owner changes not applied in the last 7 days.
 - **Broken Outlook connections.** Ask the rep to use **Reconnect Outlook** on their dashboard or the link in their email.
 - Open sync alerts and Slack channels with problems.
 
@@ -204,9 +443,13 @@ where kind = 'email_send' and status = 'succeeded' and result ->> 'sent' = 'fals
 
 -- Salesforce lead jobs that are not done
 select status, count(*), max(attempts) from app.sf_lead_jobs where status <> 'succeeded' group by 1;
+
+-- Salesforce lane jobs (owner sync, rep no-show checks, follow-ups, Tasks) that are not done, and the breakers
+select kind, status, count(*), max(attempts) from app.sf_jobs where kind <> 'sf_lead_create' and status <> 'succeeded' group by 1, 2 order by 1, 2;
+select name, consecutive_failures, open_until from app.circuit_breakers;
 ```
 
-All clean means: no dead jobs except cancelled reminders, every new Admin > Errors fingerprint understood or ticketed, every `sf_lead_create` job succeeded or explained, and every email job sent.
+All clean means: no dead jobs except cancelled reminders, every new Admin > Errors fingerprint understood or ticketed, every `sf_lead_create` job succeeded or explained, every email job sent, and, once the launch APIs are on, no open circuit breaker, every Salesforce lane job succeeded or explained (a skipped owner change or a `not_evaluated` check is an explanation, not a failure), and no unexplained rep no-show (see [Launch APIs release](#launch-apis-release-host-swap-salesforce-owner-sync-no-shows)).
 
 ---
 
@@ -333,6 +576,7 @@ Use the smallest level that removes the problem.
 
 | Level | When | Action | Notes |
 |---|---|---|---|
+| 0. Feature switch | One launch feature misbehaves (owner changes or Tasks on the wrong Lead, rep no-shows recorded wrongly in bulk) | Set `REP_NO_SHOW_MODE` to `off`, `SF_LEAD_OWNER_SYNC` to `off` or `SF_LEAD_ID_MATCH` to `off` in Admin > Settings (about 30 seconds), or deactivate the n8n workflow "BTC Scheduler - SF Lead Actions". | No deploy. Fix forward. Limits of each switch: [Launch APIs release](#launch-apis-release-host-swap-salesforce-owner-sync-no-shows). |
 | 1. Page or rep | One rep or team has a problem | **Pause** on the rep's or team's row in Admin > Import (audited, `import.calendly.pause`). Point that rep's Salesforce link back to Calendly. | Calendly links keep working. Invitees who booked on a paused page can cancel but not reschedule, so the rep handles reschedules by hand. |
 | 2. Application | A regression in the deployed code | Vercel **Instant Rollback** to the recorded previous production deployment. Once the fix is deployed, **Promote** it (Deployments > the deployment > Promote, or `vercel promote <deployment>`). | After an Instant Rollback, new production deployments build but receive no traffic until one is promoted. See the rules below. |
 | 3. Data | Data loss or corruption | [Restore](#restore). | Emails, Outlook events and Salesforce writes already made cannot be undone. |
@@ -341,7 +585,8 @@ Use the smallest level that removes the problem.
 Rules for an application rollback:
 
 - **Never roll back to a deployment built before 2026-11-12.** Those deployments have `APP_BASE_URL=https://btcbookings.vercel.app`, so every booking posted from `book.bigthinkcapital.com` fails with 403, and they ignore the keys in Admin > Settings. A deployment built before 2026-11-20 also ignores time off.
-- **Keep launch-week migrations additive** (new tables, columns, functions and indexes; nothing dropped or renamed that older code reads), so an older deployment still runs on the current schema. The schema has been additive since 2026-10-23.
+- **Keep launch-week migrations additive** (new tables, columns, functions and indexes; nothing dropped or renamed that older code reads), so an older deployment still runs on the current schema. The schema has been additive since 2026-10-23. The one intended exception is the cancel guard of `20261209120200_cancel_after_start.sql`: older code gets an error when a host cancels a meeting after its start, which fails closed.
+- Jobs of the kinds `sf_lead_owner_sync`, `rep_no_show_check`, `rep_no_show_followup` and `sf_rep_no_show_task` stay pending under a deployment built before 2026-12-09, which has no handler for them and no `/api/cron/salesforce-jobs`. Do not subscribe webhook endpoints to the four no-show events until the rollback window closes: the older Admin > Webhooks form rejects them.
 - A deployment built before the launch fixes (commit `9dfebca` or older) has no admin alerts, offboarding, lead retry schedule or Slack booking notifications. Before rolling back that far, unset `SLACK_BOOKINGS_CHANNEL` and `SLACK_HOST_DMS` in Admin > Settings: the older code does not know the Slack booking notices or the host "Outlook could not update your calendar" email, and those jobs fail when they run. Jobs of kinds it has no handler for (`slack_channel_post`, `slack_admin_alert`, `outlook_reconnect_email`) stay pending until a newer deployment is promoted.
 - A deployment built before the partner extras (migration `20261202180000_sf_partner_extras.sql`) runs on the current schema, but it does not send the partner options to n8n and has no handler for `partner_email` jobs, which stay pending until a newer deployment is promoted. Their handler checks the page's options and the booking again when it runs. See `docs/partner-extras.md`.
 - Cron jobs follow the deployment's `vercel.json`. After a rollback and after a promote, check **Project > Settings > Cron Jobs**.
@@ -522,7 +767,7 @@ where j.status in ('failed', 'dead') order by j.created_at desc;
 **By error.**
 
 - `401` from n8n: the signature failed. The app's `N8N_SIGNING_SECRET` (**Admin > Settings**, else Vercel) must equal `BTC_SCHEDULER_N8N_SIGNING_SECRET` (n8n), and the clocks must be within 5 minutes. A 401 is retried on the lead schedule even though n8n marks it not retryable, so leads are not lost while the secrets are fixed.
-- `404` from n8n: the workflow **BTC Scheduler - SF Lead Create** is inactive or the webhook path changed (`N8N_LEAD_WEBHOOK_PATH`).
+- `404` from n8n: the workflow **BTC Scheduler - SF Lead Create** is inactive or the webhook path changed (`N8N_LEAD_WEBHOOK_PATH`). Five failures like this in a row open the `n8n_lead_create` circuit breaker: the jobs wait (no attempts used) and Admin > Salesforce jobs says "paused until <time>". After activating the workflow, retry the dead ones in bulk.
 - `duplicate`: Salesforce duplicate rules or `DuplicateCheckHandler` matched an existing Lead. This is not retried. The booking stores the matched Lead ID when Salesforce returns one. Review the existing Lead. No retry is needed unless the rule was wrong.
 - `REQUIRED_FIELD_MISSING` / `FIELD_CUSTOM_VALIDATION_EXCEPTION` / `INVALID_FIELD`: the booking page's field mapping does not satisfy Lead validation. Fix it in the page's **Salesforce settings** (from **Admin > Lead routing**), then select **Retry**.
 - Token errors inside n8n: check the **SF Token Broker** workflow (`7wen5ULQg7DBlCvC`) and the Redis cache key `sf:access_token`.

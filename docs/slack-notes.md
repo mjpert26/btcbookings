@@ -81,6 +81,10 @@ Source: https://docs.slack.dev/apis/web-api/rate-limits
   for removals. A full user group resync of a large team can reach Tier 2 and then backs off
   the same way.
 
+## Messages added by host swaps and rep no-shows (2026-12-09)
+
+The release adds no new Slack scope or method. A DM to the removed host (`booking_removed`) and to a rep (`rep_no_show`) go out through `chat.postMessage` to the user id found with `users.lookupByEmail`, like the agent reminders; the admin channel posts (forced host change, a team admin assigning a meeting to themselves, a rep no-show) are `slack_admin_alert` jobs posted with `chat.postMessage` to `SLACK_ADMIN_NOTIFY_CHANNEL`, like the operations alerts, so the bot must be invited to that channel. Texts and gating are in `docs/slack-setup.md` (section 11). The channel post limit of about one message per second per channel is not a concern at this volume. A rep no-show DM is gated by `REP_NO_SHOW_MODE`, not by `SLACK_HOST_DMS`.
+
 ## Other facts
 
 - `conversations.join` works on public channels only in practice; the method lists

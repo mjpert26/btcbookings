@@ -37,10 +37,11 @@ A key counts as unavailable when it may be set in the panel but its value cannot
 | Bot protection (Turnstile) | `TURNSTILE_SECRET_KEY` | secret |
 | Bot protection (Turnstile) | `TURNSTILE_SITE_KEY` | plain |
 | Salesforce and n8n | `N8N_SIGNING_SECRET`, `N8N_LOOKUP_TOKEN` (at least 32 characters), `SF_SYNC_SIGNING_SECRET`, `SF_QUEUE_PUSH_BEARER` | secret |
+| Salesforce owner sync and no-shows | `REP_NO_SHOW_MODE` (`off`, `record`, `notify`), `REP_NO_SHOW_SINCE` (ISO instant), `REP_NO_SHOW_SF_TASK` (`on` or `off`), `SF_LEAD_OWNER_SYNC` (`on` or `off`), `SF_LEAD_ID_MATCH` (`on` or `off`) | plain |
 
 Values are validated with the same rules `src/server/env.ts` applies to the variable (`integrationValueRules`), after trimming. Empty values, values longer than 4096 characters and values with line breaks or other control characters are refused. In production, Cloudflare's Turnstile test keys (site and secret keys that start with `1x`, `2x` or `3x` followed by zeros) are refused as well: they either let every request pass or block every booking.
 
-These stay in Vercel and cannot be changed in the app: `DATABASE_URL`, `TOKEN_ENCRYPTION_KEYS`, `TOKEN_ENCRYPTION_ACTIVE_KID`, `ENTRA_*`, `CRON_SECRET`, `IP_HASH_SALT`, `APP_BASE_URL`, `MCP_BASE_URL`, `ADMIN_EMAILS`, `ALLOWED_EMAIL_DOMAINS`, `N8N_BASE_URL`, `N8N_LEAD_WEBHOOK_PATH` and `N8N_LOOKUP_WEBHOOK_PATH`. The n8n URLs are excluded on purpose: the app sends signed payloads and the lookup bearer token to them, so an editable URL would let anyone with admin access redirect those requests. The page lists these variables as Set or Missing, never with their values.
+These stay in Vercel and cannot be changed in the app: `DATABASE_URL`, `TOKEN_ENCRYPTION_KEYS`, `TOKEN_ENCRYPTION_ACTIVE_KID`, `ENTRA_*`, `CRON_SECRET`, `IP_HASH_SALT`, `APP_BASE_URL`, `MCP_BASE_URL`, `ADMIN_EMAILS`, `ALLOWED_EMAIL_DOMAINS`, `N8N_BASE_URL`, `N8N_LEAD_WEBHOOK_PATH`, `N8N_LEAD_ACTION_WEBHOOK_PATH` and `N8N_LOOKUP_WEBHOOK_PATH`. The n8n URLs are excluded on purpose: the app sends signed payloads and the lookup bearer token to them, so an editable URL would let anyone with admin access redirect those requests. The page lists these variables as Set or Missing, never with their values.
 
 ## Storage and access
 
@@ -50,7 +51,7 @@ These stay in Vercel and cannot be changed in the app: `DATABASE_URL`, `TOKEN_EN
 - Decryption happens only in the resolver, on the service connection.
 - Check constraints allow only the managed key names and require `value_enc` for secrets and `value_plain` for plain keys.
 
-Migrations: `supabase/migrations/20261112120000_integration_settings.sql`; `supabase/migrations/20261113120000_twilio_settings.sql` adds `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_FROM_NUMBER` to the allowed keys. Saving a Twilio key fails until it is applied. `supabase/migrations/20261116120000_home_routing.sql` adds `N8N_LOOKUP_TOKEN` (secret) and creates the home page routing table; saving `N8N_LOOKUP_TOKEN` fails until it is applied. `supabase/migrations/20261202150000_slack_booking_notices.sql` adds `SLACK_BOOKINGS_CHANNEL` and `SLACK_HOST_DMS`. The key check lists every key, so a migration that adds keys must list all earlier ones too (`tests/unit/integration-settings.test.ts` compares the list with `MANAGED_KEYS`).
+Migrations: `supabase/migrations/20261112120000_integration_settings.sql`; `supabase/migrations/20261113120000_twilio_settings.sql` adds `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_FROM_NUMBER` to the allowed keys. Saving a Twilio key fails until it is applied. `supabase/migrations/20261116120000_home_routing.sql` adds `N8N_LOOKUP_TOKEN` (secret) and creates the home page routing table; saving `N8N_LOOKUP_TOKEN` fails until it is applied. `supabase/migrations/20261202150000_slack_booking_notices.sql` adds `SLACK_BOOKINGS_CHANNEL` and `SLACK_HOST_DMS`. `supabase/migrations/20261209120700_launch_settings_keys.sql` adds the five launch switches below; saving one fails until it is applied, so apply it before the release deploys. The key check lists every key, so a migration that adds keys must list all earlier ones too (`tests/unit/integration-settings.test.ts` compares the list with `MANAGED_KEYS`).
 
 ## Notes per key
 
@@ -61,6 +62,20 @@ Migrations: `supabase/migrations/20261112120000_integration_settings.sql`; `supa
 - `SLACK_HOST_DMS`: `on` sends hosts a Slack message for the same changes and 5 minutes before each meeting; `off` or unset sends none.
 
 Set the two booking keys here rather than in Vercel. Like the Twilio keys, they have a strict format, and an invalid Vercel value (for example `SLACK_HOST_DMS=true` or a channel name) makes the environment check fail, so every request to the app fails until it is corrected; this page refuses invalid values instead. Setup and message content: `docs/slack-setup.md` (sections 9 and 10).
+
+### Salesforce owner sync and no-shows
+
+Five plain keys, one group, for features that write to Salesforce or judge reps. Each can be changed at any time without a deploy; a change applies within 30 seconds. Values are stored in lower case. All are unset at deploy, which means the values in the second column. Details, order of turning them on and what each one does and does not stop: `docs/runbook.md` ("Launch APIs release").
+
+| Key | Values | Unset means | Notes |
+|---|---|---|---|
+| `REP_NO_SHOW_MODE` | `off`, `record`, `notify` | `off` | `record`: bookings are checked 30 minutes after their end and the results are visible to admins and managers only; nothing is sent. `notify`: rep no-shows are also messaged to the rep and the admin channel, written to Salesforce (when the Task key is on) and sent to webhook endpoints for all bookings |
+| `REP_NO_SHOW_SINCE` | ISO date and time with a zone, for example `2026-12-10T03:00:00Z` | no check | Labelled "Check meetings that end after". Required before the mode can be `record` or `notify`, and while it is missing the effective mode is `off`. When saved it may be at most 24 hours in the past. The panel refuses to turn the mode on without it, and to remove it while the mode is on |
+| `REP_NO_SHOW_SF_TASK` | `on`, `off` | `on` | In `notify` mode, whether the completed "BTC Scheduler: Rep No-Show" Task is added to the Lead |
+| `SF_LEAD_OWNER_SYNC` | `on`, `off` | `off` | Global kill switch of the Lead owner change when an admin or team admin changes a meeting's host. A page also needs its own setting "Change the Salesforce Lead owner when the host changes". Turning it off stops these changes but not Lead Create, which still sets the owner on later lead jobs |
+| `SF_LEAD_ID_MATCH` | `on`, `off` | `off` | Whether an API booking with a Salesforce Lead Id sends that Id to Lead Create. Turn on only after the updated Lead Create workflow passed its tests, and off before Lead Create is restored from a backup |
+
+The code reads them through `launchSwitches()` (job handlers, cron routes and pages; it throws `IntegrationSettingUnavailableError` while Admin > Settings cannot be read yet, so a job retries instead of acting on a guess) and `launchSwitchesIn(db)` (inside an open transaction, for the service connection or an admin's transaction), both in `src/server/settings/switches.ts`.
 
 ### SMS settings
 

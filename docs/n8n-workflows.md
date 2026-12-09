@@ -1,12 +1,14 @@
 # n8n workflows
 
-BTC Scheduler talks to Salesforce only through n8n on api.bigthinkcapital.com. All three workflows authenticate to Salesforce through the existing SF Token Broker sub-workflow (`7wen5ULQg7DBlCvC`). Importable JSON is in `/n8n`.
+BTC Scheduler talks to Salesforce only through n8n on api.bigthinkcapital.com. All BTC Scheduler workflows authenticate to Salesforce through the existing SF Token Broker sub-workflow (`7wen5ULQg7DBlCvC`). Importable JSON is in `/n8n`.
 
 All BTC Scheduler workflows live in the n8n folder **book.bigthinkcapital.com** in Mike Perticone's personal project (`tPYBDOQFrX8Bp1vZ`), the project that owns the SF Token Broker. Import new workflows there. Update a workflow that already exists in place, keeping its id (see [Updating the live workflow](#updating-the-live-workflow)); importing a new version would create a second workflow.
 
 | Workflow | File | Webhook or trigger | n8n id (api.bigthinkcapital.com) |
 |---|---|---|---|
 | BTC Scheduler - SF Lead Create | `n8n/sf-lead-create.json` | `POST /webhook/btc-scheduler/lead` (HMAC) | `f53rD8OvnumcQXXU` |
+| BTC Scheduler - SF Lead Actions | `n8n/sf-lead-actions.json` | `POST /webhook/btc-scheduler/lead-action` (HMAC) | assigned at import |
+| BTC Scheduler - SF Lead Contact Count | `n8n/sf-lead-contact-count.json` | none (called by Lead Actions) | assigned at import |
 | BTC Scheduler - SF Queue Snapshot Poller | `n8n/sf-queue-snapshot-poller.json` | every 2 minutes, and Sync now | `kNNgM3xJmKC4C3LL` |
 | BTC Scheduler - Account Manager Lookup | `n8n/account-manager-lookup.json` | `POST /webhook/btc-scheduler/lookup` (Header Auth) | `qlZV2sZbpq5cs7Pi` |
 
@@ -57,7 +59,12 @@ A reschedule, through the invitee's manage link or through the REST API and MCP 
 
 ### Host reassignments
 
-A host change made by the `booking_reassign` job (queue removal or admin pause on a team with removal policy `reassign`) sends nothing to Salesforce, in every lead mode and owner mode. The Lead's `OwnerId` and its "Meeting Booked" Task stay with the rep who was removed, even with owner mode `assigned_host`. Change the owner in Salesforce if the new rep should own the Lead. A later reschedule of the booking sends the usual update, which moves the Lead to the booking's host at that time (`set_owner`, owner mode `assigned_host` only).
+Two kinds of host change reach this workflow's subject differently:
+
+- **Automatic reassignments** by the `booking_reassign` job (queue removal or admin pause on a team with removal policy `reassign`) send nothing to Salesforce, in every lead mode and owner mode. The Lead's `OwnerId` and its "Meeting Booked" Task stay with the rep who was removed, even with owner mode `assigned_host`. Change the owner in Salesforce if the new rep should own the Lead. A later reschedule of the booking sends the usual update, which moves the Lead to the booking's host at that time (`set_owner`, owner mode `assigned_host` only).
+- **Manual swaps** by an admin or team admin (Change host, REST, MCP) do sync the owner, through the Lead Actions workflow (`change_owner`, [below](#lead-actions)), when the page's owner mode is `assigned_host`, the page's setting "Change the Salesforce Lead owner when the host changes" is on and `SF_LEAD_OWNER_SYNC` is on. A swapped host is kept when the booking is rescheduled, so the reschedule's update (`set_owner`) sets the same owner.
+
+**Lead Create still resolves the host by plain email** (`Email = x AND IsActive = true LIMIT 1`, no ordering) and does not use Salesforce user overrides. A rep whose email differs between the systems, or whose address belongs to two active Salesforce users, can therefore be set as owner differently at booking time than by the owner sync, which resolves the new owner strictly (Username first, then Email, active Standard users only) and uses overrides.
 
 Imported Calendly bookings never produce Salesforce work: the `jobs_skip_imported_bookings` trigger drops every job that carries their booking id, the reschedule rule refuses an imported original, and the handler ignores a job whose booking is imported.
 
@@ -160,6 +167,15 @@ Body:
 Both options are always sent as booleans. A workflow version before partner extras ignores them, and the current workflow treats an absent option as `false`, so either side can be deployed first.
 
 In `match_or_create` and `update_only`, `lead.Email` (the invitee's email) and `meeting.hostEmail` (the rep) are required. The app fails the job permanently, with an "Invalid Salesforce settings" error, when such a booking has no assigned host.
+
+**Lead Id request (contract 2).** An API booking that names its Lead (`salesforceLeadId`) is sent with two more top-level fields, `leadId` (a 00Q Id, 15 or 18 characters) and `contract: 2`, but only while the switch `SF_LEAD_ID_MATCH` is on (read when the job runs, so turning it off also stops jobs already queued). `contract: 2` requires `leadId`, `meeting.hostEmail` and the invitee's email, and `leadId` is refused without `contract: 2`. In every lead mode the workflow then reads the Lead by Id and never creates one:
+
+- **Check Lead Contact** requires the Lead's Email (trimmed, case-insensitive) to equal the invitee's email; when the Lead has no Email, the last 10 digits of Phone or MobilePhone must equal the invitee's phone. Otherwise the answer is `skipped` with `reason: "lead_contact_mismatch"` and nothing is written (no phone, note, Task, Status or owner).
+- A Lead that does not exist: `skipped`, `lead_id_not_found`. A converted Lead: `skipped`, `converted_lead`, and no Skipped Converted log row is written for a Lead requested by Id. An open Lead whose contact matches is updated by the shared writer, as in `update_only`.
+- The partner duplicate check classifies the Lead found by Id (its recency and ISO under the partner rule); Opportunities are still looked up by email.
+- Every answer carries `matchedBy` (`lead_id`, `email`, `created` or null) and echoes `contract`. Remember Result and Remember Update store both in Redis and Replay Stored Result returns them, so a replay after the app's 20 second timeout is accepted.
+
+The app accepts the answer to such a request only when it is `updated` with `matchedBy: "lead_id"` and the returned `leadId` equals the one sent (it then sets `sf_lead_id` and `sf_lead_matched_by`), or `skipped` with `lead_id_not_found`, `converted_lead` or `lead_contact_mismatch` (then `sf_lead_id` stays empty and `sf_lead_status` is `skipped` with the reason). Anything else fails the job permanently with `lead_id_not_honoured` and links no Lead. Older workflows ignore unknown keys, so `contract: 2` alone does not protect against them: the switch does.
 
 ### Response
 
@@ -299,6 +315,15 @@ The live workflow keeps its id `f53rD8OvnumcQXXU` and its webhook path. Do not u
 6. **Activate** the workflow.
 7. **Roll back** if needed: deactivate, put the exported backup back the same way (step 3), check it (step 4) and activate it. The app needs no change: the earlier workflow ignores the partner options it does not know, and a response without `partnerCheck` sends no duplicate notice. Until the new version is back, pages with partner options on get no duplicate notices, no recent Lead protection and no Skipped Converted rows.
 
+### Rollout in two steps
+
+Lead Create goes live in two separately approved steps, so a defect in the Lead Id branch cannot hold up getting Lead Create live. Both replace `f53rD8OvnumcQXXU` in place, as in [Updating the live workflow](#updating-the-live-workflow), with a new backup before each.
+
+1. **Step 1 (launch task #19, checklist item B3).** The reviewed 50-node file, as it is, without Lead Id support. It is the version of `n8n/sf-lead-create.json` before the launch APIs release (commit `0def95a`: `git show 0def95a:n8n/sf-lead-create.json`). The live workflow it replaces is the inactive 36-node version that has never run. Test it on the webhook-test URL with a `Testing__c` Lead (`created`; the same body again returns `existing`; a tampered signature returns 401), clean up, then activate.
+2. **Step 2 (launch task #19b, the `leadId` change).** The current `n8n/sf-lead-create.json` (51 nodes: it adds **Check Lead Contact** and the contract 2 handling above). Test it on the webhook-test URL with a `Testing__c` Lead: `leadId` of the test Lead gives `updated` with `matchedBy: "lead_id"`; an unknown Id gives `lead_id_not_found`; a Lead with a different email gives `lead_contact_mismatch` and no write; a timeout followed by a replay is accepted. Then run end-to-end test E13, and only then turn `SF_LEAD_ID_MATCH` on.
+
+Rules: `SF_LEAD_ID_MATCH` must be off whenever the live workflow is the step 1 version or an older backup. After any wrong answer to a `leadId` request, delete that booking's Redis key `btc-scheduler:lead:<bookingId>` before a retry, or the stored answer is replayed.
+
 ### Import and test
 
 A first import of a workflow that does not exist yet. To update `f53rD8OvnumcQXXU`, follow [Updating the live workflow](#updating-the-live-workflow) and use steps 4 to 7 here for the tests.
@@ -325,6 +350,62 @@ A first import of a workflow that does not exist yet. To update `f53rD8OvnumcQXX
    - Skipped Converted: with `"options":{..., "logSkippedConverted":true}`, a `match_or_create` body and the email of a converted test Lead, expect `skipped` (`converted_lead`), `problems: []` and one `Lead_Log_Detail__c` row with Outcome `Skipped Converted`, the page ISO and the converted Lead's Id in `Lead_Id_Text__c`. Sending the same body again adds no second row.
 7. Run the first live tests in a sandbox, or in production only with approval, using `Testing__c = true` and a recognisable test email, then delete the test Leads, their notes, tasks and `Lead_Log_Detail__c` rows (including `Skipped Converted` rows), and the Redis keys (`btc-scheduler:lead:<uuid>`, `btc-scheduler:partner-check:<uuid>`, `btc-scheduler:lead-log:<uuid>`).
 8. Activate the workflow, then turn on Salesforce for one event type and choose its lead handling.
+
+## Lead Actions
+
+Workflow file: `n8n/sf-lead-actions.json` ("BTC Scheduler - SF Lead Actions"), with its sub-workflow `n8n/sf-lead-contact-count.json` ("BTC Scheduler - SF Lead Contact Count"). The app calls it only from the Salesforce lane (`/api/cron/salesforce-jobs`): the Lead owner sync after a host swap, the rep no-show check, and the rep no-show Task. Contract in code: `src/server/salesforce/lead-actions.ts`; client: `postLeadAction()` in `src/server/salesforce/n8n-client.ts`.
+
+### Workflow
+
+- `POST {N8N_BASE_URL}{N8N_LEAD_ACTION_WEBHOOK_PATH}` (default `https://api.bigthinkcapital.com/webhook/btc-scheduler/lead-action`), raw body on, response node. Same signing as Lead Create (`X-BTC-Timestamp`, `X-BTC-Signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<raw body>">`, `Idempotency-Key`), same secret (`BTC_SCHEDULER_N8N_SIGNING_SECRET`, no n8n restart), 300 second window, constant-time compare. 503 when the secret is unset, 401 on a missing raw body or a stale or wrong signature.
+- Lives in the same project as the Token Broker (`tPYBDOQFrX8Bp1vZ`, the broker and the shared writer allow callers from the same owner only), folder "book.bigthinkcapital.com", **inactive** until the release window.
+- Every Salesforce call uses the broker's bearer token (acting as the "n8n integration" user, which already changes owners, creates Tasks and reads `LeadHistory`). No Salesforce credential on any node. Every write sends `Sforce-Auto-Assign: FALSE`. No Phone or Email writes. The shared writer and the Token Broker are not changed.
+- Settings: error workflow `Q3Ld5IrQCtGimErY`, caller policy `workflowsFromSameOwner`, `saveDataSuccessExecution: none` and `saveDataErrorExecution: all` during the pilot, so failures of a new workflow can be debugged. Its requests, node outputs and responses hold Ids, picklist values, times and employee emails only. Review the setting once `notify` is stable.
+- The sub-workflow reads a merchant's email, so it keeps no execution data of any kind (`saveDataSuccessExecution: none`, `saveDataErrorExecution: none`, `saveManualExecutions: false`), has no webhook and never needs to be active. It takes `{ leadId, token }` and returns `{ openLeads, contacts }` only (both 0 when the Lead has no Email).
+
+### Contract
+
+Headers as above. The envelope is validated before any SOQL is built (the rules of the app's `leadActionRequestSchema`); an invalid body answers 400 with field names only.
+
+```json
+{ "source": "btc-scheduler", "contract": 1, "action": "change_owner",
+  "idempotencyKey": "8 to 200 characters, equal to the Idempotency-Key header",
+  "bookingId": "uuid", "leadId": "00Q, 15 or 18 characters" }
+```
+
+Datetimes must match `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$`; emails are escaped; unknown actions and fields are rejected. The answer is always JSON `{ status, action, leadId, reason, error, retryable, problems, replayed }`: HTTP 200 for every non-error status, 422 for `error` with `retryable: false`, 503 for `error` with `retryable: true` (Salesforce or the broker unavailable, `in_flight`), 400 for an invalid body, 401 for a bad signature. Answers carry Ids and picklist values only, never names, emails or merchant data. App timeouts: 10 seconds for `lead_status`, 15 seconds for writes. Classification is the same as for Lead Create (401 and 404 retried, 400, 413 and 422 permanent, 429 honours `Retry-After`, 5xx and timeouts retried); transient failures also feed the circuit breaker.
+
+| Action | Purpose | Notes |
+|---|---|---|
+| `change_owner` | Set the Lead owner to a host after a swap, and move the open "Meeting Booked" Task | Request adds `newOwner { email, sfUserId }`, `acceptableOwners` (1 to 20 people who have been hosts of the booking or the bookings it was rescheduled from), `moveMeetingTask`, `overrideOwnerGuard`, `meeting { startUtc, endUtc }`. Statuses `updated`, `unchanged`, `skipped`, `error` |
+| `lead_status` | Read-only snapshot for the rep no-show check | Request adds `since` (the meeting start) and `rep { email, sfUserId }`. Never writes; no Redis |
+| `create_task` | Write the completed "BTC Scheduler: Rep No-Show" Task on the Lead | The caller sends no free text. Statuses `created`, `existing`, `skipped`, `error` |
+| `clear_task` | Rename that Task to "(cleared)" | Request adds `taskId` (00T). Statuses `cleared`, `skipped`, `error` |
+
+**`change_owner` steps.** Resolve the new owner strictly (`SELECT Id, Username FROM User WHERE (Username = '<e>' OR Email = '<e>') AND IsActive = true AND UserType = 'Standard'`; more than one row prefers the one whose Username equals the email, still more than one is `owner_ambiguous`, none `owner_not_found`; an `sfUserId` override is verified as an active Standard user instead). Refuse the parking owner `005Hp00000j5OGEIA2` (`skipped: parking_owner`). Resolve the acceptable owners broadly (every user, active or not and of any type, whose Email or Username equals a host's email, plus override Ids). Read the Lead (`queryAll`): deleted gives `lead_merged` (with `MasterRecordId`) or `lead_not_found`; converted gives `converted_lead`; Status "Hot Lead" gives `skipped: hot_lead`; a current owner that is none of the acceptable Ids, a queue (00G) or the integration user gives `skipped: owner_changed_elsewhere` (skipped only when `overrideOwnerGuard` is not set); an owner that already is the new owner is `unchanged`, otherwise PATCH `OwnerId`. With `moveMeetingTask` the open Tasks (`WhoId` the Lead, Subject "Meeting Booked", open, `rcsfl__call_start_time__c` equal to the start, owned by an acceptable owner) move to the new owner, also when the Lead was `unchanged`, so an earlier half-done sync is completed. The owner is read back (`ownerApplied`); if a Salesforce flow re-routed the Lead, the booking page says so. Reasons are shown in Admin > Salesforce jobs and on the booking's Salesforce card.
+
+**`lead_status` queries.** The Lead (`Id, IsDeleted, MasterRecordId, IsConverted, OwnerId, Status, csbs__Status_Detail__c, Meeting_booked_time__c, Meeting_No_Show_Date_Time__c, Last_Status_Change_Date_Time__c, Last_Status_Detail_Change__c`), `LeadHistory` for `Status`, `csbs__Status_Detail__c`, `leadConverted` and `Owner` since the meeting start (limit 200; the creator's user type is read with `TYPEOF CreatedBy WHEN User THEN UserType`, because `CreatedBy.UserType` cannot be selected directly on `LeadHistory`; Owner changes arrive as two rows, an `EntityId` row and a `Text` row, and only the `EntityId` rows are kept), the rep's users (by Username or Email, any state, plus the override Id), and, through the sub-workflow, the number of other open Leads and of Contacts that share the Lead's email. A change is classified `integration` when its author is the n8n integration user, the Merchant Portal Integration Admin user or an `AutomatedProcess` user, otherwise `user`. `owner.atStart` is the old value of the earliest Owner row since the start, or the current owner when there is none. The answer holds the Lead's picklist values and times, `rep.userIds`, the counts, the changes (Ids only for Owner rows) and `truncated`; any missing or malformed safety field makes `truncated` true, which the app treats as unusable history.
+
+**`create_task` and `clear_task`.** The Task is built in n8n: Subject "BTC Scheduler: Rep No-Show [<bookingId>]" (never "Meeting Booked"), `WhoId` the Lead (a converted Lead gets `skipped: converted_lead`, never a Task on a Contact or Opportunity), `OwnerId` the resolved rep (omitted with the problem `owner_not_found` when not resolved), Status Completed, Priority Normal, Type Other, `TaskSubtype` Task, `ActivityDate` the meeting date in the given zone, no `rcsfl__*` fields, and a description with the scheduled time and the rule. This avoids every Task-triggered Salesforce flow (the missed-meeting check needs the Subject "Meeting Booked"; Lead Auto Notes needs `TaskSubtype` Call). A duplicate guard that survives Redis loss runs before the insert: `SELECT Id, Subject FROM Task WHERE WhoId = '<lead>' AND Subject IN ('BTC Scheduler: Rep No-Show [<bookingId>]', 'BTC Scheduler: Rep No-Show (cleared) [<bookingId>]') LIMIT 1`; a hit answers `existing` (with `cleared: true` for the cleared Subject). `clear_task` renames the Subject and appends "Cleared by an admin on <date>." to the description; a missing Task is `skipped: task_not_found`.
+
+### Idempotency
+
+Writes (`change_owner`, `create_task`, `clear_task`) store the final outcome in Redis under `btc-scheduler:lead-action:<idempotencyKey>` (30 days); a replay returns it with `replayed: true`. Only outcomes that cannot change are stored: `updated`, `unchanged`, `converted_lead`, `lead_not_found`, `lead_merged` (change_owner); `created`, `existing`, `skipped: converted_lead` (create_task); `cleared`, `skipped: task_not_found` (clear_task). Mapping and state skips (`owner_not_found`, `owner_ambiguous`, `parking_owner`, `owner_changed_elsewhere`, `hot_lead`) and retryable errors are not stored, so a retry after the cause is fixed is evaluated again. An in-flight key `btc-scheduler:lead-action:inflight:<idempotencyKey>` (`SET NX EX 120`) makes a concurrent retry answer 503 `in_flight`. Insert and PATCH nodes do not retry inside n8n; the app retries the whole request.
+
+### Import and test
+
+1. Import `n8n/sf-lead-contact-count.json` first, into the project that owns the SF Token Broker, folder "book.bigthinkcapital.com". Then import `n8n/sf-lead-actions.json` and put the sub-workflow's id in the **Count Other Records** node in place of `REPLACE_WITH_SF_LEAD_CONTACT_COUNT_ID`. Keep both inactive (the sub-workflow never needs to be active).
+2. Check the settings above, that **Get SF Token** points at `7wen5ULQg7DBlCvC` and that no node has a Salesforce credential.
+3. Before the files are frozen, run the read-only SOQL of the workflow once on a `Testing__c` Lead: `pnpm exec tsx scripts/n8n-sf-lead-actions-prefreeze-soql.ts --lead <Lead Id> --run` (the query strings are taken from the workflow files; add `--go-live` for the field history, permission set, duplicate setting and partner visibility checks, and `--users <file>` to compare the strict owner rule with Lead Create's plain email rule). Then test through the webhook-test URL (`/webhook-test/btc-scheduler/lead-action`) with one `Testing__c` Lead and signed requests (sign as in the Lead Create test):
+   - `lead_status`: values and changes match what Salesforce shows, actors resolve through `TYPEOF`, integration changes are marked `integration`, `owner.atStart` and `rep.userIds` are right, the counts come back, and the sub-workflow keeps no execution data.
+   - `change_owner` to a test rep and back: two Owner history rows by the integration user, `ownerApplied: true`, the open "Meeting Booked" Task moved; a replay answers `replayed: true`; a guard mismatch answers `owner_changed_elsewhere` and is not stored (a retry after fixing the owner succeeds).
+   - `create_task` twice with the same key, then once with the Redis key deleted: one Task, answers `created`, then `replayed`, then `existing`. No Slack missed-meeting message and no Lead Auto Notes callout is fired.
+   - `clear_task` on that Task: Subject and description updated; `create_task` with the Redis key deleted then answers `existing` with `cleared: true`.
+   - A tampered signature and a stale timestamp: 401.
+4. Clean up the same day: the test Lead, Tasks, notes, `Lead_Log_Detail__c` rows, and the Redis keys `btc-scheduler:lead:<id>` and `btc-scheduler:lead-action:<key>`.
+5. Activate Lead Actions in the release window. While it is inactive n8n answers 404: the app's Salesforce lane retries, and after five transient failures in a row the `n8n_lead_actions` circuit breaker pauses these jobs (no attempts used); activate it and retry any dead ones in bulk from Admin > Salesforce jobs.
+
+Salesforce dependencies of these actions are in [`salesforce-changes.md`](salesforce-changes.md) ("Launch APIs: dependencies, no metadata changes").
 
 ## Queue snapshot poller
 
@@ -437,5 +518,5 @@ App environment: `N8N_BASE_URL`, `N8N_LOOKUP_WEBHOOK_PATH` (default `/webhook/bt
 - **Converted and skipped invitees.** A booking whose invitee only has a converted Lead, or that has no open Lead in update-only mode, is skipped without any write to the Lead; the job result names the converted Lead. A page with **Log skipped converted Leads in Salesforce** on also gets a `Lead_Log_Detail__c` row (Outcome `Skipped Converted`) for a converted-Lead skip ([`docs/partner-extras.md`](partner-extras.md)). Calendly flags unmapped bookings for review; BTC Scheduler has no such queue, so admins review skipped jobs on Admin > Salesforce lead jobs.
 - **Queue IDs.** The app normalizes queue IDs to 18 characters when an admin links them. The poller only accepts 18-character IDs.
 - **Not yet imported.** Neither workflow has been imported or run on api.bigthinkcapital.com. Confirm the Webhook node's raw-body option and the HTTP Request pagination settings on the live instance during import. Both workflows must live in the same n8n project as the SF Token Broker, which only accepts calls from workflows with the same owner, and the lead workflow must also be allowed to call the shared Meeting Booked writer.
-- **Offline tests.** `tests/unit/n8n-sf-lead-workflow.test.ts` checks the node graph and runs the Code nodes of the lead workflow with stand-ins for the n8n globals (decision rules, SOQL escaping, writer input, response contract). `tests/unit/n8n-lookup-workflow.test.ts` does the same for the account-manager lookup (email validation, SOQL escaping, response shape, no Ids leaked). `tests/unit/n8n-queue-poller-workflow.test.ts` checks the poller workflow against the app's signing code and the queue-snapshot route handler (Sync now requests from the app are verified, and the signed snapshot is accepted once). Edits to any of the three workflow files must keep these tests green. They do not replace a test run on the n8n instance.
+- **Offline tests.** `tests/unit/n8n-sf-lead-workflow.test.ts` checks the node graph and runs the Code nodes of the lead workflow with stand-ins for the n8n globals (decision rules, SOQL escaping, writer input, response contract, and the Lead Id branch: `contract: 2`, the contact mismatch branch that reaches no write node, the partner check on the Lead found by Id, and replays that return `matchedBy`). `tests/unit/n8n-sf-lead-actions-workflow.test.ts` does the same for Lead Actions and its sub-workflow (node graph, signature, per-action validation, the exact SOQL strings, every response branch, Redis storage of final outcomes only, the Task Subject). `tests/unit/n8n-lookup-workflow.test.ts` does the same for the account-manager lookup (email validation, SOQL escaping, response shape, no Ids leaked). `tests/unit/n8n-queue-poller-workflow.test.ts` checks the poller workflow against the app's signing code and the queue-snapshot route handler (Sync now requests from the app are verified, and the signed snapshot is accepted once). Edits to any of the workflow files must keep these tests green. They do not replace a test run on the n8n instance.
 - **Account manager lookup not yet imported.** Confirm on the live instance that the relationship fields `csbs__Owner__r`, `csbs__Owner_2__r`, `Renewal_Closer__r` and `Account.Renewal_Book__c`, and `Is_Renewal_Type__c`, are readable by the integration user behind the SF Token Broker, and that the Lead `Owner` fields (`Type`, `Email`, `IsActive`) resolve for queue owners.

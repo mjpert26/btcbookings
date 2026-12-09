@@ -316,3 +316,30 @@ Existing tests for `QueueManagementController`, `QueueManagementAdd` and `QueueM
 - `GroupMember`: `GroupId`, `UserOrGroupId`. **`GroupMember` has no `User` relationship**, so `SELECT User.Email FROM GroupMember` fails with "Didn't understand relationship 'User'". The poller therefore reads user details with a semi-join: `SELECT Id, Email, IsActive FROM User WHERE Id IN (SELECT UserOrGroupId FROM GroupMember WHERE GroupId IN (...))`.
 - `User`: `Id`, `Email`, `IsActive`.
 - Nested groups: at the time of checking no queue contained a public group, but the poller expands one level of nested public groups. Roles, roles-and-subordinates and territories inside a queue are not expanded.
+
+## E. Launch APIs: dependencies, no metadata changes
+
+The launch APIs release (host swap with Lead owner sync, Lead Id on API bookings, rep no-shows) changes **no Salesforce metadata**. Nothing is deployed to Salesforce by this repository. It does depend on the following, which are checked read-only before go-live (SOQL by Claude, changes by the Salesforce administrator) and again on release night.
+
+| Dependency | Why | Check |
+|---|---|---|
+| The n8n integration user (`005Vy00000TpHNtIAN`, the user behind the SF Token Broker) holds the permission set `VR_Owner_Change_Lead` | The validation rule `Ownership_Change_Not_Allowed_v2` blocks Lead owner changes; only users with this permission set pass. Without it every `change_owner` fails with a validation error | `SELECT` on `PermissionSetAssignment` for that user |
+| `Duplicate_Check_Settings__c.Active__c` is false | If it is turned on, Lead inserts and updates that match existing records fail, because the integration user lacks `Duplicate_Check_Bypass` | `SELECT Active__c FROM Duplicate_Check_Settings__c` |
+| Field history tracking on Lead `Status`, `csbs__Status_Detail__c` and `Owner`, and read access to `LeadHistory` for the integration user | The rep no-show check reads `LeadHistory` to see who changed what, and when, between the meeting start and 30 minutes after its end. Without history every check ends `not_evaluated: history_unavailable` | `FieldDefinition` shows `IsFieldHistoryTracked = true` for the three fields |
+| Lead fields `Meeting_booked_time__c`, `Meeting_No_Show_Date_Time__c`, `Last_Status_Change_Date_Time__c`, `Last_Status_Detail_Change__c` readable | Read by `lead_status` | Describe `Lead` |
+| `Task` insert and update access for the integration user, and Task fields `Subject`, `Status`, `Type`, `TaskSubtype`, `ActivityDate`, `Description`, `WhoId`, `OwnerId` | The "BTC Scheduler: Rep No-Show" Task, and moving the open "Meeting Booked" Task with the Lead | Describe `Task` |
+
+The checks are read-only SOQL and can be run with `pnpm exec tsx scripts/n8n-sf-lead-actions-prefreeze-soql.ts --run --go-live` (needs `SF_INSTANCE_URL` and `SF_ACCESS_TOKEN` in the environment; it prints counts and field names, never record values, except for the metadata checks).
+
+Behaviours of existing Salesforce automation that the design accounts for, none of which is changed:
+
+- **Lead assignment rule.** The "ISO" assignment rule is active. Every Lead Actions write sends `Sforce-Auto-Assign: FALSE`, otherwise the rule would override a swap.
+- **Parking owner.** User `005Hp00000j5OGEIA2` is a parking owner that two Salesforce flows re-route Leads from (the BD and Affiliate ISO re-routing). It is never set as the Lead owner: a swap to a rep who maps to it proceeds, and the owner sync is skipped with `parking_owner`.
+- **Hot Leads.** A Lead whose Status is "Hot Lead" is never moved between reps (`skipped: hot_lead`), so a swap does not change hot-lead counts. A page in `create` mode with `set_meeting_booked_fields` off leaves a new Lead as "Hot Lead"; Admin > Lead routing warns when a page combines `create` mode, owner mode `assigned_host` and that flag off.
+- **After-save flows** (SendBlue conversation owner, the partner portal webhook, the Lead log autopost) follow the new owner, which is wanted. n8n reads the owner back and reports it; if a flow re-routed the Lead the booking page says so.
+- **Duplicate trigger.** `LeadDuplicateTrigger` re-checks only on EIN, SSN, phone or email changes, so an owner-only update is not checked.
+- **No-show Task and Salesforce flows.** The Task uses a Subject that is never "Meeting Booked" and `TaskSubtype` Task with no `rcsfl__*` fields, which avoids the missed-meeting flow (it needs the Subject "Meeting Booked") and Lead Auto Notes (it needs `TaskSubtype` Call).
+- **Missed-meeting alert.** The flow `Run_Booked_Meeting_Verification_NEW` messages the Lead owner and team lead 60 minutes after the start when Status Detail is still "Meeting Booked". It is not changed. For a 30-minute meeting it fires at the same moment as BTC's check (end + 30 minutes); decide with the Salesforce administrator whether to keep both, before `REP_NO_SHOW_MODE` is set to `notify`.
+- **Partner visibility.** A Task's visibility follows its Lead. Before `notify`, check whether partner users can see Leads (partner roles and their groups against `LeadShare`, and active `PowerPartner` users); if they can, the owner decides whether to turn `REP_NO_SHOW_SF_TASK` off (open question Q10).
+- **User mapping.** The owner sync and the rep no-show check resolve a BTC user to a Salesforce user by email in n8n (Username first, then Email, active Standard users only; more than one match is an error), or use an admin-set override (Admin > Users > More actions > Salesforce user…). Lead Create and the shared writer keep their plain Email lookup and do not use overrides. Before launch the active BTC users are compared with Salesforce users under both rules and the unmatched, ambiguous and rule-dependent people get overrides.
+- **Token cache.** The SF Token Broker caches its access token in Redis (`sf:access_token`) for up to 50 minutes. After changing or re-authorizing the integration user, delete that key (`docs/runbook.md`).

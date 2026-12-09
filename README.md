@@ -103,6 +103,12 @@ Variables marked **yes** under "Admin > Settings" can also be set, replaced and 
 | `SENDBLUE_FROM_NUMBER` | with SendBlue | yes | The only SendBlue line the app texts from (E.164). Texts are not sent without it; STOP / START replies received on other lines are ignored |
 | `SENDBLUE_WEBHOOK_SECRET` | with SendBlue | yes | Secret you choose and set on the SendBlue receive webhook; SendBlue sends it in `sb-signing-secret` to `/api/sms/inbound` (STOP / START replies). Required before SendBlue sends any text |
 | `N8N_BASE_URL`, `N8N_LEAD_WEBHOOK_PATH` | for SF | no | Where the app sends signed requests to n8n. Kept out of the app on purpose |
+| `N8N_LEAD_ACTION_WEBHOOK_PATH` | no | no | Path of the n8n Lead Actions workflow (Lead owner change, rep no-show check and Task; default `/webhook/btc-scheduler/lead-action`). Kept out of the app like the other n8n URLs |
+| `REP_NO_SHOW_MODE` | no | yes | `off`, `record` or `notify`. Rep no-show checks: `off` checks nothing, `record` stores results visible to admins and managers only, `notify` also messages the rep and the admin channel, writes a Salesforce Task and sends webhooks. Unset: `off`. See `docs/runbook.md` |
+| `REP_NO_SHOW_SINCE` | when the mode is not `off` | yes | ISO instant. Meetings that ended before it are never checked; at most 24 hours in the past when saved. Without it the checks stay off |
+| `REP_NO_SHOW_SF_TASK` | no | yes | `on` or `off`: whether `notify` mode writes the completed "BTC Scheduler: Rep No-Show" Task to the Lead. Unset: `on` |
+| `SF_LEAD_OWNER_SYNC` | no | yes | `on` or `off`: global kill switch of the Lead owner change after a host swap (a page also needs its own setting). Unset: `off` |
+| `SF_LEAD_ID_MATCH` | no | yes | `on` or `off`: whether API bookings with a Salesforce Lead Id send that Id to Lead Create. Unset: `off` |
 | `N8N_LOOKUP_WEBHOOK_PATH` | no | no | Path of the n8n account-manager lookup used by the home page (default `/webhook/btc-scheduler/lookup`). Kept out of the app like the other n8n URLs |
 | `N8N_LOOKUP_TOKEN` | for the home page lookup | yes | Bearer token (at least 32 characters) the app sends to the n8n account-manager lookup; must equal the value of the Header Auth credential "BTC Scheduler lookup token" in n8n. Without it the home page skips the lookup and offers the new-business page. See `docs/home-page.md` |
 | `N8N_SIGNING_SECRET` | for SF | yes | Signs outbound requests to n8n (Salesforce leads, Sync now) |
@@ -160,12 +166,16 @@ Configure it at **Admin > Home page routing** (`/admin/home-routing`): the new-b
 
 ## Salesforce and n8n
 
-- n8n workflows (Salesforce leads, queue snapshot poller, home page account-manager lookup), with importable JSON in [`/n8n`](n8n): [`docs/n8n-workflows.md`](docs/n8n-workflows.md). All BTC Scheduler workflows live in the n8n folder "book.bigthinkcapital.com" in Mike Perticone's personal project.
+- n8n workflows (Salesforce leads, Lead Actions with its Lead Contact Count sub-workflow, queue snapshot poller, home page account-manager lookup), with importable JSON in [`/n8n`](n8n): [`docs/n8n-workflows.md`](docs/n8n-workflows.md). All BTC Scheduler workflows live in the n8n folder "book.bigthinkcapital.com" in Mike Perticone's personal project.
 - Salesforce changes for BTC to apply (Named Credential, optional Flow HTTP Callout, `QueueManagementController` change): [`docs/salesforce-changes.md`](docs/salesforce-changes.md). Nothing is deployed to Salesforce by this repository.
 - Sending bookings to Salesforce is off by default and is enabled per booking page by an admin. "Lead source" is the ISO (`csbs__ISO__c`).
 - **Lead handling** per booking page: *Update the invitee's Lead, or create one* (`match_or_create`, the default for new pages, like the Calendly flow), *Update the invitee's Lead only* (`update_only`) or *Always create a new Lead* (`create`, the original behavior, kept by pages configured before lead modes). Updates go through the shared n8n writer "Calendly — SF Meeting Booked (shared)" (status, Meeting Booked fields, owner, note and task), and reschedules update the Lead in every mode except `create`. Importing the lead workflow requires that writer to accept calls from it; see [`docs/n8n-workflows.md`](docs/n8n-workflows.md).
 - **Admin > Lead routing (ISO)** (`/admin/salesforce/lead-routing`) lists every booking page with its Salesforce switch, lead handling, ISO and lead owner mode, counts pages without Salesforce settings (their bookings never reach Salesforce), and links to each page's Salesforce settings and to **Apply settings in bulk** (`/admin/salesforce/bulk`), which applies one set of settings to many pages after a preview (audited as `sf_settings.bulk_apply`).
 - Partner pages can turn on, per page, a Skipped Converted log row in Salesforce, a Meeting Booked email to the partner and a duplicate check with the four partner duplicate notices; all are off by default and add no environment variables. Details: [`docs/partner-extras.md`](docs/partner-extras.md).
+- **Host swap and Lead owner (2026-12-09).** Admins, and team admins on their team's pages, can change the host of a future booking. When the page's owner mode is `assigned_host`, the page's setting "Change the Salesforce Lead owner when the host changes" is on (off by default) and `SF_LEAD_OWNER_SYNC` is on, the Lead owner follows the new host through the Lead Actions workflow. **Re-sync Salesforce owner** (admins) repeats it for one booking and can override the "owned by someone else" guard with a reason. Admin > Users has **Salesforce user…** for people whose email differs between the systems.
+- **Lead Id on API bookings.** `salesforceLeadId` on `POST /api/v1/bookings` is stored, can be looked up (`GET /api/v1/bookings?salesforceLeadId=`) and, while `SF_LEAD_ID_MATCH` is on, makes Lead Create update only that Lead (nothing is written when the Lead's email or phone does not match the invitee).
+- **No-shows.** Hosts and admins mark merchant no-shows; a check 30 minutes after a meeting's end records a rep no-show when the rep owned the Lead and nothing changed (`REP_NO_SHOW_MODE`: `off`, `record`, `notify`). Admin > No-shows reports them, and Admin > Salesforce jobs retries the jobs behind them. Only admins can cancel a meeting after it has started.
+- Jobs that call n8n (`sf_lead_create`, `sf_lead_owner_sync`, `rep_no_show_check`, `rep_no_show_followup`, `sf_rep_no_show_task`) run on their own cron route, `/api/cron/salesforce-jobs`, behind two circuit breakers (five transient failures in a row pause that workflow's jobs for 5 minutes, without using attempts), so a slow n8n never delays confirmations. Details: [`docs/runbook.md`](docs/runbook.md) ("Launch APIs release").
 - Lead jobs retry for about 26.6 hours (see `SF_LEAD_MAX_ATTEMPTS`), including on an n8n 401, so a secret mismatch fixed the same day loses no leads. **Admin > Salesforce jobs** retries one job or every failed job (spaced 10 seconds apart, at most 500 per run), and the Salesforce admin pages warn while the n8n signing secret or lead URL is missing. Details: [`docs/n8n-workflows.md`](docs/n8n-workflows.md).
 
 ## Deploying to Vercel
@@ -188,14 +198,15 @@ Defined in [`vercel.json`](vercel.json). Each route checks `Authorization: Beare
 
 | Route | Schedule | Purpose |
 |---|---|---|
-| `/api/cron/jobs` | every minute | Drain the jobs outbox one job at a time in `run_at` order (Outlook event writes, email, Slack, Salesforce, SMS); never runs Outlook delta syncs |
+| `/api/cron/jobs` | every minute | Drain the jobs outbox one job at a time in `run_at` order (Outlook event writes, email, Slack, SMS, webhooks); never runs Outlook delta syncs or the Salesforce lane jobs |
 | `/api/cron/graph-delta-jobs` | every minute | Run Outlook delta sync jobs only, on their own worker |
+| `/api/cron/salesforce-jobs` | every minute | Run the rep no-show sweep, then the jobs that call n8n (`sf_lead_create`, `sf_lead_owner_sync`, `rep_no_show_check`, `rep_no_show_followup`, `sf_rep_no_show_task`) on their own worker, behind two circuit breakers |
 | `/api/cron/graph-subscriptions` | every 6 hours | Renew Graph subscriptions expiring within 48 hours; create missing ones |
 | `/api/cron/graph-delta` | every 15 minutes | Queue a delta sync for every healthy calendar connection, spread over the next 10 minutes, and re-queue the Outlook event write of confirmed future bookings that have no event and no open job |
 | `/api/cron/reminders` | every 5 minutes | Safety net for reminders (email, SMS and Slack direct messages) |
 | `/api/cron/queue-sync-health` | every 10 minutes | Flag teams whose queue snapshot is stale |
 | `/api/cron/alerts` | every 10 minutes | Post new errors, dead jobs, broken Outlook connections, stalled calendar syncs and queue sync alerts to `SLACK_ADMIN_NOTIFY_CHANNEL`, each once; email reconnect links to reps whose connection broke and Outlook failure notices to hosts |
-| `/api/cron/maintenance` | daily 04:17 UTC | Record the end of expired Sign in as sessions, purge expired sessions, OAuth state, codes and tokens, nonces, rate-limit windows, succeeded jobs (after 90 days; delta syncs after 7 days), old job attempts, old error log entries, and API request log entries and finished webhook deliveries older than 30 days |
+| `/api/cron/maintenance` | daily 04:17 UTC | Record the end of expired Sign in as sessions, purge expired sessions, OAuth state, codes and tokens, nonces, rate-limit windows, succeeded jobs (after 90 days; delta syncs after 7 days), old job attempts, old error log entries, and API request log entries, API idempotency keys and finished webhook deliveries older than 30 days |
 
 The per-minute crons need the Vercel Pro plan. After a deploy that changes `vercel.json`, check **Project > Settings > Cron Jobs**.
 
@@ -222,7 +233,7 @@ No migration or environment variable is involved. Details: [`docs/internal-ui.md
 
 ## REST API and MCP server
 
-AI assistants connect to the MCP server at `<APP_BASE_URL>/mcp`, usually through the BTC MCP Gateway (`https://mcp.bigthinkcapital.com/mcp`, system `btc_scheduler`), signing in with Microsoft through OAuth 2.1. Scripts use the REST API at `<APP_BASE_URL>/api/v1` with an API key. Both are for admins only and act as the signed-in admin.
+AI assistants connect to the MCP server at `<APP_BASE_URL>/mcp`, usually through the BTC MCP Gateway (`https://mcp.bigthinkcapital.com/mcp`, system `btc_scheduler`), signing in with Microsoft through OAuth 2.1. Scripts use the REST API at `<APP_BASE_URL>/api/v1` with an API key. Both are for admins only and act as the signed-in admin. Besides bookings, pages, teams and users they cover changing a booking's host (MCP cannot assign anyway over a conflict), time off, merchant no-shows, clearing rep no-shows and looking up bookings by Salesforce Lead Id.
 
 **Admins only.** Only admins can create API keys, connect apps (OAuth consent) or open **Settings > Integrations** (**API keys and apps** in the account menu); agents and managers do not get that menu item, the page sends them to the dashboard, and the consent screen tells them only admins can connect apps. Every REST API and MCP request made with a token whose user is not currently an active admin gets HTTP 403 with error code `admin_only`. The role is read on every request, so demoting an admin stops their keys and connected apps at once. No migration or environment variable is involved.
 
@@ -230,7 +241,7 @@ Every change is audited with its channel. Each authenticated request is recorded
 
 ## Outbound webhooks
 
-Admins send signed booking events (`booking.created`, `booking.rescheduled`, `booking.cancelled`, `booking.reassigned`) to HTTPS endpoints from **Admin > Webhooks** (`/admin/webhooks`), optionally limited to one partner's pages. Deliveries go through the jobs outbox with retries, private addresses are refused, and imported Calendly bookings never produce events. No environment variables are needed. Receiver guide and signature check: [`docs/webhooks.md`](docs/webhooks.md).
+Admins send signed booking events (`booking.created`, `booking.rescheduled`, `booking.cancelled`, `booking.reassigned`, and the no-show events `booking.no_show`, `booking.no_show_removed`, `booking.rep_no_show` and `booking.rep_no_show_cleared`, the last two only to endpoints that are not limited to one partner) to HTTPS endpoints from **Admin > Webhooks** (`/admin/webhooks`), optionally limited to one partner's pages. Deliveries go through the jobs outbox with retries, private addresses are refused, and imported Calendly bookings never produce events. No environment variables are needed. Receiver guide and signature check: [`docs/webhooks.md`](docs/webhooks.md).
 
 ## Integration settings
 
@@ -346,7 +357,9 @@ src/server/slack        Slack channel and user group sync, booking notifications
 src/server/sms          Twilio and SendBlue clients, provider selection, SMS reminders, opt-outs
 src/server/teams        partner page branding and logos
 src/server/webhooks     outbound booking webhooks (dispatch, signed delivery, admin)
-src/server/salesforce   Lead payload mapping, outbox handler, retry schedule, bulk settings, n8n readiness
+src/server/salesforce   Lead payload mapping, outbox handler, retry schedule, bulk settings, n8n readiness, Lead owner sync, rep no-show Task, circuit breakers, Lead Actions client
+src/server/no-shows     merchant and rep no-shows: sweep, check job, decision rule, summaries, clear and keep
+src/server/api          REST and MCP services, including host swap, time off and no-shows
 src/server/email        Resend sending and templates
 src/server/jobs         outbox, worker, job contracts
 src/server/errors       error log: redaction, fingerprinting, logError(), admin queries

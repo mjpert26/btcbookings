@@ -62,10 +62,10 @@ Every caller is an admin (see **Admins only** at the top of this page); the Role
 | Tool | What it does | Role (tool check) |
 |---|---|---|
 | `whoami` | The user, role, capabilities and teams | All |
-| `list_bookings`, `get_booking` | Bookings the user may see, with answers and history (the booking's audit entries with field-level changes, read under the caller's row-level security) | All |
+| `list_bookings`, `get_booking` | Bookings the user may see, with answers and history (the booking's audit entries with field-level changes, read under the caller's row-level security). `list_bookings` also filters by `salesforceLeadId` and `noShow` | All |
 | `find_available_times` | Open slots on a booking page | All |
-| `schedule_meeting` | Book a meeting (Outlook event and invitee email, as on the public page) | All |
-| `cancel_booking`, `reschedule_booking` | As host, page owner, team admin or admin | All (RLS decides) |
+| `schedule_meeting` | Book a meeting (Outlook event and invitee email, as on the public page). Takes an optional `salesforceLeadId` | All |
+| `cancel_booking`, `reschedule_booking` | As host, page owner, team admin or admin. After the meeting has started only an admin can cancel, with a reason of at least 3 characters (`reason_required` otherwise) | All (RLS decides) |
 | `list_booking_pages`, `get_booking_page` | Booking pages with public URLs | All |
 | `create_booking_page`, `update_booking_page`, `delete_booking_page` | Manage pages (create for any active user with `ownerUserId`, or a team with `teamId`) | Admin |
 | `add_question`, `update_question`, `remove_question`, `set_questions` | Booking form questions | Admin |
@@ -73,6 +73,11 @@ Every caller is an admin (see **Admins only** at the top of this page); the Role
 | `list_users` | User directory | All |
 | `create_user`, `update_user` | Add users, change roles and active state | Admin |
 | `list_audit_log` | Search the audit log | Manager, Admin |
+| `check_host_availability` | Whether a user could take over a booking: hard blocks and conflicts. Changes nothing | Admin |
+| `reassign_booking_host` | Replace one host of a future booking. Cannot force: it never assigns anyway over a conflict | Admin |
+| `list_time_off`, `add_time_off`, `remove_time_off` | Time off of any active person, with the rules and audit of Admin > Time off | Admin |
+| `mark_merchant_no_show`, `undo_merchant_no_show` | Mark or undo a merchant no-show on a started meeting | Admin |
+| `clear_rep_no_show` | Clear a recorded rep no-show, with a reason | Admin |
 
 Every role sees the same tool list, and a tool the caller's role may not use is refused when called ("Your role does not allow this tool."). The list is not filtered by role because the BTC MCP Gateway keeps one tool table for everyone and re-syncs it with whichever person's token it holds.
 
@@ -92,7 +97,7 @@ Setup order on the gateway (`/admin/systems/btc_scheduler`):
 
 1. Check this server: the gateway should find the registration, authorization and token endpoints, client authentication `none`, PKCE S256 and scope `scheduler`. Leave the OAuth application form empty.
 2. Connect my account, as a BTC Scheduler admin. The gateway registers itself, exchanges the code and syncs the tools.
-3. Classify each tool (super admin). Reads: `whoami`, `list_*`, `get_*`, `find_available_times`. Writes: `schedule_meeting`, `reschedule_booking`, `create_booking_page`, `update_booking_page`, `add_question`, `update_question`, `add_team_member`, `create_user`. Deletes: `cancel_booking`, `delete_booking_page`, `remove_question`, `set_questions`, `remove_team_member`, `update_user` (it can deactivate a user and revoke their sessions).
+3. Classify each tool (super admin). Reads: `whoami`, `list_*` (including `list_time_off`), `get_*`, `find_available_times`, `check_host_availability`. Writes: `schedule_meeting`, `reschedule_booking`, `create_booking_page`, `update_booking_page`, `add_question`, `update_question`, `add_team_member`, `create_user`, `mark_merchant_no_show`, `undo_merchant_no_show`, `add_time_off`. Deletes (destructive): `cancel_booking`, `delete_booking_page`, `remove_question`, `set_questions`, `remove_team_member`, `update_user` (it can deactivate a user and revoke their sessions), `reassign_booking_host` (the merchant receives an Outlook cancellation and the Salesforce Lead owner may change), `clear_rep_no_show`, `remove_time_off`.
 4. Enable the tools and the system, then grant access only to the people who are BTC Scheduler admins.
 
 Notes:
@@ -111,9 +116,14 @@ An admin creates an API key under **Settings > Integrations** (account menu > AP
 | Method and path | Purpose |
 |---|---|
 | `GET /me` | User, role and capabilities |
-| `GET /bookings`, `POST /bookings` | List bookings; schedule a meeting |
+| `GET /bookings`, `POST /bookings` | List bookings (filters `status`, `from`, `to`, `eventTypeId`, `mine`, `salesforceLeadId`, `noShow`); schedule a meeting (optional `salesforceLeadId`) |
 | `GET /bookings/{id}` | Booking with answers and history (`history[]`: `at`, `action`, `actor`, `actorLabel`, `via`, `changes`) |
-| `POST /bookings/{id}/cancel`, `POST /bookings/{id}/reschedule` | Cancel; move to a new time |
+| `POST /bookings/{id}/cancel`, `POST /bookings/{id}/reschedule` | Cancel; move to a new time. After the meeting has started, cancel needs a `reason` of at least 3 characters (409 `reason_required`) |
+| `POST /bookings/{id}/reassign` | Change the host of a future booking (admin keys; `force` with a reason assigns anyway) |
+| `GET /bookings/{id}/host-availability` | Check whether a user could take over a booking |
+| `POST /bookings/{id}/merchant-no-show`, `DELETE /bookings/{id}/merchant-no-show` | Mark or undo a merchant no-show |
+| `POST /bookings/{id}/rep-no-show/clear` | Clear a recorded rep no-show, with a reason |
+| `GET /time-off`, `POST /time-off`, `DELETE /time-off/{id}` | List, add and remove time off |
 | `GET /event-types`, `POST /event-types` | List; create a booking page |
 | `GET`, `PATCH`, `DELETE /event-types/{id}` | Read, change or delete a booking page |
 | `GET /event-types/{id}/slots` | Open times |
@@ -134,6 +144,87 @@ curl -X POST "$APP_BASE_URL/api/v1/bookings" \
 ```
 
 On booking pages that send merchant reminders by text (every page by default, including pages created with `POST /event-types` or `create_booking_page`), the invitee is texted only when the request includes `invitee.phone` and `invitee.smsConsent: true`. Send `smsConsent: true` only when the invitee agreed to receive reminder texts at that number. The same field applies to the MCP `schedule_meeting` tool. See [reminders.md](reminders.md#merchant-consent-for-text-messages).
+
+## Host swap, Salesforce Lead link, time off and no-shows (2026-12-09)
+
+These endpoints and tools are admin-only like the rest of the API. Server checks are authoritative; errors use the usual `{ "error": { "code", "message", "details" } }` body.
+
+### Change a booking's host
+
+`POST /api/v1/bookings/{id}/reassign`
+
+```json
+{ "toUserId": "uuid", "fromUserId": "uuid (optional)", "force": false,
+  "reason": "string, required when force is true", "idempotencyKey": "string (optional)" }
+```
+
+- `fromUserId` is the host to replace. When omitted and the booking has exactly one active host, that host is used; a collective booking with more than one active host needs it (400 `from_required`). The call is refused with 409 `host_changed` when that user is no longer an active host by the time the swap runs.
+- The target is checked live in Outlook over the booking's blocked range, plus time off and working hours. A conflict is refused with 409 `host_unavailable` and `details: { checkedLive, conflicts[], canForce }` unless `force` is true. `force` needs a `reason` of 3 to 500 characters (visible to admins only in the audit log) and covers Outlook busy, Outlook not verified and outside working hours, and, for admin keys, time off and out of office. **MCP cannot force**: `reassign_booking_host` has no `force` or `reason`, and its `host_unavailable` answer says `canForce: false` ("Resolve the conflict, or a person can use Assign anyway on the booking page.").
+- `idempotencyKey` (8 to 200 characters) is scoped to the caller. Repeating it returns the first result with `replayed: true` and swaps nothing; the same key with a different body is 409 `idempotency_conflict`.
+- A swap that was already applied (the target is already the host in that role) answers 200 with `changed: false` and `appliedSwap: { id, actorUserId, at, forced }`, so a caller can see that its own `force` and `reason` were not used.
+
+200 answer:
+
+```json
+{ "data": {
+  "booking": { "...": "BookingDetail" },
+  "reassignment": {
+    "id": "swapId", "changed": true, "replayed": false, "appliedSwap": null,
+    "fromUserId": "uuid", "toUserId": "uuid", "role": "primary",
+    "forced": false, "checkedLive": true, "overriddenConflicts": [],
+    "repNoShowCheckExempt": false,
+    "salesforceOwner": { "status": "queued", "reason": null }
+  } } }
+```
+
+`salesforceOwner.status` is `queued` (a job was enqueued; its outcome shows on the booking's Salesforce card and on Admin > Salesforce jobs) or `not_applicable` with a final reason: `not_primary`, `owner_mode`, `page_setting_off` (the page's "Change the Salesforce Lead owner when the host changes" is off), `imported` or `disabled` (`SF_LEAD_OWNER_SYNC` is off). `repNoShowCheckExempt` is true when the swap was forced or made less than 2 hours before the start, so the new host is not checked for a rep no-show on this meeting. `overriddenConflicts` holds collapsed codes only (`outlook_busy`, `outlook_not_verified`, `unavailable`, `outside_working_hours`).
+
+| HTTP | Code | When |
+|---|---|---|
+| 400 | `invalid_request` | The body is invalid, or `force` has no `reason` |
+| 400 | `from_required` | Collective booking with more than one active host and no `fromUserId` |
+| 403 | `admin_only` | Not an admin key |
+| 403 | `forbidden` | Swap not allowed for this caller and target |
+| 404 | `not_found` | Booking or target user |
+| 409 | `imported`, `not_live`, `already_started` | Booking state (imported, cancelled or rescheduled, already started) |
+| 409 | `host_not_on_booking`, `host_changed`, `target_already_host`, `target_inactive`, `target_no_calendar` | Hard blocks, never overridable |
+| 409 | `host_double_booked` | The target has another BTC Scheduler meeting at that time; cannot be forced |
+| 409 | `host_unavailable` | Soft conflicts, see above |
+| 409 | `idempotency_conflict` | Same `idempotencyKey`, different body |
+
+`GET /api/v1/bookings/{id}/host-availability?userId=<uuid>&fromUserId=<uuid>` (MCP `check_host_availability`) returns `{ "data": { free, checkedLive, canForce, hardBlocks[], conflicts[] } }` for the same permission as the swap and changes nothing. Conflict codes are `outlook_busy` (with `start`, `end`, `showAs`), `outlook_not_verified` (Outlook could not be read live; the cache was used), `time_off` and `out_of_office` (with times), `unavailable` (time off or out of office without times, for callers who are not managers) and `outside_working_hours`. Event subjects are never returned.
+
+A swap is refused while the meeting has started, for imported Calendly bookings, and for cancelled or rescheduled bookings. The merchant and both hosts are emailed. See [`runbook.md`](runbook.md) ("Host swap and Salesforce owner sync").
+
+### Salesforce Lead Id on a booking
+
+`POST /api/v1/bookings` and MCP `schedule_meeting` accept `salesforceLeadId` (a Lead Id with the 00Q prefix, 15 or 18 characters; an 18-character value needs a valid checksum). It is stored as 18 characters in `sf_lead_id_requested` and never accepted on the public booking route. `GET /api/v1/bookings?salesforceLeadId=<15 or 18 characters>` returns the bookings whose confirmed (`sf_lead_id`) or requested Lead is that one, any status unless `status` is given and with no default date window; an invalid Id is 400. `BookingSummary` and `BookingDetail` carry `salesforce: { leadId, requestedLeadId, leadStatus, matchedBy }` and `flaggedReason`. An idempotent replay of `POST /bookings` compares `salesforceLeadId` too.
+
+Lead Create uses the Id only while the switch `SF_LEAD_ID_MATCH` is on. While it is off, the booking is sent to Salesforce exactly as a booking without the field, and the Id is used for lookup only. While it is on, n8n updates only that Lead and writes nothing when the Lead's email or phone does not match the invitee; a Lead that is not found, converted or mismatched ends the Salesforce job `skipped` with a reason shown on the booking, and no Lead is created in its place.
+
+### Time off
+
+Same rules, time zone handling, limits and audit as Admin > Time off, for any active person.
+
+| Method and path | Body or query | Answer |
+|---|---|---|
+| `GET /time-off` | `userId?`, `limit` 1 to 200 (default 50), `offset` 0 to 10000 | 200 `{ data: [block], page: { limit, offset, hasMore } }`: blocks that have not ended, soonest first |
+| `POST /time-off` | `{ userId, allDay, startDate, endDate?, startTime?, endTime?, note?, idempotencyKey? }` (strict; dates `YYYY-MM-DD`, times `HH:MM`, read in the person's zone) | 201 `{ data: { block, overlappingBookings: [{ bookingId, start, end, inviteeName }], replayed: false } }`; a replay with the same key and body answers 200 with `replayed: true` |
+| `DELETE /time-off/{id}` | none | 204 |
+
+A block is `{ id, userId, userName, start, end, allDay, timezone, note, createdBy, createdAt }` with times in ISO 8601 UTC; `timezone` is the zone the input was read in. Bookings that already fall inside a new block are listed, not moved. Errors: 400 `invalid_request` with `details.fields`; 404 `not_found` (user missing or inactive, or block missing); 409 `time_off_limit` (100 upcoming blocks per person); 409 `idempotency_conflict` (same key, different body); 409 `idempotency_key_used` (the key created a block that was deleted since; a replay never recreates it). The key is scoped to the caller and remembered for 30 days. The note is never written to the audit log (`time_off.create` and `time_off.delete` carry `via` `api` or `mcp`).
+
+### No-shows
+
+| Method and path | Body | Answer |
+|---|---|---|
+| `POST /bookings/{id}/merchant-no-show` | `{ note? }` (at most 500 characters) | 200 `{ data: { noShows, created } }`; marking again returns the existing mark with `created: false` |
+| `DELETE /bookings/{id}/merchant-no-show` | `?reason=` (optional, at most 200) | 200 `{ data: { noShows } }` |
+| `POST /bookings/{id}/rep-no-show/clear` | `{ reason }` (3 to 500 characters) | 200 `{ data: { noShows } }` |
+
+Errors: 404 `not_found`; 409 `not_started` (the meeting has not started), `not_live`, `imported`, `not_marked` (nothing to undo) and `not_recorded` (no rep no-show to clear). Merchant marks follow the same timing as the booking page: an active host can mark from the start until 7 days after the end, an admin at any time; with an admin key the caller is always an admin. The note and reasons are never sent in webhooks, Slack or the audit log. Keeping a disputed rep no-show is web only.
+
+`BookingSummary` carries `noShows: { merchant, rep }` (either side is null when absent; the rep side holds `id`, `recordedAt`, `user`, `mode`, `disputedAt` and `cleared`, and never the Salesforce Task Id) and `repNoShowCheck: { outcome, reason, checkedAt }`. `GET /bookings?noShow=merchant|rep|rep_disputed|any|none` filters by active rows.
 
 ## Request log and limits
 

@@ -1,9 +1,10 @@
 # Slack setup
 
-BTC Scheduler uses Slack for four things: channel and user group sync with team membership
+BTC Scheduler uses Slack for these things: channel and user group sync with team membership
 (sections 5 to 8), operations alerts to an admin channel (section 9), booking
-notifications to a bookings channel and to hosts (section 10), and agent reminder direct
-messages (`docs/reminders.md`). All of them use the same bot token.
+notifications to a bookings channel and to hosts (section 10), agent reminder direct
+messages (`docs/reminders.md`), and messages about host swaps and rep no-shows (section 11).
+All of them use the same bot token.
 
 The app keeps Slack channels, and optionally one Slack user group per team, in step
 with team membership. The direction is one way:
@@ -177,6 +178,10 @@ alerts. Each condition is posted once. The full list and what to do are in `docs
    again.
 3. Set `SLACK_ADMIN_NOTIFY_CHANNEL` (and `SLACK_BOT_TOKEN`) in Admin > Settings.
 
+The same channel also receives three posts from the launch APIs release, each a `slack_admin_alert`
+job (see section 11): a host change made with Assign anyway, a team admin assigning a meeting to
+themselves, and, in `notify` mode, a rep no-show.
+
 While the channel or the token is unset, the cron records nothing, so the first run after
 both are set posts every condition of the last 24 hours. Alerts contain host names, page
 slugs, booking ids and redacted error text, never invitee details or tokens.
@@ -230,7 +235,34 @@ Rules:
   running for Calendly bookings until Calendly is retired. Posts for app bookings and
   Calendly bookings can share one channel; the same booking is never posted twice.
 
-## 11. Troubleshooting
+## 11. Host swaps and rep no-shows
+
+The launch APIs release adds these Slack messages. All are in English and escape names the way the
+booking notices do. None carries an invitee email or phone.
+
+| Message | Where | Gate | Text |
+|---|---|---|---|
+| Booking channel post, reassigned | `SLACK_BOOKINGS_CHANNEL` | The channel is set | The existing reassigned notice, with "previously <name>" |
+| DM to the new host | The host's DM | `SLACK_HOST_DMS` is `on` | The existing reassigned notice, with "previously <name>" |
+| DM to the removed host (`booking_removed`) | The host's DM | `SLACK_HOST_DMS` is `on` | "You were removed from <page> on <time>. New host: <name>." The time is in the host's zone |
+| Admin post for a forced swap | `SLACK_ADMIN_NOTIFY_CHANNEL` | The channel is set | "Host change with Assign anyway: <page>, <time ET>, <from> to <to> by <actor>. Overridden: <conflict kinds>." and the booking link. No reason text |
+| Admin post for a team admin assigning a meeting to themselves | `SLACK_ADMIN_NOTIFY_CHANNEL` | The channel is set | "Team admin <name> assigned a meeting to themselves: <page>, <time ET>, previously <from>." and the booking link |
+| DM to the rep (`rep_no_show`) | The rep's DM | The bot token is set and `REP_NO_SHOW_MODE` is `notify`. **Not** gated by `SLACK_HOST_DMS` | "Rep no-show recorded for your meeting on <time> (<page>, <invitee name>). Thirty minutes after the scheduled end the Salesforce Lead still said Meeting Booked and its Status and Status Detail had not changed since the start. If the meeting took place, update the Lead and tell your admin." and the booking link |
+| Admin post for a rep no-show | `SLACK_ADMIN_NOTIFY_CHANNEL` | The channel is set and the mode is `notify` when the no-show is recorded | "Rep no-show: <rep>, <page>, <time ET>." and the booking link |
+
+Rules:
+
+- The merchant and both hosts are also emailed for a swap; email is covered in `docs/runbook.md`
+  and does not depend on these settings.
+- The rep DM is checked again when it runs: if the mode was switched to `record` or `off` after it
+  was queued, it is skipped (`mode_not_notify`). The admin post is not: it is an ordinary
+  `slack_admin_alert` job whose text was built when the no-show was recorded, so a post that is
+  already queued is still sent after the mode is switched.
+- Rep no-shows in `record` mode send nothing to Slack.
+- Invite the bot to `SLACK_ADMIN_NOTIFY_CHANNEL` before the pilot, or these posts fail with
+  `not_in_channel` and show only in Admin > Errors.
+
+## 12. Troubleshooting
 
 | Health or error | Meaning | Fix |
 |---|---|---|

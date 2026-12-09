@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { connectTestDb, truncateAll } from "../helpers/db";
+import { connectTestDb, makeUser, truncateAll } from "../helpers/db";
 import { makeEvent, makeHost } from "../helpers/booking-flow-fixtures";
 import { makeBooking } from "../helpers/booking-fixtures";
 import type { Sql } from "@/server/db/client";
+import { goLiveImportedPages, listImportedPages, pauseImportedPages } from "@/server/import/calendly/cutover";
 
 /** The merge migration (20261209140100), run again after test data is inserted. */
 const MERGE_SQL = readFileSync(
@@ -173,5 +174,27 @@ describe("merge migration", () => {
     expect(await shared()).toHaveLength(0);
     const [{ n }] = await sql<{ n: number }[]>`select count(*)::int as n from app.event_types where merged_into_event_type_id is not null`;
     expect(n).toBe(0);
+  });
+
+  it("hands the Calendly cutover to the assignments of merged pages", async () => {
+    const admin = await makeUser(sql, { role: "admin" });
+    const [a, b] = await Promise.all([makeHost(sql), makeHost(sql, { calendar: "broken" })]);
+    await copy(a.id);
+    await copy(b.id);
+    await merge();
+    const [type] = await shared();
+
+    const rows = await listImportedPages(admin);
+    expect(rows.find((r) => r.id === a.id)).toMatchObject({ kind: "user", ready: 1, live: 0, readyNotConnected: 0 });
+    expect(rows.find((r) => r.id === b.id)).toMatchObject({ kind: "user", ready: 1, live: 0, readyNotConnected: 1 });
+
+    // Everyone: only people with a connected Outlook; merged rows themselves stay off.
+    expect(await goLiveImportedPages(admin, { kind: "all" })).toEqual({ live: 1, skipped: { personal: 1, team: 0 }, liveWithoutCalendar: 0 });
+    expect((await assignments(type.id)).filter((x) => x.is_active).map((x) => x.user_id)).toEqual([a.id]);
+    expect(await sql`select 1 from app.event_types where owner_user_id is not null and is_active`).toHaveLength(0);
+    // One rep: goes live without Outlook, with a warning.
+    expect(await goLiveImportedPages(admin, { kind: "user", userId: b.id })).toEqual({ live: 1, skipped: { personal: 0, team: 0 }, liveWithoutCalendar: 1 });
+    expect(await pauseImportedPages(admin, { kind: "user", userId: a.id })).toBe(1);
+    expect((await assignments(type.id)).filter((x) => x.is_active).map((x) => x.user_id)).toEqual([b.id]);
   });
 });

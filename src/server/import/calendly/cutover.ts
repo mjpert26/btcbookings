@@ -13,6 +13,11 @@ import { IMPORT_SOURCE } from "@/server/import/calendly/map";
  * import_meta.released_at; until then only admins can activate a page (trigger
  * event_types_guard_imported). Runs as the signed-in admin under RLS and audits every change
  * in the same transaction.
+ *
+ * Personal pages merged into a shared meeting type (migration 20261209140100) are not taken
+ * live themselves: their owner's assignment to the meeting type is. An assignment counts as an
+ * imported page that was active in Calendly when import_ready is set; going live for a rep or for
+ * everyone turns it on, pausing turns it off. The meeting type itself stays as it is.
  */
 
 export type Actor = { id: string };
@@ -111,7 +116,14 @@ export async function listImportedPages(actor: Actor): Promise<ImportedPagesRow[
                coalesce((et.import_meta ->> 'needsHosts')::boolean, false)
                  and not exists (select 1 from app.event_type_hosts h where h.event_type_id = et.id) as needs_hosts
         from app.event_types et
-        where et.import_source = ${IMPORT_SOURCE}
+        where et.import_source = ${IMPORT_SOURCE} and et.merged_into_event_type_id is null
+      ),
+      -- Assignments that stand for merged imported personal pages.
+      assigned as (
+        select a.user_id, a.is_active, a.import_ready,
+               exists (select 1 from app.calendar_connections cc where cc.user_id = a.user_id and cc.status = 'healthy') as host_connected
+        from app.event_type_assignments a
+        join app.event_types et on et.id = a.event_type_id and et.merge_key is not null
       ),
       -- Hosts of a team's imported pages: their assigned hosts, or every active member when a
       -- page has no host list (it uses the whole team).
@@ -135,19 +147,32 @@ export async function listImportedPages(actor: Actor): Promise<ImportedPagesRow[
       group by t.id, t.name, t.slug
       union all
       select 'user' as kind, u.id, u.name, u.slug,
-             count(*) filter (where i.eligible and not i.is_active)::int,
+             count(*) filter (where p.eligible and not p.is_active)::int,
              0,
-             count(*) filter (where i.is_active)::int,
+             count(*) filter (where p.is_active)::int,
              (case when bool_or(cc.status = 'healthy') then 1 else 0 end)::int,
              1,
-             count(*) filter (where i.eligible and not i.is_active and not i.host_connected)::int
-      from imported i
-      join app.users u on u.id = i.owner_user_id
+             count(*) filter (where p.eligible and not p.is_active and not p.host_connected)::int
+      from (
+        select i.owner_user_id as user_id, i.eligible, i.is_active, i.host_connected from imported i where i.owner_user_id is not null
+        union all
+        select a.user_id, a.import_ready, a.is_active, a.host_connected from assigned a
+      ) p
+      join app.users u on u.id = p.user_id
       left join app.calendar_connections cc on cc.user_id = u.id
       group by u.id, u.name, u.slug
       order by kind, name
     `;
   });
+}
+
+/** Assignments in scope for the cutover: merged imported pages' owners (never for a team scope). */
+function assignmentScope(tx: Tx, scope: CutoverScope) {
+  if (scope.kind === "team") return tx`false`;
+  return tx`
+    exists (select 1 from app.event_types et where et.id = a.event_type_id and et.merge_key is not null)
+    ${scope.kind === "user" ? tx`and a.user_id = ${scope.userId}` : tx``}
+  `;
 }
 
 function scopeFilter(tx: Tx, scope: CutoverScope) {
@@ -167,10 +192,20 @@ export async function goLiveImportedPages(actor: Actor, scope: CutoverScope): Pr
     const candidates = await tx<{ id: string; team: boolean; connected: boolean }[]>`
       select et.id, et.team_id is not null as team, (${hostConnected(tx)}) as connected
       from app.event_types et
-      where et.import_source = ${IMPORT_SOURCE} and not et.is_active
+      where et.import_source = ${IMPORT_SOURCE} and not et.is_active and et.merged_into_event_type_id is null
         and ${eligible(tx)}
         ${scopeFilter(tx, scope)}
       for update of et
+    `;
+    const assignmentCandidates = await tx<{ event_type_id: string; user_id: string; connected: boolean }[]>`
+      select a.event_type_id, a.user_id,
+             exists (
+               select 1 from app.users u join app.calendar_connections cc on cc.user_id = u.id and cc.status = 'healthy'
+               where u.id = a.user_id and u.is_active
+             ) as connected
+      from app.event_type_assignments a
+      where a.import_ready and not a.is_active and ${assignmentScope(tx, scope)}
+      for update of a
     `;
     const requireConnected = scope.kind === "all";
     const take = requireConnected ? candidates.filter((c) => c.connected) : candidates;
@@ -184,10 +219,23 @@ export async function goLiveImportedPages(actor: Actor, scope: CutoverScope): Pr
           returning et.id
         `
       : [];
+    const takeAssignments = requireConnected ? assignmentCandidates.filter((c) => c.connected) : assignmentCandidates;
+    const skippedAssignments = requireConnected ? assignmentCandidates.filter((c) => !c.connected) : [];
+    const turnedOn = takeAssignments.length
+      ? await tx<{ event_type_id: string; user_id: string }[]>`
+          update app.event_type_assignments a set is_active = true
+          from unnest(${takeAssignments.map((c) => c.event_type_id)}::uuid[], ${takeAssignments.map((c) => c.user_id)}::uuid[]) as x(event_type_id, user_id)
+          where a.event_type_id = x.event_type_id and a.user_id = x.user_id and not a.is_active
+          returning a.event_type_id, a.user_id
+        `
+      : [];
     const result: GoLiveResult = {
-      live: rows.length,
-      skipped: { personal: skipped.filter((c) => !c.team).length, team: skipped.filter((c) => c.team).length },
-      liveWithoutCalendar: requireConnected ? 0 : take.filter((c) => !c.connected).length,
+      live: rows.length + turnedOn.length,
+      skipped: {
+        personal: skipped.filter((c) => !c.team).length + skippedAssignments.length,
+        team: skipped.filter((c) => c.team).length,
+      },
+      liveWithoutCalendar: requireConnected ? 0 : take.filter((c) => !c.connected).length + takeAssignments.filter((c) => !c.connected).length,
     };
     await writeAudit(tx, {
       actorUserId: actor.id,
@@ -197,7 +245,8 @@ export async function goLiveImportedPages(actor: Actor, scope: CutoverScope): Pr
       after: {
         scope: scope.kind,
         eventTypeIds: rows.map((r) => r.id),
-        skippedNotConnected: skipped.length,
+        assignments: turnedOn.map((a) => ({ eventTypeId: a.event_type_id, userId: a.user_id })),
+        skippedNotConnected: skipped.length + skippedAssignments.length,
         liveWithoutCalendar: result.liveWithoutCalendar,
       },
     });
@@ -234,13 +283,22 @@ export async function pauseImportedPages(actor: Actor, scope: CutoverScope): Pro
         ${scopeFilter(tx, scope)}
       returning et.id
     `;
+    const paused = await tx<{ event_type_id: string; user_id: string }[]>`
+      update app.event_type_assignments a set is_active = false
+      where a.is_active and a.import_ready and ${assignmentScope(tx, scope)}
+      returning a.event_type_id, a.user_id
+    `;
     await writeAudit(tx, {
       actorUserId: actor.id,
       action: "import.calendly.pause",
       entityType: scope.kind === "team" ? "team" : scope.kind === "user" ? "user" : "import",
       entityId: scope.kind === "team" ? scope.teamId : scope.kind === "user" ? scope.userId : null,
-      after: { scope: scope.kind, eventTypeIds: rows.map((r) => r.id) },
+      after: {
+        scope: scope.kind,
+        eventTypeIds: rows.map((r) => r.id),
+        assignments: paused.map((a) => ({ eventTypeId: a.event_type_id, userId: a.user_id })),
+      },
     });
-    return rows.length;
+    return rows.length + paused.length;
   });
 }
